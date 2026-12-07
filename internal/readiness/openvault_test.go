@@ -196,11 +196,12 @@ func TestAdvert_VariablesAreNamed(t *testing.T) {
 	t.Fatalf("no variables item in %+v", r.Kinds)
 }
 
-// A104, A113: the items name the vault's command as it was found here, and
-// pinkvault when it was not.
+// A104, A113, A115: the items name the vault's command as it was found
+// here, and kist when it was not.
 func TestVaultItems_NameTheCommandFound(t *testing.T) {
 	for _, tc := range []struct{ command, want string }{
-		{"", "pinkvault join"},
+		{"", "kist join"},
+		{"kist", "kist join"},
 		{"pinkvault", "pinkvault join"},
 		{"latem-vault", "latem-vault join"},
 		{"openvault", "openvault join"},
@@ -251,14 +252,14 @@ func TestCurrentID_TheVaultsOldIDs(t *testing.T) {
 }
 
 // A110: a vault the machine reads and has no command for is installed from
-// the tap, trusting the formula first, before this device can join it. A113:
-// the formula is pinkvault once the tap here has it, and latem-vault, which
-// installs PinkVault before 0.7.0 and as its alias after, until then.
+// the tap, trusting the formula first, before this device can join it. A115:
+// the formula is kist once the tap here has it, and pinkvault, which installs
+// the vault before Kist 0.9.0 and as its alias after, until then.
 func TestVaultItems_WantedAndNotInstalledIsInstalledFromTheTap(t *testing.T) {
 	for _, tc := range []struct{ formula, want string }{
-		{"", "abyssinia-labs/tap/latem-vault"},
-		{LatemVaultFormula, "abyssinia-labs/tap/latem-vault"},
-		{VaultFormula, "abyssinia-labs/tap/pinkvault"},
+		{"", "abyssinia-labs/tap/pinkvault"},
+		{PinkVaultFormula, "abyssinia-labs/tap/pinkvault"},
+		{VaultFormula, "abyssinia-labs/tap/kist"},
 	} {
 		k := vaultPlan(t, Vault{On: true, Homebrew: true, Formula: tc.formula}, deployJob())
 		if got, want := ids(k), []string{"vault-install", "vault-join"}; !slices.Equal(got, want) {
@@ -269,7 +270,7 @@ func TestVaultItems_WantedAndNotInstalledIsInstalledFromTheTap(t *testing.T) {
 		if !slices.EqualFunc(it.Run, want, slices.Equal) || person(it) || it.Soft {
 			t.Errorf("formula %q: install item = %+v", tc.formula, it)
 		}
-		if it.Title != "PinkVault installed" {
+		if it.Title != "Kist installed" {
 			t.Errorf("title %q", it.Title)
 		}
 		if k.State != Missing {
@@ -283,7 +284,8 @@ func TestVaultItems_WithoutHomebrewTheInstallSaysSo(t *testing.T) {
 	it := item(t, vaultPlan(t, Vault{On: true}, deployJob()), "vault-install")
 	if len(it.Run) != 0 || !strings.Contains(it.Have, "Homebrew is not here") ||
 		len(it.Manual) != 1 || !strings.Contains(it.Manual[0], "https://brew.sh") ||
-		!strings.Contains(it.Manual[0], "brew install abyssinia-labs/tap/latem-vault") {
+		!strings.Contains(it.Manual[0], "brew install abyssinia-labs/tap/pinkvault") ||
+		!strings.Contains(it.Manual[0], "put kist on PATH") {
 		t.Errorf("install item = %+v", it)
 	}
 }

@@ -160,9 +160,10 @@ func (p *OpenVaultProvider) WithCommand(name string) *OpenVaultProvider {
 // WithEnviron lets p find the vault again from environ, which is
 // os.Environ's form, when its socket is gone (A114). A long-running process,
 // the agent above all, finds the socket once when it starts; a vault that
-// moves later (PinkVault 0.7.0 moves ~/.latem-vault to ~/.pinkvault on its
-// first run) would otherwise read as a service that is not running until the
-// process is restarted. It returns p.
+// moves later (Kist 0.9.0 moves ~/.pinkvault to ~/.kist on its first run, as
+// PinkVault 0.7.0 moved ~/.latem-vault to ~/.pinkvault; A115) would
+// otherwise read as a service that is not running until the process is
+// restarted. It returns p.
 func (p *OpenVaultProvider) WithEnviron(environ []string) *OpenVaultProvider {
 	p.environ = slices.Clone(environ)
 	return p

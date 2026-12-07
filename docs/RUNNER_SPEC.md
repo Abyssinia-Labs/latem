@@ -1120,7 +1120,7 @@ Two runs writing one `~/.gradle` or `~/.cargo` corrupt each other, and the resul
 Resolution chain, first hit wins. Only names declared in the job's `secrets:` block are looked up.
 
 1. `LATEM_SECRET_<NAME>` in the agent's own environment
-2. The vault (PinkVault, formerly latem vault and OpenVault; A113), with `[secrets] vault = true`, or `openvault = true` as before A104 — a workflow job's secret of repo `R` in environment `E` as entry `E/NAME`, then `NAME`, of collection `R`, from the service's local socket (A86); a name that is no secret or variable there may be a file, which a step reads as the path of a private copy (A88)
+2. The vault (Kist, formerly PinkVault, latem vault and OpenVault; A113, A115), with `[secrets] vault = true`, or `openvault = true` as before A104 — a workflow job's secret of repo `R` in environment `E` as entry `E/NAME`, then `NAME`, of collection `R`, from the service's local socket (A86); a name that is no secret or variable there may be a file, which a step reads as the path of a private copy (A88)
 3. `~/.latem/secrets.env` — `KEY=value`, mode `0600` enforced, agent refuses to start otherwise
 4. macOS Keychain — `security find-generic-password -s latem -a <NAME> -g`
 5. `pass` / `gopass`, if configured
@@ -1328,7 +1328,7 @@ latem repo add <owner/name> | list | remove <key>   Edit [repos.*] and reload (A
 latem secrets set | list | rm [--repo R] [--env E] NAME   Values from stdin or a hidden prompt (A54)
 latem secrets copy --to HOST [-i KEY] [--repo R] [--env E] NAME...   To another machine's `secrets set`, on ssh's stdin (A73)
 latem vars set | list | rm --repo R [--env E] NAME [VALUE]   Edit [repos.*.vars] and reload (A54); list shows OpenVault's too, and which answers (A96)
-latem vault <args>...               The vault's own command, pinkvault (else latem-vault, else openvault), run with these arguments; says how to install it when it is missing (A110, A113)
+latem vault <args>...               The vault's own command, kist (else pinkvault, else latem-vault, else openvault), run with these arguments; says how to install it when it is missing (A110, A113, A115)
 latem workflows check [path] [--repo R] [--offline] [--json] [-v] [--fix]   Plan and compile a checkout's workflows, or with --repo and no path a repository's, read without a checkout, and say what each job needs (A54, A57, A59); --fix writes a label alias only on a person's yes at a terminal (A100)
 latem store check [path | --repo R] [--env E] [--app D] [--bundle-id B] [--package P] [--track T] [--platform ios|android] [--offline] [--json]   Whether a preview would reach testers from this machine, and the fix for what would stop it; read-only (A65)
 latem doctor [--secrets] [--fix]     Preflight, diagnose, name the fix
@@ -5351,3 +5351,37 @@ offered or `latem vault` finds no vault.
 **Not in this amendment.** Dropping `latem-vault` and `openvault`, their variables and homes, and
 the `latem-vault` formula: LAT-34, one release after PinkVault 0.7.0. doctor's `vault.service` on a
 machine with no vault command, as A110 left it, now names `pinkvault service install`.
+
+
+### Amendment from the vault's name Kist
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A115 | §15, §19, A104, A110, A113, A114 | **The vault is Kist, and latem reads it under any of its four names, the newest first. Its directory is found as Kist finds it: `$KIST_HOME`, else `$PINKVAULT_HOME`, else `~/.kist` when anything is there, else `~/.pinkvault` when it is a directory; else A113's older names, as before: `$LATEM_VAULT_HOME`, else `~/.latem-vault` when it exists, else `$OPENVAULT_HOME`, else `~/.openvault`. Its command is `kist`, else `pinkvault`, else `latem-vault`, else `openvault`, each looked for where A104 looks. `latem vault …` runs the command found so. A command a person is told to type is the one found, and `kist` when none is. The `vault-install` item installs from `abyssinia-labs/tap/kist` when Abyssinia Labs' tap is checked out beside the `brew` found and has that formula, and from `abyssinia-labs/tap/pinkvault` otherwise; `latem vault` with no vault names the same formula. `abyssinia-labs/tap/latem-vault` is offered no longer. A vault that Kist moves while the agent runs is found again as A114 finds one. The store id `vault`, `[secrets] vault = true`, the `vault-*` item ids and the release link do not change** | PinkVault is renamed Kist (OV-18): command `kist`, with no short name, home `~/.kist`, variable `KIST_HOME`, formula `abyssinia-labs/tap/kist`, and the tap keeps `pinkvault` as its alias for one release. Kist 0.9.0 moves a machine's vault from `~/.pinkvault` to `~/.kist` on its first run, and latem reads the vault's socket, so latem has to know the new home first. Kist waits for it: it moves the vault only once the `latem` it finds is 0.15.0 or later, the release that carries this amendment |
+
+**Which name wins.** Kist's own order, then A113's. Kist reads either of its variables as set,
+then takes `~/.kist` when anything is there, a link included, and `~/.pinkvault` only while
+`~/.kist` is not. latem does the same, so that it reads the vault where Kist keeps it. Kist no
+longer reads `$LATEM_VAULT_HOME` or `$OPENVAULT_HOME`, so they come after `~/.kist` and
+`~/.pinkvault` rather than before: a variable left set from latem vault's day does not take latem
+off the vault Kist uses. A `kist` anywhere on the list is preferred to an older name in an earlier
+directory, as in A113. Kist's formula links `pinkvault` and `pink` to `kist` for one release, so a
+machine that installed Kist with Homebrew has both names, and `kist` is the one named.
+
+**Which formula.** The `kist` formula comes with Kist 0.9.0, and the tap points `pinkvault` at it
+for one release, so `pinkvault` installs the vault before 0.9.0 and after it. latem reads the tap's
+checkout as A113 does, for `Formula/kist.rb` or `kist.rb`, and runs nothing. `latem-vault` is not
+offered any more: the tap has had `pinkvault` since PinkVault 0.7.0, and `pinkvault` is what
+installs the vault on every tap A113 would have sent to `latem-vault`, once `brew` has updated it.
+
+**The key file and the socket.** Unchanged: the key file's header is still `openvault v1 keys\0`
+and the socket is still `service.sock` in the vault's directory, labels Kist keeps frozen.
+
+**What it costs.** One more variable read and one more `lstat` when the vault's directory is
+found, one more name looked for in each directory, and the same two `stat` calls for the formula,
+made only when `vault-install` is offered or `latem vault` finds no vault.
+
+**Not in this amendment.** Dropping PinkVault's names (`pinkvault`, `$PINKVAULT_HOME`,
+`~/.pinkvault` and the `pinkvault` formula), one release after Kist 0.9.0, and A113's older names,
+which LAT-34 drops. The release link `https://github.com/Abyssinia-Labs/latem-vault/releases`
+stays until that repository is renamed; GitHub redirects it then.

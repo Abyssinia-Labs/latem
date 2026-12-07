@@ -220,8 +220,9 @@ func TestSetupOpenVault_ApplyTakesTheOldIDAndRunsTheInstallItself(t *testing.T) 
 	}
 }
 
-// A104, A113: the newest name a machine has is the command it is told to
-// type: latem-vault over openvault, and pinkvault over both.
+// A104, A113, A115: the newest name a machine has is the command it is told
+// to type: latem-vault over openvault, pinkvault over both, and kist over
+// all three.
 func TestSetupOpenVault_TheNewCommandBeforeTheOld(t *testing.T) {
 	ov := &fakeOpenVault{device: "Mini", names: map[string][]string{"app": {}}}
 	dir, rec := vaultMachine(t, ov)
@@ -238,6 +239,12 @@ func TestSetupOpenVault_TheNewCommandBeforeTheOld(t *testing.T) {
 	if got := strings.Join(s.Yours[0], " "); got != "pinkvault set app/staging/TOKEN --secret" {
 		t.Errorf("fix = %q, want pinkvault's", got)
 	}
+
+	delete(rec.machine.notInstalled, "kist")
+	s = itemIn(t, kindIn(t, setupPlanIn(t, dir), "macos"), "secrets-app")
+	if got := strings.Join(s.Yours[0], " "); got != "kist set app/staging/TOKEN --secret" {
+		t.Errorf("fix = %q, want kist's", got)
+	}
 }
 
 func itemIn(t *testing.T, k readiness.Kind, id string) readiness.Item {
@@ -252,34 +259,49 @@ func itemIn(t *testing.T, k readiness.Kind, id string) readiness.Item {
 }
 
 // A110 (LAT-33): a machine that reads the vault and has no vault command is
-// offered latem vault from the tap, trusted first, which `setup apply` runs.
-// Joining the vault is the person's after it, as before.
+// offered the vault from the tap, trusted first, which `setup apply` runs.
+// Joining the vault is the person's after it, as before. A115: the formula is
+// pinkvault until the tap here has kist, and kist after.
 func TestSetupOpenVault_AVaultWantedAndNotInstalledIsInstalledFromTheTap(t *testing.T) {
-	dir, rec := setupMachine(t, fstest.MapFS{".github/workflows/deploy.yml": {Data: []byte(deployRepo)}})
-	noAgentRunning(t)
-	writeConfig(t, dir, readConfigFile(t, dir)+"\n[secrets]\nvault = true\n")
-	trust := "brew trust --formula " + readiness.LatemVaultFormula
-	install := "brew install " + readiness.LatemVaultFormula
-	rec.machine.gives[trust] = [2]string{"trusted", "/"}
-	rec.machine.gives[install] = [2]string{"latem-vault", "/opt/homebrew/bin"}
-	rec.machine.then = map[string]func(){install: func() { delete(rec.machine.notInstalled, "latem-vault") }}
+	for _, tc := range []struct{ formula, command string }{
+		{readiness.PinkVaultFormula, "pinkvault"},
+		{readiness.VaultFormula, "kist"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			old := vaultFormulaFor
+			vaultFormulaFor = func(string) string { return tc.formula }
+			t.Cleanup(func() { vaultFormulaFor = old })
+			dir, rec := setupMachine(t, fstest.MapFS{".github/workflows/deploy.yml": {Data: []byte(deployRepo)}})
+			noAgentRunning(t)
+			writeConfig(t, dir, readConfigFile(t, dir)+"\n[secrets]\nvault = true\n")
+			trust := "brew trust --formula " + tc.formula
+			install := "brew install " + tc.formula
+			rec.machine.gives[trust] = [2]string{"trusted", "/"}
+			rec.machine.gives[install] = [2]string{tc.command, "/opt/homebrew/bin"}
+			rec.machine.then = map[string]func(){install: func() { delete(rec.machine.notInstalled, tc.command) }}
 
-	k := kindIn(t, setupPlanIn(t, dir), "macos")
-	if got := itemIDs(k); !slices.Equal(got, []string{"vault-install", "vault-join"}) {
-		t.Fatalf("items %v, want the install, then the join", got)
-	}
-	_, stderr, err := applyIn(t, dir, "vault-install")
-	if err != nil {
-		t.Fatalf("%v\n%s", err, stderr)
-	}
-	if !slices.Equal(rec.machine.installs, []string{trust, install}) {
-		t.Errorf("ran %q, want the trust, then the install", rec.machine.installs)
-	}
-	if !strings.Contains(stderr, "vault-install: ran "+trust+"; "+install+"; closed") {
-		t.Errorf("stderr:\n%s", stderr)
-	}
-	if got := itemIDs(kindIn(t, setupPlanIn(t, dir), "macos")); !slices.Equal(got, []string{"vault-join"}) {
-		t.Errorf("items %v after the install, want the join", got)
+			k := kindIn(t, setupPlanIn(t, dir), "macos")
+			if got := itemIDs(k); !slices.Equal(got, []string{"vault-install", "vault-join"}) {
+				t.Fatalf("items %v, want the install, then the join", got)
+			}
+			_, stderr, err := applyIn(t, dir, "vault-install")
+			if err != nil {
+				t.Fatalf("%v\n%s", err, stderr)
+			}
+			if !slices.Equal(rec.machine.installs, []string{trust, install}) {
+				t.Errorf("ran %q, want the trust, then the install", rec.machine.installs)
+			}
+			if !strings.Contains(stderr, "vault-install: ran "+trust+"; "+install+"; closed") {
+				t.Errorf("stderr:\n%s", stderr)
+			}
+			plan := kindIn(t, setupPlanIn(t, dir), "macos")
+			if got := itemIDs(plan); !slices.Equal(got, []string{"vault-join"}) {
+				t.Errorf("items %v after the install, want the join", got)
+			}
+			if got := strings.Join(itemIn(t, plan, "vault-join").Yours[0], " "); got != tc.command+" join" {
+				t.Errorf("join = %q, want the command installed", got)
+			}
+		})
 	}
 }
 

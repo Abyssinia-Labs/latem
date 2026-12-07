@@ -106,6 +106,88 @@ func TestVaultHome_AVaultInATestPinkvaultHomeIsRead(t *testing.T) {
 	}
 }
 
+// A115 (LAT-37): latem decides as Kist does. Either of Kist's variables comes
+// first, then ~/.kist once anything is there, then ~/.pinkvault, where the
+// vault stays until Kist moves it. The older names come after, as before, so
+// a variable Kist no longer reads does not take latem off the vault Kist uses.
+func TestVaultHome_KistAsKistDecides(t *testing.T) {
+	pink := t.TempDir()
+	for _, d := range []string{".pinkvault", ".latem-vault", ".openvault"} {
+		if err := os.Mkdir(filepath.Join(pink, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	moved := t.TempDir()
+	for _, d := range []string{".kist", ".pinkvault", ".latem-vault", ".openvault"} {
+		if err := os.Mkdir(filepath.Join(moved, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A ~/.kist that is a link is taken, as Kist takes it, even one that
+	// leads nowhere: Kist would use it, and find no vault there.
+	linked := t.TempDir()
+	if err := os.Mkdir(filepath.Join(linked, ".pinkvault"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(linked, "gone"), filepath.Join(linked, ".kist")); err != nil {
+		t.Fatal(err)
+	}
+	// A ~/.pinkvault that is a file is not the vault, as Kist decides.
+	notDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(notDir, ".pinkvault"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	kistHome, pinkHome := filepath.Join(t.TempDir(), "kist"), filepath.Join(t.TempDir(), "pink")
+	older := []string{"OPENVAULT_HOME=/srv/ov", "LATEM_VAULT_HOME=/srv/lv"}
+	for _, tc := range []struct {
+		name    string
+		environ []string
+		want    string
+	}{
+		{"not moved yet", []string{"HOME=" + pink}, filepath.Join(pink, ".pinkvault")},
+		{"moved", []string{"HOME=" + moved}, filepath.Join(moved, ".kist")},
+		{"moved, over the older variables", append([]string{"HOME=" + moved}, older...), filepath.Join(moved, ".kist")},
+		{"not moved, over the older variables", append([]string{"HOME=" + pink}, older...), filepath.Join(pink, ".pinkvault")},
+		{"a link at ~/.kist", []string{"HOME=" + linked}, filepath.Join(linked, ".kist")},
+		{"a file at ~/.pinkvault", append([]string{"HOME=" + notDir}, older...), "/srv/lv"},
+		{"the PinkVault variable over ~/.kist", []string{"HOME=" + moved, "PINKVAULT_HOME=" + pinkHome}, pinkHome},
+		{"the Kist variable over the PinkVault one", []string{"HOME=" + moved, "PINKVAULT_HOME=" + pinkHome, "KIST_HOME=" + kistHome}, kistHome},
+		{"the Kist variable over all", append([]string{"HOME=" + moved, "KIST_HOME=" + kistHome}, older...), kistHome},
+		{"the Kist variable alone", []string{"KIST_HOME=" + kistHome}, kistHome},
+		{"an empty Kist variable is not set", []string{"HOME=" + pink, "KIST_HOME="}, filepath.Join(pink, ".pinkvault")},
+	} {
+		got, err := VaultHome(tc.environ)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: VaultHome = %q, %v; want %q", tc.name, got, err, tc.want)
+		}
+	}
+	if _, err := VaultHome([]string{"PATH=/bin"}); err == nil || !strings.Contains(err.Error(), "KIST_HOME") {
+		t.Errorf("no HOME and no variable: %v, want an error that names KIST_HOME", err)
+	}
+}
+
+// A115 (LAT-37): a vault in a test KIST_HOME is the one latem reads: it is
+// here, and its socket is the one the provider dials.
+func TestVaultHome_AVaultInATestKistHomeIsRead(t *testing.T) {
+	home, kistHome := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, ".pinkvault"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kistHome, "vault.db"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	environ := []string{"HOME=" + home, "KIST_HOME=" + kistHome}
+	if !OpenVaultHere(environ) {
+		t.Error("the vault in KIST_HOME is not here")
+	}
+	if socket, err := OpenVaultSocket(environ); err != nil || socket != filepath.Join(kistHome, OpenVaultSocketName) {
+		t.Errorf("socket = %q, %v", socket, err)
+	}
+	if OpenVaultHere([]string{"HOME=" + home}) {
+		t.Error("an empty ~/.pinkvault is a vault")
+	}
+}
+
 // A104: ~/.latem-vault that is a file, not a directory, is not the vault.
 func TestVaultHome_ANewNameThatIsNotADirectoryIsPassedOver(t *testing.T) {
 	home := t.TempDir()
@@ -180,12 +262,19 @@ func TestFindVaultCommand_TheNewNameAnywhereThenTheOld(t *testing.T) {
 	}
 
 	// A113: pinkvault before both, in the last directory looked in.
-	pink := executable(t, brew+"-last", VaultCommand)
+	pink := executable(t, brew+"-last", PinkVaultCommand)
 	dirs = append(dirs, filepath.Dir(pink))
-	if name, p, ok := FindVaultCommand(dirs); !ok || name != VaultCommand || p != pink {
+	if name, p, ok := FindVaultCommand(dirs); !ok || name != PinkVaultCommand || p != pink {
 		t.Errorf("FindVaultCommand = %q, %q, %v; want pinkvault, though both older names are in earlier directories", name, p, ok)
 	}
-	for _, n := range []string{"pinkvault", "latem-vault", "openvault"} {
+
+	// A115: kist before all three, in a directory after theirs.
+	kist := executable(t, brew+"-kist", VaultCommand)
+	dirs = append(dirs, filepath.Dir(kist))
+	if name, p, ok := FindVaultCommand(dirs); !ok || name != VaultCommand || p != kist {
+		t.Errorf("FindVaultCommand = %q, %q, %v; want kist, though the three older names are in earlier directories", name, p, ok)
+	}
+	for _, n := range []string{"kist", "pinkvault", "latem-vault", "openvault"} {
 		if !IsVaultCommand(n) {
 			t.Errorf("%s is not the vault's command", n)
 		}
@@ -234,11 +323,12 @@ func TestVaultKeyPassphrase_ReadsTheKeyFilesKind(t *testing.T) {
 }
 
 // A104: what an error tells a person to type names the command this machine
-// has, and is pinkvault when that is not known (A113).
+// has, and is kist when that is not known (A113, A115).
 func TestOpenVaultError_NamesTheCommandFound(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), OpenVaultSocketName)
 	for _, tc := range []struct{ command, want string }{
-		{"", "`pinkvault service install`"},
+		{"", "`kist service install`"},
+		{PinkVaultCommand, "`pinkvault service install`"},
 		{LatemVaultCommand, "`latem-vault service install`"},
 		{OldVaultCommand, "`openvault service install`"},
 	} {
