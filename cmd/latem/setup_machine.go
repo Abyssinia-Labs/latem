@@ -151,8 +151,9 @@ func (m *machineView) planFor(ctx context.Context, cfg *config.Config) (readines
 // vaultView is what setup knows of the vault here (A97), from what doctor and
 // the inventory already read: whether the service answers, and which of the
 // configured repositories it holds a collection for. A machine with neither
-// the command nor a vault is not asked anything. The command is pinkvault,
-// else latem-vault, else openvault, wherever lookPath finds it (A104, A113).
+// the command nor a vault is not asked anything. The command is kist, else
+// pinkvault, else latem-vault, else openvault, wherever lookPath finds it
+// (A104, A113, A115).
 func vaultView(ctx context.Context, cfg *config.Config, stores secretStores, deps toolchainDeps) readiness.Vault {
 	v := readiness.Vault{On: cfg.Secrets.Vault}
 	if deps.vaultHere != nil {

@@ -9,30 +9,33 @@ import (
 	"strings"
 )
 
-// The vault has had three names: OpenVault, then latem vault (A104), and
-// PinkVault, its final one (A113). Its command, its directory and the
+// The vault has had four names: OpenVault, then latem vault (A104), then
+// PinkVault (A113), and Kist (A115). Its command, its directory and the
 // variable that moves the directory change with the name, and a machine
 // moves when its person migrates it, not when latem is updated. Until every
-// machine has moved, latem finds the vault under any of the three, the
-// newest first. LAT-34 drops the two old names one release after PinkVault
-// 0.7.0.
+// machine has moved, latem finds the vault under any of the four, the
+// newest first. LAT-34 drops latem vault's and OpenVault's names one release
+// after PinkVault 0.7.0.
 
-// Vault command names, the newest first. PinkVault's short name, pink, is a
-// link to pinkvault and is not looked for.
+// Vault command names, the newest first. Kist has no short name, and
+// PinkVault's, pink, is a link to pinkvault and is not looked for.
 const (
-	VaultCommand      = "pinkvault"
+	VaultCommand      = "kist"
+	PinkVaultCommand  = "pinkvault"
 	LatemVaultCommand = "latem-vault"
 	OldVaultCommand   = "openvault"
-	vaultHomeDir      = ".pinkvault"
+	vaultHomeDir      = ".kist"
+	pinkVaultHomeDir  = ".pinkvault"
 	latemVaultHomeDir = ".latem-vault"
 	openVaultHomeDir  = ".openvault"
-	vaultHomeVar      = "PINKVAULT_HOME"
+	vaultHomeVar      = "KIST_HOME"
+	pinkVaultHomeVar  = "PINKVAULT_HOME"
 	latemVaultHomeVar = "LATEM_VAULT_HOME"
 	openVaultHomeVar  = "OPENVAULT_HOME"
 )
 
 // VaultCommands are the names the vault's command is looked for by, in order.
-var VaultCommands = []string{VaultCommand, LatemVaultCommand, OldVaultCommand}
+var VaultCommands = []string{VaultCommand, PinkVaultCommand, LatemVaultCommand, OldVaultCommand}
 
 // IsVaultCommand reports whether name is the vault's command, by any of its
 // names.
@@ -42,38 +45,52 @@ func IsVaultCommand(name string) bool {
 
 // VaultHome is the vault's directory for environ, which is os.Environ's form:
 //
+//	$KIST_HOME             when it is set
 //	$PINKVAULT_HOME        when it is set
-//	$HOME/.pinkvault       when it exists
+//	$HOME/.kist            when anything is there
+//	$HOME/.pinkvault       when it is a directory
 //	$LATEM_VAULT_HOME      when it is set
-//	$HOME/.latem-vault     when it exists
+//	$HOME/.latem-vault     when it is a directory
 //	$OPENVAULT_HOME        when it is set
 //	$HOME/.openvault       otherwise
 //
-// A variable is taken as it is, as the vault takes it. A newer default
-// directory is taken only once it exists, because until the vault is
-// migrated it does not, and an older one is where the vault still is.
+// The first four are how Kist decides (A115): either of its variables, then
+// ~/.kist, unless nothing is there and ~/.pinkvault is, where the vault stays
+// until Kist moves it. The rest are A104's, for a machine still on latem
+// vault or OpenVault, which Kist no longer reads. A variable is taken as it
+// is, as the vault takes it. A newer default directory is taken only once it
+// exists, because until the vault is migrated it does not, and an older one
+// is where the vault still is.
 func VaultHome(environ []string) (string, error) {
 	vars := map[string]string{}
 	for _, kv := range environ {
 		k, v, _ := strings.Cut(kv, "=")
 		switch k {
-		case "HOME", vaultHomeVar, latemVaultHomeVar, openVaultHomeVar:
+		case "HOME", vaultHomeVar, pinkVaultHomeVar, latemVaultHomeVar, openVaultHomeVar:
 			vars[k] = v
 		}
 	}
 	home := vars["HOME"]
-	for _, name := range []struct{ variable, dir string }{
-		{vaultHomeVar, vaultHomeDir},
-		{latemVaultHomeVar, latemVaultHomeDir},
-	} {
-		if v := vars[name.variable]; v != "" {
+	for _, v := range []string{vars[vaultHomeVar], vars[pinkVaultHomeVar]} {
+		if v != "" {
 			return v, nil
 		}
-		if home != "" {
-			if fi, err := os.Stat(filepath.Join(home, name.dir)); err == nil && fi.IsDir() {
-				return filepath.Join(home, name.dir), nil
-			}
+	}
+	if home != "" {
+		// Kist takes ~/.kist when anything is there, a link included, and
+		// latem reads the vault where Kist keeps it.
+		if _, err := os.Lstat(filepath.Join(home, vaultHomeDir)); err == nil {
+			return filepath.Join(home, vaultHomeDir), nil
 		}
+		if isDir(filepath.Join(home, pinkVaultHomeDir)) {
+			return filepath.Join(home, pinkVaultHomeDir), nil
+		}
+	}
+	if v := vars[latemVaultHomeVar]; v != "" {
+		return v, nil
+	}
+	if home != "" && isDir(filepath.Join(home, latemVaultHomeDir)) {
+		return filepath.Join(home, latemVaultHomeDir), nil
 	}
 	if v := vars[openVaultHomeVar]; v != "" {
 		return v, nil
@@ -81,7 +98,13 @@ func VaultHome(environ []string) (string, error) {
 	if home != "" {
 		return filepath.Join(home, openVaultHomeDir), nil
 	}
-	return "", errors.New("secrets: vault: none of PINKVAULT_HOME, LATEM_VAULT_HOME, OPENVAULT_HOME or HOME is set, so there is no socket to read")
+	return "", errors.New("secrets: vault: none of KIST_HOME, PINKVAULT_HOME, LATEM_VAULT_HOME, OPENVAULT_HOME or HOME is set, so there is no socket to read")
+}
+
+// isDir reports whether path is a directory, or a link to one.
+func isDir(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.IsDir()
 }
 
 // VaultSearchDirs are where the vault's command is looked for, in order:
@@ -140,7 +163,7 @@ var homebrewBins = []string{"/opt/homebrew/bin", "/usr/local/bin", "/home/linuxb
 func LookVaultCommand(name string, dirs []string) (string, error) {
 	for _, d := range dirs {
 		c := filepath.Join(d, name)
-		// #nosec G703 -- name is one of three fixed names and dirs are PATH,
+		// #nosec G703 -- name is one of four fixed names and dirs are PATH,
 		// cargo's and Homebrew's bins.
 		if fi, err := os.Stat(c); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
 			return c, nil
@@ -149,8 +172,9 @@ func LookVaultCommand(name string, dirs []string) (string, error) {
 	return "", &os.PathError{Op: "look", Path: name, Err: os.ErrNotExist}
 }
 
-// FindVaultCommand is the vault's command in dirs: pinkvault in any of
-// them, else latem-vault, else openvault. ok is false when there is none.
+// FindVaultCommand is the vault's command in dirs: kist in any of them,
+// else pinkvault, else latem-vault, else openvault. ok is false when there
+// is none.
 func FindVaultCommand(dirs []string) (name, path string, ok bool) {
 	for _, n := range VaultCommands {
 		if p, err := LookVaultCommand(n, dirs); err == nil {
@@ -162,7 +186,7 @@ func FindVaultCommand(dirs []string) (name, path string, ok bool) {
 
 // VaultCommandHere is the name of the vault's command on this machine, for
 // what latem tells a person to type: the one [FindVaultCommand] finds from
-// this process's environment, else pinkvault. It is a name and never a
+// this process's environment, else kist. It is a name and never a
 // path, so a message that names it can leave the machine.
 func VaultCommandHere() string {
 	if name, _, ok := FindVaultCommand(VaultSearchDirs(os.Environ())); ok {
