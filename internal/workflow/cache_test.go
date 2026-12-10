@@ -218,7 +218,7 @@ runs:
 	}
 }
 
-// A116: the path-to-mode mapping. Known content-addressed stores are shared
+// A117: the path-to-mode mapping. Known content-addressed stores are shared
 // wherever the home directory is; everything else, Gradle and Cargo above all,
 // stays exclusive.
 func TestCacheLock_PathToMode(t *testing.T) {

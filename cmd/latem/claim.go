@@ -27,12 +27,18 @@ import (
 // The endpoints are the control plane's, under the HTTPS origin of its agent
 // URL:
 //
-//	POST <base>/claim        {"name","os","arch","labels","agent_version"}
+//	POST <base>/claim        {"name","os","arch","labels","agent_version"[,"code"]}
 //	  200 {"device_code","user_code","verification_uri",
 //	       "verification_uri_complete","expires_in","interval"}
 //	POST <base>/claim/token  {"device_code"}
 //	  200 {"machine_id","token"}                  — once; the claim is then spent
 //	  400 {"error":"authorization_pending"|"slow_down"|"expired_token"|"access_denied"}
+//
+// "code" is a code the web app minted for a signed-in person and their
+// workspace (`latem setup --code`). When it is live the claim takes it as its
+// user_code, and the person approves on the page they copied the command
+// from; otherwise the control plane ignores it and issues a fresh code. The
+// agent tells the two apart by whether user_code is the code it sent.
 
 // defaultAgentURL is the hosted control plane's agent endpoint.
 const defaultAgentURL = "wss://gw.latem.dev/agent"
@@ -65,6 +71,53 @@ type claimRequest struct {
 	Arch         string   `json:"arch"`
 	Labels       []string `json:"labels"`
 	AgentVersion string   `json:"agent_version"`
+	// Code is a code the web app minted, as normalizeUserCode spells it, or
+	// empty: then the field is left out and the claim is as it always was.
+	Code string `json:"code,omitempty"`
+}
+
+// The user code's shape, latem-cloud's USER_CODE_ALPHABET and
+// USER_CODE_LENGTH: eight letters with no vowels, so that no code spells a
+// word, shown as XXXX-XXXX.
+const (
+	userCodeAlphabet = "BCDFGHJKLMNPQRSTVWXZ"
+	userCodeLength   = 8
+)
+
+// normalizeUserCode reads a code the way latem-cloud's normalizeUserCode
+// does: case, spaces and dashes are ignored, and the result is XXXX-XXXX. A
+// character outside the alphabet makes it not a code, rather than a code with
+// a typo to guess at.
+func normalizeUserCode(raw string) (string, bool) {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(raw) {
+		if r == '-' || unicode.IsSpace(r) {
+			continue
+		}
+		if !strings.ContainsRune(userCodeAlphabet, r) {
+			return "", false
+		}
+		b.WriteRune(r)
+	}
+	s := b.String()
+	if len(s) != userCodeLength {
+		return "", false
+	}
+	return s[:4] + "-" + s[4:], true
+}
+
+// parseCodeFlag is --code, read before any request is made: empty is no code,
+// and anything that is not one is a usage error.
+func parseCodeFlag(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", nil
+	}
+	code, ok := normalizeUserCode(raw)
+	if !ok {
+		return "", usageErrorf("--code %q is not a latem code: it is eight letters from %s, like BCDF-GHJK, "+
+			"as the page at app.latem.dev shows it", displayText(raw), userCodeAlphabet)
+	}
+	return code, nil
 }
 
 type claimStart struct {

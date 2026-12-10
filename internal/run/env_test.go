@@ -465,7 +465,7 @@ func TestEnv_AnUnnumberedRunExportsNothing(t *testing.T) {
 	}
 }
 
-// A116: a cache's lock mode reaches the cache manager, and the run's id is
+// A117: a cache's lock mode reaches the cache manager, and the run's id is
 // the holder of both its Acquire and its Release, so a release drops this
 // run's shared hold and no other run's.
 func TestEnv_CacheLockAndHolderReachTheManager(t *testing.T) {

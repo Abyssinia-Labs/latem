@@ -375,7 +375,7 @@ func TestParse_Workspace(t *testing.T) {
 	}
 }
 
-// A116: caches[].lock is "exclusive", the default, or "shared".
+// A117: caches[].lock is "exclusive", the default, or "shared".
 func TestParse_CacheLock(t *testing.T) {
 	doc := func(line string) string {
 		return "version: 1\ncaches:\n  - name: bun\n    path: /root/.bun/install/cache\n" + line +

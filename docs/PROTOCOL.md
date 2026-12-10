@@ -129,6 +129,26 @@ POST <base>/claim
 runners' labels unless `--label` overrides them. `name`, `os`, `arch` and
 `labels` are what the person approving sees, and display only.
 
+`code` is sent only with `latem setup --code` (or `latem register --code`)
+(A118): a code the web app minted for a signed-in person and their workspace,
+as `XXXX-XXXX` over `BCDFGHJKLMNPQRSTVWXZ`. The agent reads the flag as
+latem-cloud does — case, spaces and dashes ignored — and refuses anything else
+before it sends a request.
+
+```
+POST <base>/claim
+{"name":"mac-mini","os":"darwin","arch":"arm64","labels":["macos","arm64"],"agent_version":"v0.2.0","code":"BCDF-GHJK"}
+```
+
+When the code is live and has started no claim, the claim takes it as its
+`user_code` and the person approves on the page that minted it. Otherwise
+(spent, expired, not a code) latem-cloud ignores the field and the claim gets a
+fresh code. The agent tells the two apart by whether `user_code` is the code it
+sent: when it is, it prints `Connecting <name> to <host> for your workspace`,
+with no link and no browser opened; when it is not, it says the code has
+expired and prints the new code with `verification_uri_complete`, opening it as
+below. It polls as usual either way.
+
 ```
 POST <base>/claim/token
 {"device_code":"…"}

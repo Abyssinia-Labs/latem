@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// A116 tests: a cache can be held shared, by any number of runs at once, and
+// A117 tests: a cache can be held shared, by any number of runs at once, and
 // eviction still waits for every one of them.
 
 func shared(name string) []Request {

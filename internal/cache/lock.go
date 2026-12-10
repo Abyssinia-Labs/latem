@@ -23,7 +23,7 @@ const lockPoll = 50 * time.Millisecond
 // the concurrency > 1 case RUNNER_SPEC §14.3 is actually about, and makes the
 // timeout deterministic instead of dependent on flock's retry loop.
 //
-// Since A116 both layers are reader/writer locks: a shared hold admits other
+// Since A117 both layers are reader/writer locks: a shared hold admits other
 // shared holds, an exclusive one admits nobody. A hold belongs to a holder (a
 // run's id), because a cache that two runs share has to know whose hold a
 // release drops.
@@ -260,7 +260,7 @@ func (s *lockSet) release(path, holder string) error {
 // tryExclusive takes the lock at path exclusively if nobody — in this process
 // or another — holds it either way, and returns its release. It does not
 // wait: prune uses it, and a prune that queued behind a build would hold every
-// run that asks for the cache after it (A116).
+// run that asks for the cache after it (A117).
 func (s *lockSet) tryExclusive(path string) (release func(), ok bool, err error) {
 	s.mu.Lock()
 	g := s.gate(path)

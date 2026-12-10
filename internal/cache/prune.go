@@ -117,7 +117,7 @@ func (l *Local) pruneCaches(ctx context.Context, opts PruneOptions, report *Repo
 }
 
 // evict takes one cache down to target, holding its lock exclusively while it
-// does (A116).
+// does (A117).
 //
 // The lock is taken without waiting. A cache any run holds — exclusively, or
 // shared by any number of runs — is left for the next pass: evicting under it
@@ -153,7 +153,7 @@ func (l *Local) evict(ctx context.Context, info Info, target int64, report *Repo
 }
 
 // Remove deletes one cache, waiting at most the lock timeout for every run
-// that holds it to finish (A116). It is `latem cache rm`.
+// that holds it to finish (A117). It is `latem cache rm`.
 //
 // It waits where prune does not, because a person typed it and would rather
 // wait than be told to try again; and it waits on LOCK_EX, so a cache shared

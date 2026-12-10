@@ -31,7 +31,7 @@ const cacheAction = "actions/cache"
 // pointed at — npm, pnpm, Go modules, Gradle, Cargo, pip — accumulating is
 // what was wanted all along.
 //
-// Each mount carries a lock mode (A116): shared for the content-addressed
+// Each mount carries a lock mode (A117): shared for the content-addressed
 // stores in [sharedStores], so jobs caching one store do not queue for it,
 // exclusive otherwise; the `latem-lock` input overrides either.
 //
@@ -203,13 +203,13 @@ func cacheNameFor(target string) string {
 }
 
 // lockInputName is the `with:` input that says how a run holds the cache
-// (A116): `shared` or `exclusive`. actions/cache has no such input, and
+// (A117): `shared` or `exclusive`. actions/cache has no such input, and
 // GitHub's runner warns about an input it does not know and carries on, so
 // one workflow runs in both places.
 const lockInputName = "latem-lock"
 
 // sharedStores are the package stores a path names that latem mounts with a
-// shared lock unless `latem-lock` says otherwise (A116). Each is
+// shared lock unless `latem-lock` says otherwise (A117). Each is
 // content-addressed: an entry is written under a temporary name and renamed
 // into place, so concurrent processes never see a partial one, and the tool
 // is built for several of itself running at once on one machine. This list is
@@ -275,7 +275,7 @@ func isLayoutVersion(s string) bool {
 	return true
 }
 
-// cacheLock decides how a run holds the cache at target (A116): what the
+// cacheLock decides how a run holds the cache at target (A117): what the
 // `latem-lock` input says, else shared for a store in [sharedStores], else
 // exclusive, written as the empty default.
 func cacheLock(target, input, uses string) (string, error) {

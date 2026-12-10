@@ -623,7 +623,7 @@ defaults:
 caches:
   - name: pnpm
     path: /home/runner/.pnpm-store
-    lock: shared            # content-addressed: runs mount it together (§14.3, A116)
+    lock: shared            # content-addressed: runs mount it together (§14.3, A117)
   - name: gradle
     path: /home/runner/.gradle
   - name: cocoapods
@@ -1099,7 +1099,7 @@ Two runs writing one `~/.gradle` or `~/.cargo` corrupt each other, and the resul
 
 - Runners never share a cache volume — the name embeds the runner.
 - Within a runner, concurrency > 1 requires per-cache `flock` on `<cache-root>/.latem-lock`, acquired during `preparing` and released at `collecting`.
-- Each cache has a lock mode (A116). `exclusive`, the default, takes `LOCK_EX`: one run at a time. `shared` takes `LOCK_SH`: any number of runs mount the cache together. `shared` is for content-addressed package stores, which write each entry under a temporary name and rename it into place, so concurrent processes never see a partial entry. `~/.gradle` and `~/.cargo` rewrite shared index files in place and stay exclusive.
+- Each cache has a lock mode (A117). `exclusive`, the default, takes `LOCK_EX`: one run at a time. `shared` takes `LOCK_SH`: any number of runs mount the cache together. `shared` is for content-addressed package stores, which write each entry under a temporary name and rename it into place, so concurrent processes never see a partial entry. `~/.gradle` and `~/.cargo` rewrite shared index files in place and stay exclusive.
 - The mode is `caches[].lock` in `jobs.yaml`. For `uses: actions/cache` it is the `latem-lock` input, else `shared` when the path is a known content-addressed store (bun's install cache, npm's `_cacache`, the pnpm store, Go's module cache, pip's http cache), else `exclusive`.
 - Eviction takes `LOCK_EX`, so it waits for every run holding the cache, shared or not. Prune tries without waiting and leaves a held cache for its next pass; `latem cache rm` waits, up to the same timeout.
 - Within one agent, a cache's in-process gate is a reader/writer gate. While a run waits for a cache exclusively, new shared holders wait behind it, so a stream of shared runs cannot starve it.
@@ -1317,7 +1317,7 @@ The original argument survives for what it did cover: the runner still invokes `
 ## 19. Local trigger and CLI
 
 ```
-latem setup [--url U] [--repo owner/name …] [--like HOST|FILE] [--no-register] [--no-service]   config, repositories, register, service, doctor; idempotent (A54, A57). --like copies another machine's allowlist, and at a terminal its aliases and the two settings (A102)
+latem setup [--url U] [--repo owner/name …] [--like HOST|FILE] [--code XXXX-XXXX] [--no-register] [--no-service]   config, repositories, register, service, doctor; idempotent (A54, A57). --like copies another machine's allowlist, and at a terminal its aliases and the two settings (A102). --code registers with a code the web app minted, approved on that page (A118)
 latem setup apply <item-id>... [--kind K] [--json]   Close what `setup --json` says is in the way, as the setup screen would, without it; a person's item, or one of the two settings that give something up off a terminal, exits 4 (A94). A secret or variable no store holds is closed where it will be read, OpenVault first (A97)
 latem agent                          Run the daemon (foreground; service wrappers in §23)
 latem run <repo> <job> [--ref R] [--input k=v] [--follow | --wait | --detach]   Follows the run's log on a terminal and exits with its result; for a script, or with --detach, queues it and prints its id (A81)
@@ -1327,7 +1327,7 @@ latem logs <run-id> [-f]
 latem artifacts <run-id>             A run's recorded artifacts and their local paths; reads no content (§17)
 latem cancel <run-id>
 latem approve <run-id>               Local-only, at a terminal: shows the commit and pins it once a person types it (INV-5, A89)
-latem register [--url U] [--token-file F]   Write config + machine token, verify connectivity; no token: approve in the browser (A54)
+latem register [--url U] [--token-file F] [--code XXXX-XXXX]   Write config + machine token, verify connectivity; no token: approve in the browser (A54), or on the web app page that minted --code (A118)
 latem service reload                 Apply config.toml to the running agent (SIGHUP, A54)
 latem repo add <owner/name> | list | remove <key>   Edit [repos.*] and reload (A54)
 latem secrets set | list | rm [--repo R] [--env E] NAME   Values from stdin or a hidden prompt (A54)
@@ -5395,7 +5395,7 @@ stays until that repository is renamed; GitHub redirects it then.
 
 | # | Section | Change | Why |
 |---|---|---|---|
-| A116 | §9, §14.3, §14.4, A49 | **A cache is held `exclusive`, the default and the behaviour before A116, or `shared`. A shared cache takes `flock(LOCK_SH)`, so any number of runs mount it at once; within one agent the per-cache gate is a reader/writer gate with the same 10-minute timeout, and an exclusive waiter holds new shared holders back. `jobs.yaml` sets it as `caches[].lock`. For `uses: actions/cache`, the `latem-lock` input sets it; without the input, a path ending in a known content-addressed store (`.bun/install/cache`, `.npm/_cacache`, `pnpm/store` or `.pnpm-store`, with or without pnpm's `/v<N>`, `go/pkg/mod`, `pip/http` or `pip/http-v2`) is shared and any other path is exclusive. `latem-lock: shared` is refused for a path through `.gradle` or `.cargo`. Prune takes `LOCK_EX` without waiting and holds it while it evicts; `latem cache rm` takes `LOCK_EX` waiting up to the lock timeout. A hold belongs to its run, so a release drops that run's hold only. A run locks a cache before it creates the cache's volume or directory** | A cache from `actions/cache` is named by its path alone, so every job on a runner that caches one store shares one volume and one lock. On 2026-12-10, after t4ndem added `actions/cache` on its bun cache, the desktop's `linux` runner (`concurrency = 12`) ran one bun job at a time across every repository: Deploy Staging's `convex` waited about 133 s for main's Checks, its `extension` job about 256 s, and pull requests' Checks queued behind each other (LAT-38). The stores in the list are built for several of the tool running at once on one machine; §14.3's corruption cases are stores that rewrite index files in place |
+| A117 | §9, §14.3, §14.4, A49 | **A cache is held `exclusive`, the default and the behaviour before A117, or `shared`. A shared cache takes `flock(LOCK_SH)`, so any number of runs mount it at once; within one agent the per-cache gate is a reader/writer gate with the same 10-minute timeout, and an exclusive waiter holds new shared holders back. `jobs.yaml` sets it as `caches[].lock`. For `uses: actions/cache`, the `latem-lock` input sets it; without the input, a path ending in a known content-addressed store (`.bun/install/cache`, `.npm/_cacache`, `pnpm/store` or `.pnpm-store`, with or without pnpm's `/v<N>`, `go/pkg/mod`, `pip/http` or `pip/http-v2`) is shared and any other path is exclusive. `latem-lock: shared` is refused for a path through `.gradle` or `.cargo`. Prune takes `LOCK_EX` without waiting and holds it while it evicts; `latem cache rm` takes `LOCK_EX` waiting up to the lock timeout. A hold belongs to its run, so a release drops that run's hold only. A run locks a cache before it creates the cache's volume or directory** | A cache from `actions/cache` is named by its path alone, so every job on a runner that caches one store shares one volume and one lock. On 2026-12-10, after t4ndem added `actions/cache` on its bun cache, the desktop's `linux` runner (`concurrency = 12`) ran one bun job at a time across every repository: Deploy Staging's `convex` waited about 133 s for main's Checks, its `extension` job about 256 s, and pull requests' Checks queued behind each other (LAT-38). The stores in the list are built for several of the tool running at once on one machine; §14.3's corruption cases are stores that rewrite index files in place |
 
 **Why npm's `_cacache` and not `~/.npm`.** `npx` installs packages into `~/.npm/_npx`, and two
 installs into one directory at once are not safe. `_cacache` is the content-addressed part. A
@@ -5412,13 +5412,13 @@ waiting, which the log explains. Such a workflow says `latem-lock: shared`.
 **Why prune does not wait and `rm` does.** Prune runs from the agent's daily ticker. Waiting would
 leave it queued behind a build, and with the writer-preferring gate every run asking for the cache
 after it would queue too. A held cache is evicted on a later pass, as before. `latem cache rm` is a
-person who would rather wait than be told to try again. Before A116 prune checked the lock and let
+person who would rather wait than be told to try again. Before A117 prune checked the lock and let
 go of it before evicting, and `rm` took no lock at all, so a run could mount a cache while it was
 being deleted. Both now hold `LOCK_EX` through the deletion. `rm` keeps a directory cache's lock
 file: unlinking it while a run waits on it would give that run and the next one two different
 files, and both of them the lock.
 
-**Why the holder.** Before A116 a cache had at most one holder in an agent, so `Release(names)`
+**Why the holder.** Before A117 a cache had at most one holder in an agent, so `Release(names)`
 was idempotent by construction. With shared holds, a run's teardown releasing after a failed
 `Acquire` would drop another run's hold, and prune would then evict a cache that run is reading.
 `Acquire` and `Release` take the holder, the run's id.
@@ -5439,3 +5439,26 @@ A workflow job collects in upload steps, which need the container, so it would g
 carry. A shared cache's lock stays held until `collecting`, as an exclusive one does, so prune
 evicts it only when no run is using it.
 
+
+### Amendment from joining with the web app's code
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A118 | §19, A54, PROTOCOL.md §1 | **`latem setup --code XXXX-XXXX`, and `latem register --code`, send a code the web app minted with the claim, as `"code"`. When the control plane answers with that code as `user_code`, the machine is approved on the page the command was copied from, and no link is printed; when it answers with another, the code had expired and the new one is printed with its link. `install.sh --code X` runs `latem setup --code X` once latem is installed** | app.latem.dev's onboarding page mints a ten-minute code bound to the signed-in person and their workspace (latem-cloud's `claims.invite`) and offers the command with it. Without the flag the person copied a command, then had to follow a second link to a second page to approve the code the machine printed, on a page that did not know which workspace they meant |
+
+**Reading the flag.** As latem-cloud's `normalizeUserCode` reads it: upper-cased, spaces and dashes
+dropped, then exactly eight letters from `BCDFGHJKLMNPQRSTVWXZ`, sent as `XXXX-XXXX`. Anything else
+is a usage error (exit 2) said before any request, and so is `--code` with `--no-register`,
+`--json`, `--token` or `--token-file`. A machine already registered says `--code` was not needed.
+
+**Telling the two answers apart.** The control plane ignores a code it cannot take — spent,
+expired, never minted — and the claim is then exactly a claim without one, so the only signal is
+`user_code`. The agent compares it, normalized, with what it sent. The message on a match names the
+approval page's host and not its link: the person is on that page already. On a mismatch the
+message says codes last ten minutes and prints the new code and `verification_uri_complete`,
+opened in a browser on a terminal as A54 does. The poll is A54's either way.
+
+**The installer.** `--code` is its only argument; anything else is warned about and ignored, as
+every argument was before. The code is checked by the same rule before the download, so a typo
+costs nothing. Setup's stdin is the terminal, or `/dev/null` with none: under `curl | sh` the
+script's own stdin is the rest of the script. Without `--code` the installer is unchanged.

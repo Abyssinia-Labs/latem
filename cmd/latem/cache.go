@@ -307,7 +307,7 @@ runner only in the volume (§14.1). Pass --runner when it does.
 
 It takes the cache's lock exclusively first, so it waits — up to ten
 minutes — for every run using the cache to finish, including each of several
-runs sharing one (RUNNER_SPEC A116). No run can mount the cache while it is
+runs sharing one (RUNNER_SPEC A117). No run can mount the cache while it is
 being deleted.`,
 		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

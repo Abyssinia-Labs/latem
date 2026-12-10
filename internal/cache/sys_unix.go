@@ -9,7 +9,7 @@ import (
 )
 
 // tryFlock takes a non-blocking flock on f: LOCK_EX when exclusive, LOCK_SH
-// otherwise (A116). Shared holders do not exclude each other; an exclusive
+// otherwise (A117). Shared holders do not exclude each other; an exclusive
 // holder excludes everyone, which is what lets prune and `latem cache rm` wait
 // for every run using a shared cache.
 //

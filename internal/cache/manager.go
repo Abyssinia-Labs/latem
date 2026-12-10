@@ -32,12 +32,12 @@ var ErrLockTimeout = errors.New("cache: lock acquisition timed out")
 type Request struct {
 	Name   string
 	Target string
-	// Lock is how the run holds the cache while it is mounted (A116). The
-	// zero value is [LockExclusive], §14.3's behaviour before A116.
+	// Lock is how the run holds the cache while it is mounted (A117). The
+	// zero value is [LockExclusive], §14.3's behaviour before A117.
 	Lock LockMode
 }
 
-// LockMode is how a run holds a cache's lock (A116).
+// LockMode is how a run holds a cache's lock (A117).
 type LockMode string
 
 const (
@@ -79,10 +79,10 @@ type Manager interface {
 	// runs writing one ~/.gradle corrupt each other in ways that surface as
 	// intermittent build failures nobody attributes to caching. Within a
 	// runner at concurrency > 1, this takes a per-cache flock held until
-	// [Release] — exclusive or shared, as each Request's Lock says (A116) —
+	// [Release] — exclusive or shared, as each Request's Lock says (A117) —
 	// and returns [ErrLockTimeout] rather than blocking forever.
 	//
-	// holder names who holds the locks: the run's id. Since A116 more than
+	// holder names who holds the locks: the run's id. Since A117 more than
 	// one run can hold one cache, so a release has to say whose hold it drops.
 	//
 	// A Request with an empty Target is an error, not a cache that quietly

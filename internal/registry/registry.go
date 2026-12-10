@@ -93,13 +93,13 @@ type Defaults struct {
 type CacheDecl struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
-	// Lock is how a run holds the cache while it is mounted (A116):
+	// Lock is how a run holds the cache while it is mounted (A117):
 	// "exclusive", the default, one run at a time; or "shared", any number
 	// at once, for a content-addressed package store.
 	Lock string `json:"lock,omitempty"`
 }
 
-// Cache lock modes, as jobs.yaml writes them (A116). The cache package has
+// Cache lock modes, as jobs.yaml writes them (A117). The cache package has
 // the same two words as its own type; they are repeated here rather than
 // imported because the registry describes a file and must not depend on what
 // runs it.

@@ -86,7 +86,7 @@ func seedCache(t *testing.T, configDir, runner, name string) string {
 }
 
 // assertEmptied checks that `cache rm` deleted a directory cache's contents.
-// The lock file stays (A116): unlinking it while a run waits on it would hand
+// The lock file stays (A117): unlinking it while a run waits on it would hand
 // that run and the next one two different files, and both the lock.
 func assertEmptied(t *testing.T, dir string) {
 	t.Helper()

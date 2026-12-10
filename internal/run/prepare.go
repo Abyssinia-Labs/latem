@@ -273,7 +273,7 @@ func (x *execution) acquireCaches(ctx context.Context) ([]executor.CacheMount, e
 		names = append(names, c.Name)
 	}
 
-	// The run's id is the holder: since A116 several runs can hold one
+	// The run's id is the holder: since A117 several runs can hold one
 	// cache, and the release below must drop this run's hold and no other's.
 	holder := x.run.ID
 	mounts, err := x.o.caches.Acquire(ctx, x.runner.Name, holder, reqs)
@@ -360,7 +360,7 @@ func (x *execution) actionsDir() (string, error) {
 const actionsDirMode = 0o700
 
 // describeCaches names each cache for the log, with its lock when it is shared
-// (A116): a run that waited for a cache, or did not, is explained by it.
+// (A117): a run that waited for a cache, or did not, is explained by it.
 func describeCaches(caches []registry.CacheDecl) string {
 	parts := make([]string, 0, len(caches))
 	for _, c := range caches {

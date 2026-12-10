@@ -161,7 +161,7 @@ func (l *Local) volumeBacked(runner string) bool {
 // Each cache is locked before its backing store is ensured. The other order
 // lets a prune that holds the lock remove a volume this run has just been told
 // exists, and the run then mounts a volume Docker creates on the fly, without
-// the labels that make it ours (A116).
+// the labels that make it ours (A117).
 func (l *Local) Acquire(ctx context.Context, runner, holder string, reqs []Request) ([]executor.CacheMount, error) {
 	if err := validateName("runner", runner); err != nil {
 		return nil, cacheErr(err, "acquiring caches")
