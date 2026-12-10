@@ -85,6 +85,22 @@ func seedCache(t *testing.T, configDir, runner, name string) string {
 	return dir
 }
 
+// assertEmptied checks that `cache rm` deleted a directory cache's contents.
+// The lock file stays (A116): unlinking it while a run waits on it would hand
+// that run and the next one two different files, and both the lock.
+func assertEmptied(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("reading %s: %v", dir, err)
+	}
+	for _, e := range entries {
+		if e.Name() != ".latem-lock" {
+			t.Errorf("the cache is still there: %s holds %s", dir, e.Name())
+		}
+	}
+}
+
 func TestCacheLs_ListsDirectoryBackedCaches(t *testing.T) {
 	dir := cacheConfigDir(t, "ios")
 	seedCache(t, dir, "ios", "derived-data")
@@ -142,9 +158,7 @@ func TestCacheRm_DeletesTheCacheAndNothingElse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cache rm: %v", err)
 	}
-	if _, err := os.Stat(target); !os.IsNotExist(err) {
-		t.Errorf("the cache is still there: %v", err)
-	}
+	assertEmptied(t, target)
 	if _, err := os.Stat(keep); err != nil {
 		t.Errorf("rm took the other cache with it: %v", err)
 	}
@@ -183,9 +197,7 @@ func TestCacheRm_RefusesAnAmbiguousName(t *testing.T) {
 	if _, _, err := execCommand(t, "cache", "rm", "gradle", "--runner", "android"); err != nil {
 		t.Fatalf("cache rm --runner android: %v", err)
 	}
-	if _, err := os.Stat(second); !os.IsNotExist(err) {
-		t.Error("--runner android did not delete android's cache")
-	}
+	assertEmptied(t, second)
 	if _, err := os.Stat(first); err != nil {
 		t.Error("--runner android deleted ios's cache")
 	}

@@ -109,34 +109,100 @@ func (l *Local) pruneCaches(ctx context.Context, opts PruneOptions, report *Repo
 			continue
 		}
 
-		volumeBacked := l.volumeBacked(info.Runner)
-		if l.locks.busy(l.paths.lockPath(info.Runner, info.Name, volumeBacked)) {
-			// A run holds this cache. Evicting under it produces exactly the
-			// intermittent corruption §14.3 exists to prevent, and it would
-			// look like a flaky build rather than a bug in the pruner.
-			continue
-		}
-
-		if !volumeBacked {
-			freed, err := evictDir(info.Source, target)
-			if err != nil {
-				errs = append(errs, err)
-			}
-			if freed > 0 {
-				report.BytesReclaimed += freed
-				report.VolumesEvicted = append(report.VolumesEvicted, info.Source)
-			}
-			continue
-		}
-
-		if err := l.opts.Docker.VolumeRemove(ctx, info.Source); err != nil {
+		if err := l.evict(ctx, info, target, report); err != nil {
 			errs = append(errs, err)
-			continue
 		}
-		report.BytesReclaimed += info.SizeBytes
-		report.VolumesEvicted = append(report.VolumesEvicted, info.Source)
 	}
 	return errors.Join(errs...)
+}
+
+// evict takes one cache down to target, holding its lock exclusively while it
+// does (A116).
+//
+// The lock is taken without waiting. A cache any run holds — exclusively, or
+// shared by any number of runs — is left for the next pass: evicting under it
+// produces exactly the intermittent corruption §14.3 exists to prevent, and it
+// would look like a flaky build rather than a bug in the pruner. Holding the
+// lock through the deletion, rather than checking it and letting it go, is
+// what stops a run from mounting the cache halfway through.
+func (l *Local) evict(ctx context.Context, info Info, target int64, report *Report) error {
+	volumeBacked := l.volumeBacked(info.Runner)
+	release, ok, err := l.locks.tryExclusive(l.paths.lockPath(info.Runner, info.Name, volumeBacked))
+	if err != nil || !ok {
+		// An error here is a lock file that cannot be opened or locked; the
+		// safe answer is the same as for a busy one, leave the cache alone.
+		return err
+	}
+	defer release()
+
+	if !volumeBacked {
+		freed, err := evictDir(info.Source, target)
+		if freed > 0 {
+			report.BytesReclaimed += freed
+			report.VolumesEvicted = append(report.VolumesEvicted, info.Source)
+		}
+		return err
+	}
+
+	if err := l.opts.Docker.VolumeRemove(ctx, info.Source); err != nil {
+		return err
+	}
+	report.BytesReclaimed += info.SizeBytes
+	report.VolumesEvicted = append(report.VolumesEvicted, info.Source)
+	return nil
+}
+
+// Remove deletes one cache, waiting at most the lock timeout for every run
+// that holds it to finish (A116). It is `latem cache rm`.
+//
+// It waits where prune does not, because a person typed it and would rather
+// wait than be told to try again; and it waits on LOCK_EX, so a cache shared
+// by several runs is deleted only once the last of them lets go.
+func (l *Local) Remove(ctx context.Context, runner, name string) error {
+	if err := validateName("runner", runner); err != nil {
+		return cacheErr(err, "removing cache %q", name)
+	}
+	if err := validateName("cache", name); err != nil {
+		return cacheErr(err, "removing a cache on runner %s", runner)
+	}
+	volumeBacked := l.volumeBacked(runner)
+	if volumeBacked && l.opts.Docker == nil {
+		return cacheErr(nil, "runner %s is docker-backed but no docker client is configured", runner)
+	}
+
+	release, err := l.locks.waitExclusive(ctx, l.paths.lockPath(runner, name, volumeBacked), l.opts.LockTimeout)
+	if err != nil {
+		return cacheErr(err, "waiting for the runs using cache %q on runner %s", name, runner)
+	}
+	defer release()
+
+	if volumeBacked {
+		vol := VolumeName(runner, name)
+		if err := l.opts.Docker.VolumeRemove(ctx, vol); err != nil {
+			return cacheErr(err, "removing volume %s", vol)
+		}
+		return nil
+	}
+	// Everything but the lock file, which is held open right now and which
+	// is also the cache's last-used stamp; an empty cache with a stamp is
+	// one the next run fills.
+	dir := l.paths.cacheDir(runner, name)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return cacheErr(err, "reading %s", dir)
+	}
+	for _, e := range entries {
+		if e.Name() == lockFileName {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+			return cacheErr(err, "removing %s", dir)
+		}
+	}
+	return nil
 }
 
 // evictDir deletes top-level entries by access time until the tree is under

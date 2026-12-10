@@ -132,7 +132,9 @@ Caches are scoped per runner, never shared across runners, and a runner at
 concurrency > 1 takes a per-cache lock. Two runs writing one `~/.gradle`
 corrupt each other in ways that surface as intermittent failures nobody
 attributes to caching, so that is prevented structurally rather than
-documented.
+documented. A content-addressed package store, such as bun's, npm's or pnpm's
+cache or Go's modules, is built for many writers at once, so its lock is shared
+and the runs that mount it do not wait for each other.
 
 
 **A workflow's `uses: actions/cache` becomes one of these**, with no edit to the

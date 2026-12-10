@@ -305,9 +305,10 @@ architecture — and not to reclaim disk, which is ` + "`latem cache prune`" + `
 A cache name can exist on more than one runner, because the name embeds the
 runner only in the volume (§14.1). Pass --runner when it does.
 
-Run this while the agent is idle. This command does not take the per-cache
-lock ` + "`latem agent`" + ` holds during a run, because the cache manager exposes no
-way to take one without also provisioning the cache.`,
+It takes the cache's lock exclusively first, so it waits — up to ten
+minutes — for every run using the cache to finish, including each of several
+runs sharing one (RUNNER_SPEC A116). No run can mount the cache while it is
+being deleted.`,
 		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return removeCache(cmd.Context(), cmd.OutOrStdout(), args[0], runner)
@@ -359,27 +360,25 @@ func removeCache(ctx context.Context, out io.Writer, name, runner string) error 
 	}
 
 	if r.Executor == config.ExecutorDocker {
-		api, closeAPI, err := openDockerCacheAPI(cfg.Docker.Host)
+		// openCacheManager carries on without a daemon it cannot reach, so
+		// that `cache ls` still shows the directories. Here the daemon is the
+		// whole job, and its own error says more than "no docker client".
+		_, closeAPI, err := openDockerCacheAPI(cfg.Docker.Host)
 		if err != nil {
 			return err
 		}
-		defer closeAPI()
-		volume := cache.VolumeName(in.Runner, in.Name)
-		if err := api.VolumeRemove(ctx, volume); err != nil {
-			return fmt.Errorf("removing volume %s: %w", volume, err)
-		}
-		printf(out, "removed volume %s (%s)\n", volume, formatBytes(in.SizeBytes))
-		return nil
+		closeAPI()
 	}
 
-	// Directory-backed caches for tart and native runners (§14.2). The path
-	// comes from config's own derivation rather than being assembled here, so
-	// relocating the config directory relocates this too.
-	dir := filepath.Join(cfg.Paths.RunnerCacheDir(in.Runner), in.Name)
-	if err := os.RemoveAll(dir); err != nil {
-		return fmt.Errorf("removing %s: %w", dir, err)
+	printf(out, "waiting for runs using %s to finish…\n", in.Name)
+	if err := mgr.Remove(ctx, in.Runner, in.Name); err != nil {
+		return err
 	}
-	printf(out, "removed %s (%s)\n", dir, formatBytes(in.SizeBytes))
+	if r.Executor == config.ExecutorDocker {
+		printf(out, "removed volume %s (%s)\n", cache.VolumeName(in.Runner, in.Name), formatBytes(in.SizeBytes))
+		return nil
+	}
+	printf(out, "removed %s (%s)\n", in.Source, formatBytes(in.SizeBytes))
 	return nil
 }
 

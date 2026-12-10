@@ -374,3 +374,35 @@ func TestParse_Workspace(t *testing.T) {
 		t.Fatalf("a misspelt workspace was taken: %v", err)
 	}
 }
+
+// A116: caches[].lock is "exclusive", the default, or "shared".
+func TestParse_CacheLock(t *testing.T) {
+	doc := func(line string) string {
+		return "version: 1\ncaches:\n  - name: bun\n    path: /root/.bun/install/cache\n" + line +
+			"jobs:\n  test:\n    runs_on: [linux]\n    caches: [bun]\n    steps: [{run: \"true\"}]\n"
+	}
+	for _, tc := range []struct{ line, want string }{
+		{"", ""},
+		{"    lock: exclusive\n", CacheLockExclusive},
+		{"    lock: shared\n", CacheLockShared},
+	} {
+		r, err := Parse([]byte(doc(tc.line)))
+		if err != nil {
+			t.Fatalf("%q: %v", tc.line, err)
+		}
+		if got := r.Caches[0].Lock; got != tc.want {
+			t.Errorf("%q: lock = %q, want %q", tc.line, got, tc.want)
+		}
+		res, dec := r.Admit(protocol.RunRequest{Job: "test", Ref: "refs/heads/main"}, []string{"linux"})
+		if !dec.OK() {
+			t.Fatalf("%q: admission refused: %+v", tc.line, dec)
+		}
+		if res.Caches[0].Lock != tc.want {
+			t.Errorf("%q: admitted lock = %q, want %q", tc.line, res.Caches[0].Lock, tc.want)
+		}
+	}
+	_, err := Parse([]byte(doc("    lock: shard\n")))
+	if err == nil || !strings.Contains(err.Error(), `lock "shard" must be "exclusive" or "shared"`) {
+		t.Fatalf("a misspelt lock was taken: %v", err)
+	}
+}

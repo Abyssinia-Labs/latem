@@ -8,7 +8,10 @@ import (
 	"syscall"
 )
 
-// tryFlock takes an exclusive, non-blocking flock on f.
+// tryFlock takes a non-blocking flock on f: LOCK_EX when exclusive, LOCK_SH
+// otherwise (A116). Shared holders do not exclude each other; an exclusive
+// holder excludes everyone, which is what lets prune and `latem cache rm` wait
+// for every run using a shared cache.
 //
 // Non-blocking is what makes the ten-minute timeout in RUNNER_SPEC §14.3
 // implementable: syscall.Flock without LOCK_NB blocks in the kernel, where no
@@ -19,8 +22,12 @@ import (
 // flock associates the lock with the open file description, not the process,
 // so two os.OpenFile calls in one agent contend exactly as two agents would.
 // That is what lets the concurrency test be a real test.
-func tryFlock(f *os.File) (bool, error) {
-	err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+func tryFlock(f *os.File, exclusive bool) (bool, error) {
+	how := syscall.LOCK_SH
+	if exclusive {
+		how = syscall.LOCK_EX
+	}
+	err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB)
 	if err == nil {
 		return true, nil
 	}
