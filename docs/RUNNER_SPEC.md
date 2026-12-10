@@ -466,7 +466,8 @@ WebSocket to the control plane. `Authorization: Bearer <machine-token>`.
 
 - Reconnect with exponential backoff: 1s → 2s → 4s … capped at 60s, ±20% jitter.
 - Ping the control plane every 15s, §20's heartbeat interval. Give a connection up when nothing — no frame, no pong — has arrived on it for 30s, or when a frame cannot be written in 30s; log why, and reconnect as above. A dead link is otherwise invisible: a write succeeds once it is in the kernel's buffer (amendment A98).
-- On reconnect the agent sends a resume frame carrying, for every non-terminal run it owns, `{run_id, state, last_acked_seq}`. The server replays commands the agent missed and resumes log ingestion from `last_acked_seq + 1`. Every handler is idempotent by run id. The `last_acked_seq` in that frame is **this transport's own** — the live sink's position when there is one, and `broker_state` under `broker = 'remote'` otherwise (§22, amendment A28). It is never the machine's high-water mark, which a local broker writing to the same disk keeps far ahead of any network.
+- On reconnect the agent sends a resume frame carrying, for every non-terminal run it owns and for every run whose end the control plane has not answered (A119), `{run_id, state, last_acked_seq}`. The server replays commands the agent missed and resumes log ingestion from `last_acked_seq + 1`. Every handler is idempotent by run id. The `last_acked_seq` in that frame is **this transport's own** — the live sink's position when there is one, and `broker_state` under `broker = 'remote'` otherwise (§22, amendment A28). It is never the machine's high-water mark, which a local broker writing to the same disk keeps far ahead of any network.
+- A transition the control plane has not answered stays owed: no ack, a timeout, a dropped link, and a server that threw while handling it are all no answer. Every reconnect replays what is owed, and while connected a run's end is sent again on the reconnect schedule above until it is answered. An ack is an answer whether it accepts or refuses, and an answer is recorded in `broker_state` under `broker = 'remote'`, which ends the replay (A119).
 - Log frames buffer to disk while disconnected, bounded at 50 MB per run; beyond that, drop and emit one marker frame recording how many lines were lost. Sequence numbers keep incrementing across the gap so the gap is visible rather than silent.
 - If the token is rejected (`401`), stop retrying, log loudly, and continue serving the local broker. A revoked token must never disable local operation.
 - `[agent] remote_logs = "always" | "on_failure"` (default `always`) controls whether frames ship live or are buffered and sent only if the run reaches a failing terminal state. `on_failure` exists for verbose Gradle output; it trades live viewing for bandwidth.
@@ -5488,3 +5489,25 @@ opened in a browser on a terminal as A54 does. The poll is A54's either way.
 every argument was before. The code is checked by the same rule before the download, so a typo
 costs nothing. Setup's stdin is the terminal, or `/dev/null` with none: under `curl | sh` the
 script's own stdin is the rest of the script. Without `--code` the installer is unchanged.
+
+### Amendment from a run's end that the control plane never took
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A119 | §7.4, A28, PROTOCOL.md §4.1, §4.2, §6 | **A transition the remote transport sent and the control plane did not answer stays owed. No answer means no ack: a timeout, a link that dropped, and a control plane that threw while handling the update and sent nothing back. An ack answers it, `ok: true` or `ok: false`, and an answer of either kind is recorded in `broker_state` under `broker = 'remote'`, so a refusal is no longer replayed on every reconnect. The resume frame lists, besides every non-terminal run, every run whose end is owed, in that terminal state. While a connection lasts, a run's end that is owed is sent again on §7.4's reconnect schedule (1 s, doubling, capped at 60 s, ±20%), from the transport's own copy of the update when it has one and from the run's row otherwise, until it is answered. Earlier states that are owed wait for the next connection's replay, as before** | On 2026-12-09 run `rc78wfd4dn3gbtjs5qemp4rwy` (latem-cloud's deploy job) finished `failed` at 21:24. latem-cloud's `agent.report` threw on every report of it (a job with two `flakyJobs` rows, fixed in latem-cloud #110), and its gateway answers a frame whose mutation throws with nothing. internal/run's five attempts timed out, and the transport remembered the update, but it sent it again only on a new connection. The two reconnects that followed, at 21:48 and 21:49, came while the server still threw. Their resume frames listed non-terminal runs only, so the run was missing, and the control plane, which still had it `collecting`, marked it unaccounted. After the fix nothing sent it again, and at 22:02 the control plane closed it `interrupted`. The agent's `result.json` said `"settled": true` throughout, which is right: `settled` says the run's state is its last, not that any transport delivered it |
+
+**Why only a run's end is sent while connected.** internal/run delivers a run's states in order, one
+goroutine per run and broker. A retry beside it could put an earlier state after a later one, and a
+control plane shows `running` after `collecting` as a build going backwards. A terminal state is
+safe to send at any point: it is the run's last, and the control plane keeps a terminal state
+against any later update (PROTOCOL.md §4.2). An owed earlier state gets the replay that every new
+connection runs, as before A119.
+
+**Why a refusal settles it.** latem-cloud refuses a report for a run it does not know or that is
+not this machine's, or one it cannot read. None of those changes on a second asking. Kept owed, a
+refused end would be listed in every resume and retried every minute for the life of the machine.
+
+**Why listing the end in resume is safe.** latem-cloud's `planResume` adopts the state the agent
+lists for a run it still holds non-terminal, which takes the run out of the unaccounted sweep. A
+run it has closed already, or never had, comes back as `unknown` and changes nothing. The full
+update follows in the replay and is recorded in the run's history either way.

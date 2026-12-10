@@ -26,8 +26,9 @@ import (
 // The three methods that are not about accepting a run are the interesting
 // ones:
 //
-//   - NonTerminal builds the resume frame. It is the answer to "what does this
-//     machine still owe the control plane".
+//   - NonTerminal builds the resume frame, with the runs Unreported says have
+//     ended unanswered (A119). Together they are the answer to "what does
+//     this machine still hold or owe the control plane".
 //   - Unreported is the restart-safe half of the transition replay. This
 //     transport's own memory covers a reconnect; only the database covers a
 //     process that died in between.

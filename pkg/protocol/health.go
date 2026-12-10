@@ -151,8 +151,9 @@ type Resume struct {
 	Runs      []RunResume `json:"runs"`
 }
 
-// RunResume is one non-terminal run the agent still owns, and where its log
-// stream left off.
+// RunResume is one non-terminal run the agent still owns, or one that has
+// ended without the control plane answering its end, in that terminal state
+// (RUNNER_SPEC A119); and where its log stream left off.
 type RunResume struct {
 	RunID string   `json:"run_id"`
 	State RunState `json:"state"`
