@@ -53,6 +53,9 @@ type runEnv struct {
 	sidecar       string
 	// grace is the SIGTERM-to-SIGKILL pause for a step stopped in place (A45).
 	grace time.Duration
+	// oomKills is the run container's oom_kill count as last read, so that
+	// a step is blamed only for kills since (LAT-39).
+	oomKills int64
 }
 
 var _ executor.Env = (*runEnv)(nil)
@@ -190,10 +193,11 @@ func (e *runEnv) Exec(ctx context.Context, step executor.Step, stdout, stderr io
 
 	var (
 		code int
+		oom  *executor.OOMKill
 		err  error
 	)
 	if step.Container != nil {
-		code, err = e.runContainerStep(execCtx, step, env, stdout, stderr)
+		code, oom, err = e.runContainerStep(execCtx, step, env, stdout, stderr)
 	} else {
 		code, err = e.exec(execCtx, container.ExecOptions{
 			User:         e.user,
@@ -203,6 +207,11 @@ func (e *runEnv) Exec(ctx context.Context, step executor.Step, stdout, stderr io
 			AttachStdout: true,
 			AttachStderr: true,
 		}, stdout, stderr)
+		// LAT-39: asked straight away, before the reads below run anything
+		// else in the container, and only for the one exit a kill produces.
+		if err == nil && code == executor.ExitSIGKILL {
+			oom = e.oomOf(ctx)
+		}
 	}
 
 	// A step that outlived its own timeout is stopped before its files are
@@ -217,21 +226,21 @@ func (e *runEnv) Exec(ctx context.Context, step executor.Step, stdout, stderr io
 	// next one so that the warnings land in the log of the step that caused
 	// them, which is the only place an author will look.
 	if mergeErr := e.mergeEnvFile(ctx, envFile, stdout); mergeErr != nil && err == nil {
-		return executor.Result{ExitCode: code}, mergeErr
+		return executor.Result{ExitCode: code, OOM: oom}, mergeErr
 	}
 	// Outputs are read back even from a failed step: GitHub keeps them, and a
 	// later `if: failure()` step reading `steps.build.outputs.log` is the
 	// idiom that depends on it.
 	outputs, outErr := e.readOutputs(ctx, stdout)
 	if outErr != nil && err == nil {
-		return executor.Result{ExitCode: code}, outErr
+		return executor.Result{ExitCode: code, OOM: oom}, outErr
 	}
 	state, stateErr := e.readState(ctx, stdout)
 	if stateErr != nil && err == nil {
-		return executor.Result{ExitCode: code}, stateErr
+		return executor.Result{ExitCode: code, OOM: oom}, stateErr
 	}
 	if psErr := e.readPathAndSummary(ctx, stdout); psErr != nil && err == nil {
-		return executor.Result{ExitCode: code}, psErr
+		return executor.Result{ExitCode: code, OOM: oom}, psErr
 	}
 
 	if err != nil {
@@ -243,7 +252,7 @@ func (e *runEnv) Exec(ctx context.Context, step executor.Step, stdout, stderr io
 		}
 		return none, wrapErr(protocol.ErrExecutor, err, "step %q", step.Name)
 	}
-	return executor.Result{ExitCode: code, Outputs: outputs, State: state}, nil
+	return executor.Result{ExitCode: code, Outputs: outputs, State: state, OOM: oom}, nil
 }
 
 // StepArgv builds the argv a step is executed with.
@@ -481,7 +490,7 @@ func demux(r io.Reader) (string, error) {
 // executor can.
 func (e *runEnv) runContainerStep(
 	ctx context.Context, step executor.Step, env map[string]string, stdout, stderr io.Writer,
-) (int, error) {
+) (int, *executor.OOMKill, error) {
 	c := step.Container
 	if stdout == nil {
 		stdout = io.Discard
@@ -491,13 +500,13 @@ func (e *runEnv) runContainerStep(
 	}
 
 	if e.requirePinned && !strings.Contains(c.Image, "@sha256:") {
-		return -1, codeErr(protocol.ErrExecutor,
+		return -1, nil, codeErr(protocol.ErrExecutor,
 			"step %q: image %q is named by tag, and this runner sets require_pinned_images; "+
 				"name it by digest (image@sha256:…)", step.Name, c.Image)
 	}
 	if e.ensureImage != nil {
 		if err := e.ensureImage(ctx, c.Image); err != nil {
-			return -1, err
+			return -1, nil, err
 		}
 	}
 	// A tag is a mutable reference, so the run says what it resolved to. This
@@ -538,7 +547,7 @@ func (e *runEnv) runContainerStep(
 
 	created, err := e.api.ContainerCreate(ctx, cfg, host, name)
 	if err != nil {
-		return -1, fmt.Errorf("create container %s: %w", name, err)
+		return -1, nil, fmt.Errorf("create container %s: %w", name, err)
 	}
 	e.mu.Lock()
 	e.sidecar = created.ID
@@ -553,14 +562,14 @@ func (e *runEnv) runContainerStep(
 	}()
 
 	if err := e.api.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
-		return -1, fmt.Errorf("start container %s: %w", name, err)
+		return -1, nil, fmt.Errorf("start container %s: %w", name, err)
 	}
 
 	logs, err := e.api.ContainerLogs(ctx, created.ID, container.LogsOptions{
 		ShowStdout: true, ShowStderr: true, Follow: true,
 	})
 	if err != nil {
-		return -1, fmt.Errorf("attach logs of %s: %w", name, err)
+		return -1, nil, fmt.Errorf("attach logs of %s: %w", name, err)
 	}
 	copyDone := make(chan struct{})
 	go func() {
@@ -580,16 +589,22 @@ func (e *runEnv) runContainerStep(
 		case <-time.After(5 * time.Second):
 		}
 		if st.Error != nil && st.Error.Message != "" {
-			return -1, fmt.Errorf("container %s: %s", name, st.Error.Message)
+			return -1, nil, fmt.Errorf("container %s: %s", name, st.Error.Message)
 		}
-		return int(st.StatusCode), nil
+		code := int(st.StatusCode)
+		// LAT-39: inspected before the deferred remove takes the answer away.
+		var oom *executor.OOMKill
+		if code == executor.ExitSIGKILL {
+			oom = e.containerStepOOM(ctx, created.ID)
+		}
+		return code, oom, nil
 	case err := <-errCh:
-		return -1, fmt.Errorf("wait for %s: %w", name, err)
+		return -1, nil, fmt.Errorf("wait for %s: %w", name, err)
 	case <-ctx.Done():
 		killCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
 		_ = e.api.ContainerKill(killCtx, created.ID, "KILL")
-		return -1, ctx.Err()
+		return -1, nil, ctx.Err()
 	}
 }
 

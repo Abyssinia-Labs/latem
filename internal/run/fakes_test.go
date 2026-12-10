@@ -250,7 +250,9 @@ type fakeEnv struct {
 	// has no file to read back, so a test that wants outputs states them.
 	outputs func(step executor.Step) map[string]string
 	// state, when set, is what a step "wrote" to $GITHUB_STATE (A51).
-	state      func(step executor.Step) map[string]string
+	state func(step executor.Step) map[string]string
+	// oom, when set, is the executor's evidence of an OOM kill (LAT-39).
+	oom        func(step executor.Step) *executor.OOMKill
 	actionsDir string
 	tempDir    string
 	// hostTemp, when set, makes tempDir a host directory the agent reaches
@@ -320,9 +322,12 @@ func (e copyingEnv) CopyToTemp(_ context.Context, src string) error {
 func (e *fakeEnv) Exec(ctx context.Context, step executor.Step, stdout, stderr io.Writer) (executor.Result, error) {
 	e.mu.Lock()
 	e.steps = append(e.steps, step)
-	fn, outs, state := e.exec, e.outputs, e.state
+	fn, outs, state, oom := e.exec, e.outputs, e.state, e.oom
 	e.mu.Unlock()
 	res := executor.Result{}
+	if oom != nil {
+		res.OOM = oom(step)
+	}
 	if outs != nil {
 		res.Outputs = outs(step)
 	}

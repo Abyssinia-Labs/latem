@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"strings"
 
 	"github.com/Abyssinia-Labs/latem/internal/artifact"
 	"github.com/Abyssinia-Labs/latem/internal/cache"
+	"github.com/Abyssinia-Labs/latem/internal/capacity"
+	"github.com/Abyssinia-Labs/latem/internal/executor"
 	"github.com/Abyssinia-Labs/latem/internal/registry"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
 	"github.com/Abyssinia-Labs/latem/internal/source"
@@ -163,4 +166,60 @@ func timeoutOutcome(stepName string, jobExpired bool, budget fmt.Stringer) outco
 // rather than something the build did.
 func isCancellation(err error) bool {
 	return errors.Is(err, context.Canceled)
+}
+
+// oomOutcome is a step the executor says the OOM killer stopped (LAT-39).
+//
+// The message leads with what happened and where, because it is what the run
+// page and the commit status show: "out of memory on macbook (8 GB limit,
+// peak 7.9 GB)" sends someone to the machine, where "step exited 137" sent
+// them to their code. The step and its exit follow, for whoever is looking
+// for them.
+func (x *execution) oomOutcome(label string, exit int, k *executor.OOMKill) outcome {
+	code := exit
+	return outcome{
+		state:    protocol.ErrOOM.TerminalState(),
+		code:     protocol.ErrOOM,
+		msg:      fmt.Sprintf("%s, in step %q (exit %d)", oomText(x.machineName(), k), label, exit),
+		exitCode: &code,
+	}
+}
+
+// oomText is the sentence itself: "out of memory on <machine> (<limit>
+// limit, peak <peak>)", with each part left out when it is not known.
+func oomText(machine string, k *executor.OOMKill) string {
+	text := "out of memory"
+	if machine != "" {
+		text += " on " + machine
+	}
+	var parts []string
+	if k.Limit > 0 {
+		parts = append(parts, gigabytes(k.Limit)+" limit")
+	}
+	if k.Peak > 0 {
+		parts = append(parts, "peak "+gigabytes(k.Peak))
+	}
+	if len(parts) > 0 {
+		text += " (" + strings.Join(parts, ", ") + ")"
+	}
+	return text
+}
+
+func gigabytes(n int64) string {
+	return capacity.GB(capacity.BytesToGB(uint64(max(n, 0)))) + " GB" // #nosec G115 -- clamped at zero
+}
+
+// machineName is what a person calls this machine: `[machine] name`, which
+// is what latem-cloud shows; else the host's name; else the runner's.
+func (x *execution) machineName() string {
+	if c := x.o.config(); c != nil && c.Machine.Name != "" {
+		return c.Machine.Name
+	}
+	if h, err := os.Hostname(); err == nil && h != "" {
+		return h
+	}
+	if x.runner != nil {
+		return x.runner.Name
+	}
+	return ""
 }

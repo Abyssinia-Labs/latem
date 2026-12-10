@@ -89,6 +89,14 @@ type fakeAPI struct {
 	inspectStates []container.State
 	inspects      int
 
+	// LAT-39: what the OOM probe's cat prints, the run container's cgroup
+	// memory files; empty is a probe that read nothing. oomProbes counts the
+	// probes, which are kept out of execOpts like the readiness exec.
+	// memTotal is what Info says the daemon's machine has.
+	cgroupMemory string
+	oomProbes    int
+	memTotal     int64
+
 	execSeq  int
 	closed   bool
 	pipeEnds []net.Conn
@@ -102,7 +110,7 @@ type copiedFile struct {
 }
 
 func (f *fakeAPI) Info(context.Context) (system.Info, error) {
-	return system.Info{ID: "FAKE"}, nil
+	return system.Info{ID: "FAKE", MemTotal: f.memTotal}, nil
 }
 
 func (f *fakeAPI) Ping(context.Context) (types.Ping, error) {
@@ -222,6 +230,10 @@ func (f *fakeAPI) ContainerExecCreate(
 		f.readyExecs = append(f.readyExecs, opts)
 		return container.ExecCreateResponse{ID: "ready-exec-id"}, nil
 	}
+	if isOOMProbe(opts.Cmd) {
+		f.oomProbes++
+		return container.ExecCreateResponse{ID: "oom-probe-id"}, nil
+	}
 	f.execOpts = append(f.execOpts, opts)
 	return container.ExecCreateResponse{ID: "exec-id"}, nil
 }
@@ -241,6 +253,15 @@ func (f *fakeAPI) ContainerExecAttach(
 		f.pipeEnds = append(f.pipeEnds, c1)
 		f.mu.Unlock()
 		return types.HijackedResponse{Conn: c1, Reader: bufio.NewReader(bytes.NewReader(frame("", stderr)))}, nil
+	}
+	if execID == "oom-probe-id" {
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		f.mu.Lock()
+		f.pipeEnds = append(f.pipeEnds, c1)
+		out := f.cgroupMemory
+		f.mu.Unlock()
+		return types.HijackedResponse{Conn: c1, Reader: bufio.NewReader(bytes.NewReader(frame(out, "")))}, nil
 	}
 	// A real hijack hands back a net.Conn plus a buffered reader over it, and
 	// Close() closes the conn. Both ends of a net.Pipe reproduce that
@@ -269,6 +290,10 @@ func (f *fakeAPI) ContainerExecAttach(
 func (f *fakeAPI) ContainerExecInspect(_ context.Context, execID string) (container.ExecInspect, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if execID == "oom-probe-id" {
+		// cat exits 1 for the cgroup version the host does not have.
+		return container.ExecInspect{ExitCode: 1}, nil
+	}
 	if execID == "ready-exec-id" {
 		if f.readyFailed {
 			return container.ExecInspect{ExitCode: 127}, nil

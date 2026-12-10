@@ -154,6 +154,11 @@ func stepEnding(out outcome, d time.Duration) string {
 	case protocol.StateTimedOut:
 		return fmt.Sprintf("timed out after %s", d)
 	}
+	if out.code == protocol.ErrOOM {
+		// LAT-39: the step's log ends with the reason, so that someone
+		// reading it alone is not left with output that stops mid-line.
+		return fmt.Sprintf("killed after %s: %s", d, out.msg)
+	}
 	return fmt.Sprintf("finished in %s", d)
 }
 
@@ -183,6 +188,9 @@ func (x *execution) checkBudget(ctx context.Context, label string, budget time.D
 //     E_STEP_TIMEOUT;
 //   - a step deadline that fired while the job budget still had room is
 //     E_STEP_TIMEOUT (§9);
+//   - an exit of 137 the executor has evidence was the OOM killer's is
+//     E_OOM (LAT-39), and it outranks an error reading the step's files back,
+//     which a container that ran out of memory is apt to produce;
 //   - a non-zero exit is E_STEP, and the code travels with it;
 //   - anything else — the environment could not run the step, or could not be
 //     waited on — is whatever the executor said, defaulting to E_EXECUTOR.
@@ -279,6 +287,9 @@ func (x *execution) runStep(
 			state: protocol.StateCancelled,
 			msg:   fmt.Sprintf("run stopped during step %q", label),
 		}, nil
+	}
+	if r.res.OOM != nil && r.res.ExitCode != 0 {
+		return x.oomOutcome(label, r.res.ExitCode, r.res.OOM), r.res.Outputs
 	}
 	if r.err != nil {
 		return fail(r.err, protocol.ErrExecutor), nil

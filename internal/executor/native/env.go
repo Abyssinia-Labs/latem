@@ -274,27 +274,32 @@ func (e *runEnv) Exec(ctx context.Context, step executor.Step, stdout, stderr io
 		defer cancel()
 	}
 
+	watch := startOOMWatch()
 	code, err := e.run(execCtx, step, env, stdout, stderr)
+	var oom *executor.OOMKill
+	if err == nil && code == executor.ExitSIGKILL {
+		oom = watch.killed()
+	}
 
 	// §9's between-step channel. Merged after the step rather than before the
 	// next one so that the warnings land in the log of the step that caused
 	// them, which is the only place an author will look.
 	if mergeErr := e.mergeEnvFile(stdout); mergeErr != nil && err == nil {
-		return executor.Result{ExitCode: code}, mergeErr
+		return executor.Result{ExitCode: code, OOM: oom}, mergeErr
 	}
 	// Outputs are read back even from a failed step: GitHub keeps them, and a
 	// later `if: failure()` step reading `steps.build.outputs.log` is the
 	// idiom that depends on it.
 	outputs, outErr := e.readOutputs(stdout)
 	if outErr != nil && err == nil {
-		return executor.Result{ExitCode: code}, outErr
+		return executor.Result{ExitCode: code, OOM: oom}, outErr
 	}
 	state, stateErr := e.readState(stdout)
 	if stateErr != nil && err == nil {
-		return executor.Result{ExitCode: code}, stateErr
+		return executor.Result{ExitCode: code, OOM: oom}, stateErr
 	}
 	if psErr := e.readPathAndSummary(stdout); psErr != nil && err == nil {
-		return executor.Result{ExitCode: code}, psErr
+		return executor.Result{ExitCode: code, OOM: oom}, psErr
 	}
 
 	if err != nil {
@@ -306,7 +311,7 @@ func (e *runEnv) Exec(ctx context.Context, step executor.Step, stdout, stderr io
 		}
 		return none, wrapErr(protocol.ErrExecutor, err, "step %q", step.Name)
 	}
-	return executor.Result{ExitCode: code, Outputs: outputs, State: state}, nil
+	return executor.Result{ExitCode: code, Outputs: outputs, State: state, OOM: oom}, nil
 }
 
 // run starts one shell, streams it, and reaps it.
