@@ -1423,8 +1423,11 @@ Stable codes; the web app maps them to human copy, and they appear in `Update.Er
 | `E_APPROVAL_EXPIRED` | rejected | no | Unapproved for longer than `approval_ttl` (INV-5) |
 | `E_QUEUE_EXPIRED` | rejected | no | Queued for longer than `queue_ttl` |
 | `E_SECRET_BACKEND` | failed | **yes** | A secret backend is unusable: keychain locked, `op` not signed in, `secrets.env` world-readable |
+| `E_OOM` | failed | **yes** | A step was killed out of memory: it exited 137 and the executor has evidence the OOM killer did it (`ExitCode` carries the 137) |
 
 `E_SECRET_BACKEND` is new in amendment A16. Draft 02 mapped every secrets failure to `E_MISSING_SECRET` — rejected, non-retryable — which is right for a name nobody configured and wrong for the most common case on a Mac mini: a keychain that is locked because the machine rebooted. That is a machine condition, it resolves without anyone editing a commit, and it should offer a retry. Distinguishing "you never set this" from "I cannot reach where you set it" is the difference between a useful error and a misleading one.
+
+`E_OOM` is new in amendment A116. A step the kernel killed for memory used to be `E_STEP`, "step exited 137", not retryable, which sent the author to their code when the machine was the problem. It is retryable because another machine may have the memory. Exit 137 alone is not enough: it is any SIGKILL. The docker executor takes the run container cgroup's `oom_kill` count, compared with the last time it looked, else the daemon's `State.OOMKilled`; a `uses: docker://` step's own container's `State.OOMKilled`. The native executor takes the `oom_kill` count of the agent's cgroup v2, read before the step and after; with no cgroup v2 to read (macOS) a 137 stays `E_STEP`. The run's error and the step's last log line read `out of memory on <machine> (<limit> limit, peak <peak>)`, each part left out when it is not known.
 
 Retryable errors are safe for the control plane to offer as a one-click retry. Non-retryable ones need a human or a commit.
 
@@ -5390,6 +5393,29 @@ made only when `vault-install` is offered or `latem vault` finds no vault.
 `~/.pinkvault` and the `pinkvault` formula), one release after Kist 0.9.0, and A113's older names,
 which LAT-34 drops. The release link `https://github.com/Abyssinia-Labs/latem-vault/releases`
 stays until that repository is renamed; GitHub redirects it then.
+
+### Amendment from out-of-memory kills
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A116 | §21, A63 | **A step that exits 137 is `E_OOM`, failed and retryable, when its executor has evidence the OOM killer did it. Docker: the run container cgroup's `oom_kill` count from `memory.events` (v2) or `memory.oom_control` (v1), read by an exec of `cat` as root after the step and compared with the count read after the last 137, else the daemon's `State.OOMKilled` when the count cannot be read; for a `uses: docker://` step, its own container's `State.OOMKilled`. Native: the `oom_kill` count of the agent's own cgroup v2, read before the step and after; none on macOS or without cgroup v2. The limit is the runner's `memory`, else the Docker VM's `MemTotal` from the daemon, else for native the tightest `memory.max` up the cgroup tree, else the host's `MemTotal`. The peak is the run container cgroup's `memory.peak` (v2) or `memory.max_usage_in_bytes` (v1), and unknown for a container step and for native. The run's error, the run log's last line and the step's last line say `out of memory on <machine> (<limit> limit, peak <peak>)`, then the step and its exit. The machine is `[machine] name`, else the host name, else the runner. Everything else about a 137 is `E_STEP`, as before. The wire is unchanged but for the new code** | On `Embr-Jobs/t4ndem`, jobs on the MacBook, whose Docker VM has 8 GB and takes two jobs, were killed for memory (LAT-39). Each was reported `E_STEP`, "step exited 137", not retryable, with a log that stopped mid-step, so they read as code bugs. Re-placing such a job on a machine with more memory, and marking the runner too small for it, are latem-cloud's to do with this code (LC-69) |
+
+**Why evidence and not the exit.** 137 is 128 plus SIGKILL, and a SIGKILL has other senders: a
+person, a timeout's escalation, a test harness. Calling each of them memory would send someone to
+buy RAM for a job that was killed by hand, which is the same mistake as calling every OOM kill a
+code bug. So the executor names the kill only when the kernel's counter or the daemon says so.
+
+**What it cannot tell apart.** On docker, a step the OOM killer hit without killing it, followed
+by a later step exiting 137 for another reason: the later step reads as memory, which on a
+container that has already run out once is the likelier story. On native, a kill in a concurrent
+job of the same agent, since both are in the agent's cgroup; and no peak, since that cgroup's
+`memory.peak` is the agent's and every slot's together.
+
+**Not in this amendment.** Retrying an `E_OOM` run on a machine with more memory, and flagging the
+runner as too small for the job (LAT-39 parts 3 and 4, with latem-cloud's LC-69). The heartbeat
+already carries what placement needs: `capacity.memory_gb`, the host's, and
+`capacity.docker.memory_gb`, the Docker VM's `MemTotal` (A63).
+
 
 ### Amendment from a bun cache that let one job build at a time
 

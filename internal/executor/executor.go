@@ -243,6 +243,28 @@ type Result struct {
 	// loop hands it to later steps of the same use of an action as STATE_*
 	// (A51). Nil when the step wrote nothing.
 	State map[string]string
+	// OOM is set when the step exited 137 and the executor has evidence the
+	// kernel's OOM killer did it, as distinct from a SIGKILL from anywhere
+	// else (LAT-39). The agent maps it to E_OOM rather than E_STEP. Nil when
+	// the exit was something else, or when there is no evidence either way:
+	// SIGKILL alone is not enough to call it memory.
+	OOM *OOMKill
+}
+
+// ExitSIGKILL is the exit status a step killed by SIGKILL reports: 128 plus
+// the signal, the shell's convention, which both executors keep. It is the
+// only exit at which an executor looks for an OOM kill.
+const ExitSIGKILL = 137
+
+// OOMKill is what an executor knows of a step killed out of memory.
+type OOMKill struct {
+	// Limit is the memory the job could have had, in bytes: its container's
+	// limit or its cgroup's memory.max, else the whole of the Docker VM or
+	// the host. Zero when unknown.
+	Limit int64
+	// Peak is the job's highest memory use, in bytes, when the executor can
+	// tell it apart from everything else on the machine. Zero when unknown.
+	Peak int64
 }
 
 // OutputFileVar names the environment variable through which a step learns

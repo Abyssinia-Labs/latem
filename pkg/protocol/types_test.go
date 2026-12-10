@@ -149,7 +149,7 @@ func TestRunState_Waiting(t *testing.T) {
 // Retryability is what a control plane hangs a one-click retry button on.
 // Offering it for something that cannot succeed is worse than not offering it.
 func TestErrorCode_RetryableMatchesSpec(t *testing.T) {
-	retryable := []ErrorCode{ErrSource, ErrExecutor, ErrCache, ErrDisk, ErrInterrupted, ErrSecretBackend}
+	retryable := []ErrorCode{ErrSource, ErrExecutor, ErrCache, ErrDisk, ErrInterrupted, ErrSecretBackend, ErrOOM}
 	notRetryable := []ErrorCode{
 		ErrUnknownRepo, ErrInvalidRef, ErrAmbiguousRef, ErrUnknownJob,
 		ErrNoRunner, ErrBadInput, ErrMissingSecret, ErrNoRegistry,
@@ -176,6 +176,7 @@ func TestErrorCode_TerminalStates(t *testing.T) {
 		ErrQueueExpired:    StateRejected,
 		ErrStep:            StateFailed,
 		ErrSource:          StateFailed,
+		ErrOOM:             StateFailed,
 		ErrTimeout:         StateTimedOut,
 		ErrStepTimeout:     StateTimedOut,
 		ErrInterrupted:     StateInterrupted,
@@ -197,5 +198,15 @@ func TestErrorCode_AgentDownIsNotARunOutcome(t *testing.T) {
 	}
 	if ErrAgentDown.Retryable() {
 		t.Error("E_AGENT_DOWN must not be retryable")
+	}
+}
+
+// LAT-39: E_OOM is its own code, spelled as latem-cloud's table spells it.
+func TestErrorCode_OOM(t *testing.T) {
+	if ErrOOM != "E_OOM" || !ErrOOM.Valid() {
+		t.Fatalf("ErrOOM = %q, valid %v", ErrOOM, ErrOOM.Valid())
+	}
+	if ErrOOM.TerminalState() != StateFailed || !ErrOOM.Retryable() {
+		t.Errorf("E_OOM → %s, retryable %v; want failed, retryable", ErrOOM.TerminalState(), ErrOOM.Retryable())
 	}
 }

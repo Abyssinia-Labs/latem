@@ -33,6 +33,11 @@ const (
 	ErrStepTimeout ErrorCode = "E_STEP_TIMEOUT"
 	ErrArtifact    ErrorCode = "E_ARTIFACT"
 	ErrInterrupted ErrorCode = "E_INTERRUPTED"
+	// ErrOOM is a step killed by the kernel's OOM killer, which the executor
+	// has evidence for — the container's State.OOMKilled or its cgroup's
+	// oom_kill count — rather than an exit of 137 alone (LAT-39). Retryable:
+	// the commit may be fine, and another machine may have the memory.
+	ErrOOM ErrorCode = "E_OOM"
 
 	// Expiries — nobody acted in time.
 	ErrApprovalExpired ErrorCode = "E_APPROVAL_EXPIRED"
@@ -94,6 +99,7 @@ var errorTable = map[ErrorCode]errorInfo{
 	ErrCache:         {StateFailed, true},
 	ErrDisk:          {StateFailed, true},
 	ErrSecretBackend: {StateFailed, true},
+	ErrOOM:           {StateFailed, true},
 
 	ErrTimeout:     {StateTimedOut, false},
 	ErrStepTimeout: {StateTimedOut, false},
