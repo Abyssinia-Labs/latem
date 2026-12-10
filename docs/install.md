@@ -14,6 +14,17 @@ Never as root. The script detects your OS and architecture, verifies the
 download, installs to `~/.local/bin` with `ltm` beside it, latem's short name,
 and runs `latem doctor`.
 
+From app.latem.dev, signed in, the page gives you a code and this command:
+
+```console
+$ curl -fsSL https://raw.githubusercontent.com/Abyssinia-Labs/latem/main/install.sh | sh -s -- --code BCDF-GHJK
+```
+
+With `--code`, the script checks the code before it downloads anything, and
+once latem is installed runs `latem setup --code BCDF-GHJK` in place of
+`latem doctor` (setup runs doctor as its last step). Setup answers from your
+terminal, never from the script arriving on sh's stdin.
+
 Or with Homebrew, on macOS or Linux:
 
 ```console
@@ -139,6 +150,16 @@ that is already done, so it is safe to run again:
    printed instead — open it anywhere you are signed in. `--url` points at a
    control plane other than the hosted one; `--no-register` keeps the
    machine local, which is a fully supported way to run it.
+
+   `--code XXXX-XXXX` is the code app.latem.dev shows a signed-in person,
+   bound to them and their workspace for ten minutes. Setup sends it with
+   the claim and prints `Connecting <name> to app.latem.dev for your
+   workspace`: you approve the machine on the page you copied the command
+   from, and no link is printed. A code that has expired or was used is
+   answered with a new one, which setup prints with the link to approve it,
+   as without `--code`. The code is read as the server reads it: case,
+   spaces and dashes are ignored, and anything that is not eight letters
+   from `BCDFGHJKLMNPQRSTVWXZ` is a usage error before anything is sent.
 5. **service** — installs the agent as a user service and starts it, or
    restarts it when the config or the registration just changed.
 6. **doctor** — checks the result and names the fix for anything wrong.

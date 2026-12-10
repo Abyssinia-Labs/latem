@@ -1312,7 +1312,7 @@ The original argument survives for what it did cover: the runner still invokes `
 ## 19. Local trigger and CLI
 
 ```
-latem setup [--url U] [--repo owner/name …] [--like HOST|FILE] [--no-register] [--no-service]   config, repositories, register, service, doctor; idempotent (A54, A57). --like copies another machine's allowlist, and at a terminal its aliases and the two settings (A102)
+latem setup [--url U] [--repo owner/name …] [--like HOST|FILE] [--code XXXX-XXXX] [--no-register] [--no-service]   config, repositories, register, service, doctor; idempotent (A54, A57). --like copies another machine's allowlist, and at a terminal its aliases and the two settings (A102). --code registers with a code the web app minted, approved on that page (A118)
 latem setup apply <item-id>... [--kind K] [--json]   Close what `setup --json` says is in the way, as the setup screen would, without it; a person's item, or one of the two settings that give something up off a terminal, exits 4 (A94). A secret or variable no store holds is closed where it will be read, OpenVault first (A97)
 latem agent                          Run the daemon (foreground; service wrappers in §23)
 latem run <repo> <job> [--ref R] [--input k=v] [--follow | --wait | --detach]   Follows the run's log on a terminal and exits with its result; for a script, or with --detach, queues it and prints its id (A81)
@@ -1322,7 +1322,7 @@ latem logs <run-id> [-f]
 latem artifacts <run-id>             A run's recorded artifacts and their local paths; reads no content (§17)
 latem cancel <run-id>
 latem approve <run-id>               Local-only, at a terminal: shows the commit and pins it once a person types it (INV-5, A89)
-latem register [--url U] [--token-file F]   Write config + machine token, verify connectivity; no token: approve in the browser (A54)
+latem register [--url U] [--token-file F] [--code XXXX-XXXX]   Write config + machine token, verify connectivity; no token: approve in the browser (A54), or on the web app page that minted --code (A118)
 latem service reload                 Apply config.toml to the running agent (SIGHUP, A54)
 latem repo add <owner/name> | list | remove <key>   Edit [repos.*] and reload (A54)
 latem secrets set | list | rm [--repo R] [--env E] NAME   Values from stdin or a hidden prompt (A54)
@@ -1422,7 +1422,7 @@ Stable codes; the web app maps them to human copy, and they appear in `Update.Er
 
 `E_SECRET_BACKEND` is new in amendment A16. Draft 02 mapped every secrets failure to `E_MISSING_SECRET` — rejected, non-retryable — which is right for a name nobody configured and wrong for the most common case on a Mac mini: a keychain that is locked because the machine rebooted. That is a machine condition, it resolves without anyone editing a commit, and it should offer a retry. Distinguishing "you never set this" from "I cannot reach where you set it" is the difference between a useful error and a misleading one.
 
-`E_OOM` is new in amendment A116. A step the kernel killed for memory used to be `E_STEP`, "step exited 137", not retryable, which sent the author to their code when the machine was the problem. It is retryable because another machine may have the memory. Exit 137 alone is not enough: it is any SIGKILL. The docker executor takes the run container cgroup's `oom_kill` count, compared with the last time it looked, else the daemon's `State.OOMKilled`; a `uses: docker://` step's own container's `State.OOMKilled`. The native executor takes the `oom_kill` count of the agent's cgroup v2, read before the step and after; with no cgroup v2 to read (macOS) a 137 stays `E_STEP`. The run's error and the step's last log line read `out of memory on <machine> (<limit> limit, peak <peak>)`, each part left out when it is not known.
+`E_OOM` is new in amendment A117. A step the kernel killed for memory used to be `E_STEP`, "step exited 137", not retryable, which sent the author to their code when the machine was the problem. It is retryable because another machine may have the memory. Exit 137 alone is not enough: it is any SIGKILL. The docker executor takes the run container cgroup's `oom_kill` count, compared with the last time it looked, else the daemon's `State.OOMKilled`; a `uses: docker://` step's own container's `State.OOMKilled`. The native executor takes the `oom_kill` count of the agent's cgroup v2, read before the step and after; with no cgroup v2 to read (macOS) a 137 stays `E_STEP`. The run's error and the step's last log line read `out of memory on <machine> (<limit> limit, peak <peak>)`, each part left out when it is not known.
 
 Retryable errors are safe for the control plane to offer as a one-click retry. Non-retryable ones need a human or a commit.
 
@@ -5394,7 +5394,7 @@ stays until that repository is renamed; GitHub redirects it then.
 
 | # | Section | Change | Why |
 |---|---|---|---|
-| A116 | §21, A63 | **A step that exits 137 is `E_OOM`, failed and retryable, when its executor has evidence the OOM killer did it. Docker: the run container cgroup's `oom_kill` count from `memory.events` (v2) or `memory.oom_control` (v1), read by an exec of `cat` as root after the step and compared with the count read after the last 137, else the daemon's `State.OOMKilled` when the count cannot be read; for a `uses: docker://` step, its own container's `State.OOMKilled`. Native: the `oom_kill` count of the agent's own cgroup v2, read before the step and after; none on macOS or without cgroup v2. The limit is the runner's `memory`, else the Docker VM's `MemTotal` from the daemon, else for native the tightest `memory.max` up the cgroup tree, else the host's `MemTotal`. The peak is the run container cgroup's `memory.peak` (v2) or `memory.max_usage_in_bytes` (v1), and unknown for a container step and for native. The run's error, the run log's last line and the step's last line say `out of memory on <machine> (<limit> limit, peak <peak>)`, then the step and its exit. The machine is `[machine] name`, else the host name, else the runner. Everything else about a 137 is `E_STEP`, as before. The wire is unchanged but for the new code** | On `Embr-Jobs/t4ndem`, jobs on the MacBook, whose Docker VM has 8 GB and takes two jobs, were killed for memory (LAT-39). Each was reported `E_STEP`, "step exited 137", not retryable, with a log that stopped mid-step, so they read as code bugs. Re-placing such a job on a machine with more memory, and marking the runner too small for it, are latem-cloud's to do with this code (LC-69) |
+| A117 | §21, A63 | **A step that exits 137 is `E_OOM`, failed and retryable, when its executor has evidence the OOM killer did it. Docker: the run container cgroup's `oom_kill` count from `memory.events` (v2) or `memory.oom_control` (v1), read by an exec of `cat` as root after the step and compared with the count read after the last 137, else the daemon's `State.OOMKilled` when the count cannot be read; for a `uses: docker://` step, its own container's `State.OOMKilled`. Native: the `oom_kill` count of the agent's own cgroup v2, read before the step and after; none on macOS or without cgroup v2. The limit is the runner's `memory`, else the Docker VM's `MemTotal` from the daemon, else for native the tightest `memory.max` up the cgroup tree, else the host's `MemTotal`. The peak is the run container cgroup's `memory.peak` (v2) or `memory.max_usage_in_bytes` (v1), and unknown for a container step and for native. The run's error, the run log's last line and the step's last line say `out of memory on <machine> (<limit> limit, peak <peak>)`, then the step and its exit. The machine is `[machine] name`, else the host name, else the runner. Everything else about a 137 is `E_STEP`, as before. The wire is unchanged but for the new code** | On `Embr-Jobs/t4ndem`, jobs on the MacBook, whose Docker VM has 8 GB and takes two jobs, were killed for memory (LAT-39). Each was reported `E_STEP`, "step exited 137", not retryable, with a log that stopped mid-step, so they read as code bugs. Re-placing such a job on a machine with more memory, and marking the runner too small for it, are latem-cloud's to do with this code (LC-69) |
 
 **Why evidence and not the exit.** 137 is 128 plus SIGKILL, and a SIGKILL has other senders: a
 person, a timeout's escalation, a test harness. Calling each of them memory would send someone to
@@ -5411,3 +5411,27 @@ job of the same agent, since both are in the agent's cgroup; and no peak, since 
 runner as too small for the job (LAT-39 parts 3 and 4, with latem-cloud's LC-69). The heartbeat
 already carries what placement needs: `capacity.memory_gb`, the host's, and
 `capacity.docker.memory_gb`, the Docker VM's `MemTotal` (A63).
+
+
+### Amendment from joining with the web app's code
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A118 | §19, A54, PROTOCOL.md §1 | **`latem setup --code XXXX-XXXX`, and `latem register --code`, send a code the web app minted with the claim, as `"code"`. When the control plane answers with that code as `user_code`, the machine is approved on the page the command was copied from, and no link is printed; when it answers with another, the code had expired and the new one is printed with its link. `install.sh --code X` runs `latem setup --code X` once latem is installed** | app.latem.dev's onboarding page mints a ten-minute code bound to the signed-in person and their workspace (latem-cloud's `claims.invite`) and offers the command with it. Without the flag the person copied a command, then had to follow a second link to a second page to approve the code the machine printed, on a page that did not know which workspace they meant |
+
+**Reading the flag.** As latem-cloud's `normalizeUserCode` reads it: upper-cased, spaces and dashes
+dropped, then exactly eight letters from `BCDFGHJKLMNPQRSTVWXZ`, sent as `XXXX-XXXX`. Anything else
+is a usage error (exit 2) said before any request, and so is `--code` with `--no-register`,
+`--json`, `--token` or `--token-file`. A machine already registered says `--code` was not needed.
+
+**Telling the two answers apart.** The control plane ignores a code it cannot take — spent,
+expired, never minted — and the claim is then exactly a claim without one, so the only signal is
+`user_code`. The agent compares it, normalized, with what it sent. The message on a match names the
+approval page's host and not its link: the person is on that page already. On a mismatch the
+message says codes last ten minutes and prints the new code and `verification_uri_complete`,
+opened in a browser on a terminal as A54 does. The poll is A54's either way.
+
+**The installer.** `--code` is its only argument; anything else is warned about and ignored, as
+every argument was before. The code is checked by the same rule before the download, so a typo
+costs nothing. Setup's stdin is the terminal, or `/dev/null` with none: under `curl | sh` the
+script's own stdin is the rest of the script. Without `--code` the installer is unchanged.

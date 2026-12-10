@@ -1,9 +1,13 @@
 #!/bin/sh
 #
 # Latem installer.  curl -fsSL https://.../install.sh | sh
+#                   curl -fsSL https://.../install.sh | sh -s -- --code XXXX-XXXX
 #
 # Detects the platform, downloads the matching binary, verifies its checksum,
 # installs it to ~/.local/bin with `ltm` beside it, and runs `latem doctor`.
+# With --code, the code the latem web app shows, it runs
+# `latem setup --code` instead, which registers the machine to be approved
+# on that page and runs doctor itself.
 #
 # It never runs as root, and that is a requirement rather than a preference
 # (RUNNER_SPEC §23). The agent must run as a logged-in user: on macOS a
@@ -61,6 +65,38 @@ die() {
 	printf '%serror:%s %s\n' "$RED" "$RESET" "$*" >&2
 	exit 1
 }
+
+# ------------------------------------------------------------- arguments
+
+# --code is the only argument. It is checked here, before anything is
+# downloaded, the way latem reads it (and latem-cloud before it): case,
+# spaces and dashes ignored, eight letters from BCDFGHJKLMNPQRSTVWXZ. latem
+# checks it again; this copy is so that a mistyped code costs no download.
+CODE=''
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--code)
+		[ $# -ge 2 ] || die "--code needs the code the latem page shows, like --code BCDF-GHJK"
+		CODE=$2
+		shift 2
+		;;
+	--code=*)
+		CODE=${1#--code=}
+		shift
+		;;
+	*)
+		warn "ignoring $1: the one argument this installer takes is --code XXXX-XXXX"
+		shift
+		;;
+	esac
+done
+if [ -n "$CODE" ]; then
+	bare=$(printf '%s' "$CODE" | tr -d ' \t-' | tr 'abcdefghijklmnopqrstuvwxyz' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+	case "$bare" in
+	[BCDFGHJKLMNPQRSTVWXZ][BCDFGHJKLMNPQRSTVWXZ][BCDFGHJKLMNPQRSTVWXZ][BCDFGHJKLMNPQRSTVWXZ][BCDFGHJKLMNPQRSTVWXZ][BCDFGHJKLMNPQRSTVWXZ][BCDFGHJKLMNPQRSTVWXZ][BCDFGHJKLMNPQRSTVWXZ]) ;;
+	*) die "--code $CODE is not a latem code: it is eight letters from BCDFGHJKLMNPQRSTVWXZ, like BCDF-GHJK" ;;
+	esac
+fi
 
 # ------------------------------------------------------------ preconditions
 
@@ -266,6 +302,31 @@ case ":$PATH:" in
   export PATH=\"\$HOME/.local/bin:\$PATH\""
 	;;
 esac
+
+# ----------------------------------------------------------------- setup
+
+# With a code, setup is the next step and the person is waiting on the page
+# that minted it, so it runs now. Setup runs doctor as its last step.
+#
+# Its stdin is the terminal, never this script's: under `curl | sh` stdin is
+# the rest of this file, and a question setup asks would read it. With no
+# terminal to answer from, nothing is asked.
+if [ -n "$CODE" ]; then
+	step "Setting up this machine"
+	info ""
+	if (: </dev/tty) 2>/dev/null; then
+		"$INSTALL_DIR/latem" setup --code "$CODE" </dev/tty || setup_failed=$?
+	else
+		"$INSTALL_DIR/latem" setup --code "$CODE" </dev/null || setup_failed=$?
+	fi
+	if [ -n "${setup_failed:-}" ]; then
+		die "latem is installed, and setup stopped before it finished (above).
+Run it again, for a new code to approve:
+
+  latem setup"
+	fi
+	exit 0
+fi
 
 # ---------------------------------------------------------------- doctor
 
