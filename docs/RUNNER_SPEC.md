@@ -623,6 +623,7 @@ defaults:
 caches:
   - name: pnpm
     path: /home/runner/.pnpm-store
+    lock: shared            # content-addressed: runs mount it together (§14.3, A117)
   - name: gradle
     path: /home/runner/.gradle
   - name: cocoapods
@@ -1098,6 +1099,10 @@ Two runs writing one `~/.gradle` or `~/.cargo` corrupt each other, and the resul
 
 - Runners never share a cache volume — the name embeds the runner.
 - Within a runner, concurrency > 1 requires per-cache `flock` on `<cache-root>/.latem-lock`, acquired during `preparing` and released at `collecting`.
+- Each cache has a lock mode (A117). `exclusive`, the default, takes `LOCK_EX`: one run at a time. `shared` takes `LOCK_SH`: any number of runs mount the cache together. `shared` is for content-addressed package stores, which write each entry under a temporary name and rename it into place, so concurrent processes never see a partial entry. `~/.gradle` and `~/.cargo` rewrite shared index files in place and stay exclusive.
+- The mode is `caches[].lock` in `jobs.yaml`. For `uses: actions/cache` it is the `latem-lock` input, else `shared` when the path is a known content-addressed store (bun's install cache, npm's `_cacache`, the pnpm store, Go's module cache, pip's http cache), else `exclusive`.
+- Eviction takes `LOCK_EX`, so it waits for every run holding the cache, shared or not. Prune tries without waiting and leaves a held cache for its next pass; `latem cache rm` waits, up to the same timeout.
+- Within one agent, a cache's in-process gate is a reader/writer gate. While a run waits for a cache exclusively, new shared holders wait behind it, so a stream of shared runs cannot starve it.
 - Lock acquisition has a 10-minute timeout, after which the run fails `E_CACHE` rather than hanging forever.
 
 ### 14.4 Pruning
@@ -5388,6 +5393,54 @@ made only when `vault-install` is offered or `latem vault` finds no vault.
 `~/.pinkvault` and the `pinkvault` formula), one release after Kist 0.9.0, and A113's older names,
 which LAT-34 drops. The release link `https://github.com/Abyssinia-Labs/latem-vault/releases`
 stays until that repository is renamed; GitHub redirects it then.
+
+### Amendment from a bun cache that let one job build at a time
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A117 | §9, §14.3, §14.4, A49 | **A cache is held `exclusive`, the default and the behaviour before A117, or `shared`. A shared cache takes `flock(LOCK_SH)`, so any number of runs mount it at once; within one agent the per-cache gate is a reader/writer gate with the same 10-minute timeout, and an exclusive waiter holds new shared holders back. `jobs.yaml` sets it as `caches[].lock`. For `uses: actions/cache`, the `latem-lock` input sets it; without the input, a path ending in a known content-addressed store (`.bun/install/cache`, `.npm/_cacache`, `pnpm/store` or `.pnpm-store`, with or without pnpm's `/v<N>`, `go/pkg/mod`, `pip/http` or `pip/http-v2`) is shared and any other path is exclusive. `latem-lock: shared` is refused for a path through `.gradle` or `.cargo`. Prune takes `LOCK_EX` without waiting and holds it while it evicts; `latem cache rm` takes `LOCK_EX` waiting up to the lock timeout. A hold belongs to its run, so a release drops that run's hold only. A run locks a cache before it creates the cache's volume or directory** | A cache from `actions/cache` is named by its path alone, so every job on a runner that caches one store shares one volume and one lock. On 2026-12-10, after t4ndem added `actions/cache` on its bun cache, the desktop's `linux` runner (`concurrency = 12`) ran one bun job at a time across every repository: Deploy Staging's `convex` waited about 133 s for main's Checks, its `extension` job about 256 s, and pull requests' Checks queued behind each other (LAT-38). The stores in the list are built for several of the tool running at once on one machine; §14.3's corruption cases are stores that rewrite index files in place |
+
+**Why npm's `_cacache` and not `~/.npm`.** `npx` installs packages into `~/.npm/_npx`, and two
+installs into one directory at once are not safe. `_cacache` is the content-addressed part. A
+workflow that caches `~/.npm` stays exclusive unless it says `latem-lock: shared`, and the
+documentation suggests caching `~/.npm/_cacache` instead. pip's `wheels` directory is left out for
+the same reason: only the http cache is in the list.
+
+**Why a path the list does not know is exclusive.** A directory named after a store is not the
+store: t4ndem's `~/.bun-cache` is bun's cache only because its workflow sets
+`BUN_INSTALL_CACHE_DIR`. Guessing shared for a path that turns out to be a build directory is the
+failure §14.3 exists to prevent, and it would look like a flaky build. Guessing exclusive costs
+waiting, which the log explains. Such a workflow says `latem-lock: shared`.
+
+**Why prune does not wait and `rm` does.** Prune runs from the agent's daily ticker. Waiting would
+leave it queued behind a build, and with the writer-preferring gate every run asking for the cache
+after it would queue too. A held cache is evicted on a later pass, as before. `latem cache rm` is a
+person who would rather wait than be told to try again. Before A117 prune checked the lock and let
+go of it before evicting, and `rm` took no lock at all, so a run could mount a cache while it was
+being deleted. Both now hold `LOCK_EX` through the deletion. `rm` keeps a directory cache's lock
+file: unlinking it while a run waits on it would give that run and the next one two different
+files, and both of them the lock.
+
+**Why the holder.** Before A117 a cache had at most one holder in an agent, so `Release(names)`
+was idempotent by construction. With shared holds, a run's teardown releasing after a failed
+`Acquire` would drop another run's hold, and prune would then evict a cache that run is reading.
+`Acquire` and `Release` take the holder, the run's id.
+
+**Why the lock comes before the volume.** A run used to create the cache's volume and then wait
+for its lock. A prune holding the lock could remove the volume in between, and Docker would then
+create an unlabelled volume of that name on mount, one `latem cache ls` and prune never see.
+
+**Not in this amendment: releasing a lock before `collecting`.** LAT-38's comment proposed
+releasing a cache when the last step that touches its path ends. That step is not knowable: any
+`run:` step can write to any path, and a process a step leaves running, such as a Gradle daemon,
+keeps using the mount until the environment is removed. The first point where no process can touch
+the cache is when the environment closes, and teardown already releases the cache just after
+that. Releasing between the last step and `collecting` would gain only §17's artifact collection.
+A workflow job collects in upload steps, which need the container, so it would gain nothing.
+
+**What it costs.** One more lock mode per cache, and one more field (`lock`) a `jobs.yaml` can
+carry. A shared cache's lock stays held until `collecting`, as an exclusive one does, so prune
+evicts it only when no run is using it.
 
 
 ### Amendment from out-of-memory kills

@@ -82,6 +82,42 @@ differently, and they follow from the model rather than from a shortcut:
   against a warm mount; `true` would let a stale mount skip work that was
   needed.
 
+**Jobs that cache the same package store run at the same time.** A cache from
+`actions/cache` is named by its path, so every job on a runner that caches
+`~/.bun/install/cache` mounts the same one. By default a run holds a cache's
+lock alone, and other jobs wait for it (RUNNER_SPEC §14.3). For these stores,
+latem takes a shared lock instead, so any number of jobs use the cache at once:
+
+| Store | Path ends in |
+|---|---|
+| bun's install cache | `.bun/install/cache` |
+| npm's content cache | `.npm/_cacache` |
+| the pnpm store | `pnpm/store` or `.pnpm-store`, with or without `/v3`, `/v10` |
+| Go's module cache | `go/pkg/mod` |
+| pip's http cache | `pip/http` or `pip/http-v2` |
+
+Each of these writes every entry under a temporary name and renames it into
+place, so jobs reading and writing one at the same time never see half an
+entry. Every other path stays exclusive. That includes `~/.npm` as a whole,
+because `npx` installs packages there, and `~/.gradle` and `~/.cargo`, which
+rewrite shared files in place.
+
+A store at a path latem does not recognise, such as bun's cache moved with
+`BUN_INSTALL_CACHE_DIR`, can ask for the shared lock with the `latem-lock`
+input. GitHub's runner warns about an input it does not know and carries on,
+so the workflow still runs there:
+
+```yaml
+- uses: actions/cache@v4
+  with:
+    path: ~/.bun-cache
+    key: bun-${{ hashFiles('bun.lock') }}
+    latem-lock: shared      # or exclusive, to opt a known store out
+```
+
+`latem-lock: shared` is refused for a path through `.gradle` or `.cargo`.
+Pruning a cache, or `latem cache rm`, waits until no job is using it.
+
 A path inside the workspace (`node_modules`) is refused, because a mount there
 would shadow the checkout — cache `~/.npm` instead. `upload-artifact` and
 `download-artifact` work too, collecting into the artifact store (RUNNER_SPEC §17) when their step runs:
@@ -271,6 +307,14 @@ The declaration carries the name and the mount path; the job carries a list of
 names and nothing else. Writing the name-and-path mapping inside a job is the
 most common mistake, and it is rejected at parse time.
 
+**A declaration can say `lock: shared`.** By default a run holds a cache alone
+and other runs on the runner wait for it (`lock: exclusive`). A
+content-addressed package store, such as the pnpm store, bun's or npm's cache,
+or Go's module cache, can be used by many runs at once, and `lock: shared` lets
+them. Leave a store that rewrites its own files in place, such as `~/.gradle`,
+`~/.cargo` or CocoaPods' cache, at the default. A pruning pass or
+`latem cache rm` still waits until no run is using a shared cache.
+
 ```yaml
 version: 1
 
@@ -280,6 +324,7 @@ caches:
     path: /Users/admin/Library/Caches/CocoaPods
   - name: pnpm-store
     path: /Users/admin/.local/share/pnpm/store
+    lock: shared                    # runs mount it together
 
 jobs:
   ios-release:

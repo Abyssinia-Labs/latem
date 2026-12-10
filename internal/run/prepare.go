@@ -269,23 +269,26 @@ func (x *execution) acquireCaches(ctx context.Context) ([]executor.CacheMount, e
 	reqs := make([]cache.Request, 0, len(x.resolved.Caches))
 	names := make([]string, 0, len(x.resolved.Caches))
 	for _, c := range x.resolved.Caches {
-		reqs = append(reqs, cache.Request{Name: c.Name, Target: c.Path})
+		reqs = append(reqs, cache.Request{Name: c.Name, Target: c.Path, Lock: cache.LockMode(c.Lock)})
 		names = append(names, c.Name)
 	}
 
-	mounts, err := x.o.caches.Acquire(ctx, x.runner.Name, reqs)
+	// The run's id is the holder: since A117 several runs can hold one
+	// cache, and the release below must drop this run's hold and no other's.
+	holder := x.run.ID
+	mounts, err := x.o.caches.Acquire(ctx, x.runner.Name, holder, reqs)
 	// The release is registered even when Acquire failed: §14 documents
 	// Release as idempotent and safe after a failed Acquire precisely because
 	// a partial acquisition leaves locks held, and the caller cannot tell how
 	// far it got.
 	runner := x.runner.Name
 	x.onTeardown("caches "+fmt.Sprint(names), func(tctx context.Context) error {
-		return x.o.caches.Release(tctx, runner, names)
+		return x.o.caches.Release(tctx, runner, holder, names)
 	})
 	if err != nil {
 		return nil, err
 	}
-	x.note("mounted %d cache(s): %v", len(mounts), names)
+	x.note("mounted %d cache(s): %s", len(mounts), describeCaches(x.resolved.Caches))
 	return mounts, nil
 }
 
@@ -355,3 +358,17 @@ func (x *execution) actionsDir() (string, error) {
 // actionsDirMode is tight because the directory holds code that is about to
 // run, and matches internal/workflow/actions' own.
 const actionsDirMode = 0o700
+
+// describeCaches names each cache for the log, with its lock when it is shared
+// (A117): a run that waited for a cache, or did not, is explained by it.
+func describeCaches(caches []registry.CacheDecl) string {
+	parts := make([]string, 0, len(caches))
+	for _, c := range caches {
+		if c.Lock == registry.CacheLockShared {
+			parts = append(parts, c.Name+" (shared)")
+			continue
+		}
+		parts = append(parts, c.Name)
+	}
+	return "[" + strings.Join(parts, " ") + "]"
+}

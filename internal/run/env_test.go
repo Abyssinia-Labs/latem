@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Abyssinia-Labs/latem/internal/cache"
 	"github.com/Abyssinia-Labs/latem/internal/executor"
 	"github.com/Abyssinia-Labs/latem/internal/logstream"
 	"github.com/Abyssinia-Labs/latem/internal/registry"
@@ -461,5 +462,45 @@ func TestEnv_AnUnnumberedRunExportsNothing(t *testing.T) {
 	}
 	if v, ok := x.buildEnv()[BuildNumberVar]; ok {
 		t.Fatalf("%s = %q, want it absent", BuildNumberVar, v)
+	}
+}
+
+// A117: a cache's lock mode reaches the cache manager, and the run's id is
+// the holder of both its Acquire and its Release, so a release drops this
+// run's shared hold and no other run's.
+func TestEnv_CacheLockAndHolderReachTheManager(t *testing.T) {
+	h := newHarness(t)
+	h.source.registry = `
+version: 1
+caches:
+  - name: bun
+    path: /root/.bun/install/cache
+    lock: shared
+  - name: gradle
+    path: /root/.gradle
+jobs:
+  build:
+    runs_on: [linux]
+    caches: [bun, gradle]
+    steps:
+      - run: ./build.sh
+`
+	o := h.build()
+
+	res := h.run(o, h.request("build"))
+	if res.State != protocol.StateSucceeded {
+		t.Fatalf("state = %s (%s)", res.State, res.ErrorMsg)
+	}
+	locks := map[string]cache.LockMode{}
+	for _, r := range h.caches.requests() {
+		locks[r.Name] = r.Lock
+	}
+	if locks["bun"] != cache.LockShared || !locks["gradle"].Exclusive() {
+		t.Errorf("locks = %v, want bun shared and gradle exclusive", locks)
+	}
+	calls := h.caches.holderCalls()
+	want := []string{"acquire:" + res.RunID, "release:" + res.RunID}
+	if strings.Join(calls, ",") != strings.Join(want, ",") {
+		t.Errorf("holder calls = %v, want %v", calls, want)
 	}
 }

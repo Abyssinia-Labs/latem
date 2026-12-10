@@ -89,7 +89,7 @@ func TestIntegrationAcquireThroughTheManager(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = api.VolumeRemove(context.Background(), VolumeName("itest", "gradle")) })
 
-	mounts, err := l.Acquire(ctx, "itest", []Request{{Name: "gradle", Target: "/cache/gradle"}})
+	mounts, err := l.Acquire(ctx, "itest", "run-1", []Request{{Name: "gradle", Target: "/cache/gradle"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestIntegrationAcquireThroughTheManager(t *testing.T) {
 		t.Errorf("the acquired volume is missing from List: %+v", infos)
 	}
 
-	if err := l.Release(ctx, "itest", []string{"gradle"}); err != nil {
+	if err := l.Release(ctx, "itest", "run-1", []string{"gradle"}); err != nil {
 		t.Fatal(err)
 	}
 }

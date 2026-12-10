@@ -157,12 +157,18 @@ func (l *Local) volumeBacked(runner string) bool {
 // Names are locked in sorted order. Two runs asking for {gradle, pnpm} and
 // {pnpm, gradle} would otherwise deadlock for the full ten minutes and both
 // fail, which is the kind of bug that only appears once the machine is busy.
-func (l *Local) Acquire(ctx context.Context, runner string, reqs []Request) ([]executor.CacheMount, error) {
+//
+// Each cache is locked before its backing store is ensured. The other order
+// lets a prune that holds the lock remove a volume this run has just been told
+// exists, and the run then mounts a volume Docker creates on the fly, without
+// the labels that make it ours (A117).
+func (l *Local) Acquire(ctx context.Context, runner, holder string, reqs []Request) ([]executor.CacheMount, error) {
 	if err := validateName("runner", runner); err != nil {
 		return nil, cacheErr(err, "acquiring caches")
 	}
 
 	targets := make(map[string]string, len(reqs))
+	modes := make(map[string]LockMode, len(reqs))
 	names := make([]string, 0, len(reqs))
 	for _, r := range reqs {
 		if r.Target == "" {
@@ -173,7 +179,17 @@ func (l *Local) Acquire(ctx context.Context, runner string, reqs []Request) ([]e
 			return nil, cacheErr(nil,
 				"cache %q requested with two mount targets, %q and %q", r.Name, prev, r.Target)
 		}
+		mode, err := ParseLockMode(string(r.Lock))
+		if err != nil {
+			return nil, cacheErr(err, "cache %q", r.Name)
+		}
+		// One request asking for the cache exclusively makes the hold
+		// exclusive: the stricter answer is the one that cannot corrupt it.
+		if prev, dup := modes[r.Name]; dup && prev.Exclusive() {
+			mode = LockExclusive
+		}
 		targets[r.Name] = r.Target
+		modes[r.Name] = mode
 		names = append(names, r.Name)
 	}
 
@@ -200,23 +216,23 @@ func (l *Local) Acquire(ctx context.Context, runner string, reqs []Request) ([]e
 	// them. Unwind before returning.
 	fail := func(err error) ([]executor.CacheMount, error) {
 		for _, path := range held {
-			_ = l.locks.release(path)
+			_ = l.locks.release(path, holder)
 		}
 		return nil, err
 	}
 
 	for _, name := range wanted {
-		source, err := l.ensure(ctx, runner, name, volumes)
-		if err != nil {
-			return fail(err)
-		}
-
 		lockPath := l.paths.lockPath(runner, name, volumes)
-		if err := l.locks.acquire(ctx, lockPath, l.opts.LockTimeout); err != nil {
+		if err := l.locks.acquire(ctx, lockPath, holder, modes[name], l.opts.LockTimeout); err != nil {
 			return fail(cacheErr(err, "cache %q on runner %s", name, runner))
 		}
 		held = append(held, lockPath)
 		l.touch(lockPath)
+
+		source, err := l.ensure(ctx, runner, name, volumes)
+		if err != nil {
+			return fail(err)
+		}
 
 		mounts = append(mounts, executor.CacheMount{Name: name, Source: source, Target: targets[name]})
 	}
@@ -260,8 +276,8 @@ func (l *Local) touch(lockPath string) {
 	_ = os.Chtimes(lockPath, now, now)
 }
 
-// Release drops the locks taken by [Local.Acquire].
-func (l *Local) Release(_ context.Context, runner string, names []string) error {
+// Release drops holder's locks taken by [Local.Acquire].
+func (l *Local) Release(_ context.Context, runner, holder string, names []string) error {
 	if err := validateName("runner", runner); err != nil {
 		// Nothing can have been locked under an invalid runner name, so there
 		// is nothing to release and nothing to report.
@@ -274,7 +290,7 @@ func (l *Local) Release(_ context.Context, runner string, names []string) error 
 		if validateName("cache", name) != nil {
 			continue
 		}
-		if err := l.locks.release(l.paths.lockPath(runner, name, volumes)); err != nil {
+		if err := l.locks.release(l.paths.lockPath(runner, name, volumes), holder); err != nil {
 			errs = append(errs, err)
 		}
 	}
