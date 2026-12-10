@@ -23,6 +23,7 @@ import (
 type setupFlags struct {
 	url, name, image string
 	like             string
+	code             string
 	repos            []string
 	noRegister       bool
 	noService        bool
@@ -69,7 +70,9 @@ done — each step looks at what is there and does only what is missing:
                    goes on; --plain asks one question at a time instead.
   4. register      approves this machine in the browser (` + "`latem register`" + `),
                    unless it is already registered or --no-register keeps it
-                   local.
+                   local. With --code XXXX-XXXX, the code the latem web app
+                   shows you, the approval is on that page; a code that has
+                   expired is answered with a new one to approve.
   5. service       installs the agent as a user service and starts it, or
                    restarts it when an earlier step changed what it runs.
   6. doctor        checks the result and names the fix for anything wrong.
@@ -106,7 +109,18 @@ Exit codes:
 				f.repos[i] = slug
 			}
 			f.url = url
+			// Read before anything is asked of the control plane or written
+			// here: a code mistyped is said now, not after the config step.
+			if f.code, err = parseCodeFlag(f.code); err != nil {
+				return err
+			}
+			if f.code != "" && f.noRegister {
+				return usageErrorf("--code registers this machine, and --no-register keeps it local; use one or the other")
+			}
 			if f.json {
+				if f.code != "" {
+					return usageErrorf("--code registers this machine, and --json changes nothing; run them apart")
+				}
 				if f.like != "" {
 					return usageErrorf("--like writes to config.toml, and --json changes nothing; run them apart")
 				}
@@ -118,6 +132,7 @@ Exit codes:
 	cmd.AddCommand(newSetupAndroidSDKCommand(), newSetupApplyCommand())
 	cmd.Flags().StringVar(&f.url, "url", registerURL, "control plane agent endpoint to register with")
 	cmd.Flags().StringVar(&f.name, "name", "", "machine name (default: this host's name)")
+	cmd.Flags().StringVar(&f.code, "code", "", "a code from the latem web app, XXXX-XXXX: approve this machine on that page")
 	cmd.Flags().StringSliceVar(&f.repos, "repo", nil, "a GitHub repository this machine builds, as owner/name (repeatable)")
 	cmd.Flags().StringVar(&f.like, "like", "", "copy another machine's [actions] allowed, and at a terminal its [label_aliases] and the two settings: a host ssh reaches, or its config.toml")
 	cmd.Flags().StringVar(&f.image, "image", "", "default_image for the docker runner (default: latem-ubuntu, pinned by digest)")
@@ -291,8 +306,11 @@ func runSetup(cmd *cobra.Command, f setupFlags, deps setupDeps) error {
 		printf(out, "  skipped (--no-register): this machine builds what `latem run` asks, and nothing else\n")
 	case registered(cfg):
 		printf(out, "  registered with %s as %s\n", cfg.Broker.Remote.URL, orDash(cfg.Machine.ID))
+		if f.code != "" {
+			printf(out, "  --code was not needed: this machine is registered already\n")
+		}
 	default:
-		if err := deps.register(cmd, registerFlags{url: f.url, name: f.name, noBrowser: f.noBrowser, inSetup: true}); err != nil {
+		if err := deps.register(cmd, registerFlags{url: f.url, name: f.name, noBrowser: f.noBrowser, code: f.code, inSetup: true}); err != nil {
 			return err
 		}
 		changed = true

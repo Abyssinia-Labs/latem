@@ -63,6 +63,9 @@ func newFakeRelease(t *testing.T, version, prints string) *fakeRelease {
 		"case \"$1\" in\n" +
 		"  version) echo " + prints + " ;;\n" +
 		"  doctor)  echo 'doctor ran'; exit 1 ;;\n" + // doctor's non-zero exit must not fail the install
+		// What setup was given, and how much of its stdin it could read:
+		// under `curl | sh` that would be the rest of the installer.
+		"  setup)   echo \"setup ran: $*\"; echo \"setup read $(cat | wc -c | tr -d ' ') bytes\" ;;\n" +
 		"  *)       echo \"unexpected: $*\" >&2; exit 64 ;;\n" +
 		"esac\n"
 
@@ -544,5 +547,77 @@ func TestInstallScript_TheCommittedKeyIsOneMinisignCanLoad(t *testing.T) {
 	// changes shape.
 	if strings.Contains(out, "base64 conversion failed") {
 		t.Error("minisign rejected the committed PUBKEY as not being a key: it is probably a path")
+	}
+}
+
+// runPiped runs install.sh as `curl … | sh -s -- args` does: the script is
+// sh's stdin, and the arguments follow it.
+func runPiped(t *testing.T, r *fakeRelease, installDir string, args ...string) (string, error) {
+	t.Helper()
+	if os.Getuid() == 0 {
+		t.Skip("install.sh refuses root before it downloads anything, by design; this needs a non-root user")
+	}
+	script, err := os.Open(installerWithKey(t, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = script.Close() }()
+	cmd := exec.Command("/bin/sh", append([]string{"-s", "--"}, args...)...) //nolint:gosec // this repository's own script
+	cmd.Stdin = script
+	cmd.Env = append(os.Environ(),
+		"LATEM_VERSION="+r.version,
+		"LATEM_BASE_URL="+r.serve(t),
+		"LATEM_INSTALL_DIR="+installDir,
+		"NO_COLOR=1",
+	)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// --code, the command the latem web app hands out: once latem is installed
+// it runs `latem setup --code`, which runs doctor itself, and setup reads
+// nothing of the script that sh is reading from the same stdin.
+func TestInstallScript_RunsSetupWithACode(t *testing.T) {
+	r := newFakeRelease(t, "v0.9.0", "latem v0.9.0")
+	dir := filepath.Join(t.TempDir(), "bin")
+
+	out, err := runPiped(t, r, dir, "--code", "bcdf-ghjk")
+	if err != nil {
+		t.Fatalf("install.sh --code: %v\n%s", err, out)
+	}
+	for _, want := range []string{"setup ran: setup --code bcdf-ghjk", "setup read 0 bytes"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "doctor ran") || strings.Contains(out, "Installed.") {
+		t.Errorf("with --code, setup is the next step and doctor its last:\n%s", out)
+	}
+
+	// And without it, exactly as before: doctor and the closing text, no setup.
+	out, err = runPiped(t, r, dir)
+	if err != nil {
+		t.Fatalf("install.sh: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "setup ran") || !strings.Contains(out, "doctor ran") || !strings.Contains(out, "Installed.") {
+		t.Errorf("without --code the install changed:\n%s", out)
+	}
+}
+
+// A mistyped code is refused before anything is downloaded.
+func TestInstallScript_RefusesWhatIsNotACode(t *testing.T) {
+	r := newFakeRelease(t, "v0.9.0", "latem v0.9.0")
+	for _, args := range [][]string{{"--code", "BCDA-GHJK"}, {"--code=BCDF-GHJ"}, {"--code"}} {
+		dir := filepath.Join(t.TempDir(), "bin")
+		out, err := runPiped(t, r, dir, args...)
+		if err == nil {
+			t.Errorf("%v: install.sh went ahead:\n%s", args, out)
+		}
+		if strings.Contains(out, "Downloading") || !strings.Contains(out, "--code") {
+			t.Errorf("%v: not refused up front:\n%s", args, out)
+		}
+		if _, err := os.Stat(dir); err == nil {
+			t.Errorf("%v: %s was made", args, dir)
+		}
 	}
 }

@@ -34,6 +34,10 @@ type controlPlane struct {
 	token    string
 	id       string
 	bearer   string // the Authorization the agent's handshake carried
+	// invites are the live codes a person's page minted (claims.invite): a
+	// claim that sends one of them takes it as its user_code, and any other
+	// code is ignored, as latem-cloud does.
+	invites map[string]bool
 }
 
 func newControlPlane(t *testing.T, answers ...string) *controlPlane {
@@ -48,12 +52,17 @@ func newControlPlane(t *testing.T, answers ...string) *controlPlane {
 		}
 		cp.mu.Lock()
 		cp.claims = append(cp.claims, body)
+		userCode, complete := "WDJB-MJHT\x1b[2J", "https://app.latem.dev/connect?code=WDJB-MJHT"
+		if code, _ := body["code"].(string); cp.invites[code] {
+			delete(cp.invites, code) // a code starts one claim
+			userCode, complete = code, "https://app.latem.dev/connect?code="+code
+		}
 		cp.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"device_code":               "dc_secret_device_code",
-			"user_code":                 "WDJB-MJHT\x1b[2J",
+			"user_code":                 userCode,
 			"verification_uri":          "https://app.latem.dev/connect",
-			"verification_uri_complete": "https://app.latem.dev/connect?code=WDJB-MJHT",
+			"verification_uri_complete": complete,
 			"expires_in":                600,
 			"interval":                  cp.interval,
 		})
@@ -394,5 +403,122 @@ func TestClaimStart_DoesNotFollowARedirect(t *testing.T) {
 	_, err := newClaimClient(srv.URL).start(context.Background(), claimRequest{Name: "m"})
 	if err == nil || followed {
 		t.Errorf("err = %v, followed = %v", err, followed)
+	}
+}
+
+// --code with a code the page minted and nobody has used: the claim carries
+// it, the control plane takes it as the user code, and the approval is on the
+// page it came from, so no link is printed and no browser opened.
+func TestSetup_CodeTheControlPlaneTakes(t *testing.T) {
+	cp := newControlPlane(t, "authorization_pending", "token")
+	cp.invites = map[string]bool{"BCDF-GHJK": true}
+	noSleep(t)
+	rec := fakeSetup(t, true)
+	opened := 0
+	prevOpen := openBrowser
+	openBrowser = func(string) error { opened++; return nil }
+	t.Cleanup(func() { openBrowser = prevOpen })
+	dir := filepath.Join(privateTempDir(t), "fresh")
+
+	// Spelt as a person might type it: the flag is read as the server reads it.
+	out, err := latemIn(t, dir, "", "setup", "--url", cp.agentURL(), "--name", "build-01", "--code", "bcdf ghjk")
+	if err != nil {
+		t.Fatalf("setup: %v\n%s", err, out)
+	}
+	if len(cp.claims) != 1 || cp.claims[0]["code"] != "BCDF-GHJK" {
+		t.Fatalf("/claim = %v, want one claim carrying code BCDF-GHJK", cp.claims)
+	}
+	want := "Connecting build-01 to app.latem.dev for your workspace. Approve it on the page you copied this from."
+	if !strings.Contains(out, want) {
+		t.Errorf("output lacks %q:\n%s", want, out)
+	}
+	for _, never := range []string{"https://app.latem.dev/connect", "expired", "approve the code"} {
+		if strings.Contains(out, never) {
+			t.Errorf("output carries %q:\n%s", never, out)
+		}
+	}
+	if opened != 0 {
+		t.Errorf("a browser was opened %d times; the page is already open", opened)
+	}
+	if cfg := loadConfigIn(t, dir); cfg.Machine.ID != "mch_claimed" || rec.registers != 1 {
+		t.Errorf("machine = %+v, registers = %d", cfg.Machine, rec.registers)
+	}
+}
+
+// --code with a code the control plane no longer knows: it ignores the code
+// and answers with a fresh one, which is said, with the link to approve it.
+func TestRegister_CodeThatHasExpired(t *testing.T) {
+	cp := newControlPlane(t, "authorization_pending", "token")
+	noSleep(t)
+	dir := configDirWith(t, baseConfig)
+
+	out, err := registerIn(t, dir, "", "--url", cp.agentURL(), "--name", "mac-mini", "--code", "BCDF-GHJK")
+	if err != nil {
+		t.Fatalf("register: %v\n%s", err, out)
+	}
+	if len(cp.claims) != 1 || cp.claims[0]["code"] != "BCDF-GHJK" {
+		t.Fatalf("/claim = %v, want one claim carrying code BCDF-GHJK", cp.claims)
+	}
+	want := "That code has expired: codes last ten minutes. Here is a new one. " +
+		"Approve mac-mini at https://app.latem.dev/connect?code=WDJB-MJHT or on any device signed in to latem, with the code WDJB-MJHT"
+	// The fake's user code ends in an escape sequence, which never reaches
+	// the terminal.
+	if !strings.Contains(out, want) || strings.Contains(out, "\x1b") {
+		t.Errorf("output lacks %q:\n%s", want, out)
+	}
+	if strings.Contains(out, "Connecting") || !strings.Contains(out, "registered.") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+// A malformed --code is a usage error said before anything is asked of the
+// control plane or written here.
+func TestCodeFlag_RefusesWhatIsNotACode(t *testing.T) {
+	cp := newControlPlane(t)
+	noSleep(t)
+	fakeSetup(t, true)
+	for name, args := range map[string][]string{
+		"a vowel":                {"setup", "--code", "BCDA-GHJK"},
+		"too short":              {"setup", "--code", "BCDF-GHJ"},
+		"too long":               {"setup", "--code", "BCDF-GHJKL"},
+		"a digit":                {"setup", "--code", "BCDF-GHJ1"},
+		"with --no-register":     {"setup", "--no-register", "--code", "BCDF-GHJK"},
+		"with --json":            {"setup", "--json", "--code", "BCDF-GHJK"},
+		"register, a vowel":      {"register", "--code", "BCDF-GHJE"},
+		"register, with --token": {"register", "--code", "BCDF-GHJK", "--token", "x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(privateTempDir(t), "fresh")
+			out, err := latemIn(t, dir, "", append(args, "--url", cp.agentURL())...)
+			if got := exitCode(err); got != ExitUsage {
+				t.Fatalf("exit = %d, want %d (err %v)\n%s", got, ExitUsage, err, out)
+			}
+			if _, err := os.Stat(dir); err == nil {
+				t.Errorf("%s was written", dir)
+			}
+		})
+	}
+	if len(cp.claims) != 0 {
+		t.Errorf("/claim was asked %d times", len(cp.claims))
+	}
+}
+
+func TestNormalizeUserCode_AsLatemCloudReadsIt(t *testing.T) {
+	for in, want := range map[string]string{
+		"BCDF-GHJK":       "BCDF-GHJK",
+		"bcdfghjk":        "BCDF-GHJK",
+		" bcdf ghjk\t":    "BCDF-GHJK",
+		"B-C-D-F-G-H-J-K": "BCDF-GHJK",
+		"WXZB-QRST":       "WXZB-QRST",
+		"BCDF-GHJA":       "",
+		"BCDF-GHJ":        "",
+		"BCDF-GHJKL":      "",
+		"":                "",
+		"ВCDF-GHJK":       "", // a Cyrillic В
+	} {
+		got, ok := normalizeUserCode(in)
+		if got != want || ok != (want != "") {
+			t.Errorf("normalizeUserCode(%q) = %q, %v; want %q", in, got, ok, want)
+		}
 	}
 }

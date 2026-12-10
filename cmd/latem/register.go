@@ -27,6 +27,7 @@ func newRegisterCommand() *cobra.Command {
 		name      string
 		labels    []string
 		noBrowser bool
+		code      string
 	)
 	cmd := &cobra.Command{
 		Use:   "register [--url <wss://…>] [--token-file <path>]",
@@ -38,6 +39,9 @@ plane hands this machine a short code, the link to approve it on opens in
 your browser, and once you approve — signed in, seeing this machine's name,
 OS and labels — the machine collects its token. Nothing is copied by hand.
 Over ssh the link is printed instead; open it anywhere you are signed in.
+--code XXXX-XXXX sends a code the latem web app gave you instead: you then
+approve this machine on the page you copied the command from. A code that has
+expired is answered with a new one, approved as above.
 --url defaults to the hosted control plane, ` + defaultAgentURL + `.
 
 Then, as with a token you supply: writes [broker.remote] into config.toml,
@@ -65,6 +69,13 @@ Exit codes:
 			if token != "" && tokenFile != "" {
 				return usageErrorf("--token and --token-file are mutually exclusive")
 			}
+			c, err := parseCodeFlag(code)
+			if err != nil {
+				return err
+			}
+			if c != "" && (token != "" || tokenFile != "") {
+				return usageErrorf("--code is for approving in the browser, and a token needs no approval; use one or the other")
+			}
 			normalized, err := normalizeAgentURL(url)
 			if err != nil {
 				return err
@@ -76,6 +87,7 @@ Exit codes:
 				name:      name,
 				labels:    labels,
 				noBrowser: noBrowser,
+				code:      c,
 			})
 		},
 	}
@@ -85,6 +97,7 @@ Exit codes:
 	cmd.Flags().StringVar(&name, "name", "", "display name for this machine (default: the hostname)")
 	cmd.Flags().StringArrayVar(&labels, "label", nil, "machine label; repeatable")
 	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "print the approval link without opening a browser")
+	cmd.Flags().StringVar(&code, "code", "", "a code from the latem web app, XXXX-XXXX: approve this machine on that page")
 	return cmd
 }
 
@@ -95,6 +108,8 @@ type registerFlags struct {
 	name      string
 	labels    []string
 	noBrowser bool
+	// code is a code the web app minted, normalized, or empty.
+	code string
 	// inSetup leaves the service to `latem setup`, which starts or restarts
 	// it next, instead of telling the operator to.
 	inSetup bool
@@ -232,19 +247,62 @@ func claimMachineToken(cmd *cobra.Command, f registerFlags, name string, labels 
 		return claimToken{}, usageErrorf("--url: %v", err)
 	}
 	c := newClaimClient(base)
-	st, err := c.start(cmd.Context(), newClaimRequest(name, labels, version))
+	req := newClaimRequest(name, labels, version)
+	req.Code = f.code
+	st, err := c.start(cmd.Context(), req)
 	if err != nil {
 		return claimToken{}, fmt.Errorf("%w\n\nnothing was written. check the url and that this machine can reach it", err)
 	}
 
 	link := approvalLink(st)
 	shown := cmp.Or(link, displayText(st.VerificationURI))
-	printf(out, "to register this machine, open\n\n  %s\n\nand approve the code  %s\n", shown, displayText(st.UserCode))
+	switch {
+	case f.code != "" && sameUserCode(st.UserCode, f.code):
+		// The page the person copied the command from is waiting for this
+		// machine, signed in and in their workspace: the approval happens
+		// there, and a link here would only send them to a second page.
+		printf(out, "Connecting %s to %s for your workspace. Approve it on the page you copied this from.\n",
+			req.Name, approvalHost(st, base))
+		return waitForClaim(cmd, c, st)
+	case f.code != "":
+		// Spent, expired or never issued: the control plane ignored it and
+		// gave this claim a code of its own.
+		printf(out, "That code has expired: codes last ten minutes. Here is a new one. "+
+			"Approve %s at %s or on any device signed in to latem, with the code %s.\n",
+			req.Name, shown, displayText(st.UserCode))
+	default:
+		printf(out, "to register this machine, open\n\n  %s\n\nand approve the code  %s\n", shown, displayText(st.UserCode))
+	}
 	if t, ok := out.(*os.File); ok && isTerminal(t) && !f.noBrowser && link != "" {
 		if openBrowser(link) == nil {
 			printf(out, "(opened in your browser)\n")
 		}
 	}
+	return waitForClaim(cmd, c, st)
+}
+
+// sameUserCode reports whether the control plane's user_code is the code
+// that was sent, however either is spelt.
+func sameUserCode(got, sent string) bool {
+	g, ok := normalizeUserCode(got)
+	return ok && g == sent
+}
+
+// approvalHost names the site the approval happens on, app.latem.dev for the
+// hosted control plane: the host of the page the control plane named, or its
+// own when it named none fit to show.
+func approvalHost(st claimStart, base string) string {
+	for _, raw := range []string{approvalLink(st), base} {
+		if u, err := neturl.Parse(raw); err == nil && u.Host != "" {
+			return displayText(u.Host)
+		}
+	}
+	return "the control plane"
+}
+
+// waitForClaim says how long the code lasts and waits for the approval.
+func waitForClaim(cmd *cobra.Command, c *claimClient, st claimStart) (claimToken, error) {
+	out := cmd.OutOrStdout()
 	expiry := time.Duration(st.ExpiresIn) * time.Second
 	if expiry <= 0 {
 		expiry = defaultClaimExpiry
