@@ -12,7 +12,8 @@ import "github.com/Abyssinia-Labs/latem/pkg/protocol"
 const maxPendingPerRun = 32
 
 // rememberReport records a transition this transport could not deliver, so the
-// reconnect can replay it.
+// reconnect can replay it, and so can the retry while connected when it is a
+// run's end (A119).
 //
 // broker_state.reported_state now answers per transport (amendment A28), so
 // store.Unreported(remote) is a correct backstop rather than a permanently empty
@@ -30,6 +31,13 @@ func (b *Broker) rememberReport(runID string, u protocol.Update) {
 	defer b.mu.Unlock()
 	if b.closed {
 		return
+	}
+	// Whatever is remembered is owed, so the retry while connected hears of it
+	// (A119). Rung before the write below, under the same lock, which is
+	// enough: the retry reads the store and this memory only after it wakes.
+	select {
+	case b.owedRing <- struct{}{}:
+	default:
 	}
 	q := b.pending[runID]
 	// A repeat of a state already queued is the same transition, and §7.2 makes
@@ -90,4 +98,18 @@ func (b *Broker) pendingCount() int {
 		n += len(q)
 	}
 	return n
+}
+
+// pendingUpdate returns the remembered copy of one run's transition to state,
+// if this transport holds one. It is the whole [protocol.Update], which a
+// replay prefers to one rebuilt from the run's row: see [Broker.rememberReport].
+func (b *Broker) pendingUpdate(runID string, state protocol.RunState) (protocol.Update, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, u := range b.pending[runID] {
+		if u.State == state {
+			return u, true
+		}
+	}
+	return protocol.Update{}, false
 }

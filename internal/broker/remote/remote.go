@@ -26,8 +26,9 @@
 //   - Here there is no shared database. The control plane holds work this
 //     machine has not seen, so on every connect the agent sends
 //     [protocol.Resume] — `{run_id, state, last_acked_seq}` for every
-//     non-terminal run it owns — and the server replays the commands that were
-//     missed and picks log ingestion back up at `last_acked_seq + 1`.
+//     non-terminal run it owns, and for every run whose end it still owes
+//     (A119) — and the server replays the commands that were missed and picks
+//     log ingestion back up at `last_acked_seq + 1`.
 //
 // So [Broker.Commands] on this transport does yield a backlog, and every
 // handler must be idempotent by run id. The two places that matters are
@@ -271,8 +272,12 @@ type Broker struct {
 	// pending holds transitions this transport has not delivered, per run, in
 	// order. See [Broker.replayReports].
 	pending map[string][]protocol.Update
-	health  protocol.MachineHealth
-	hasHB   bool
+	// owedRing is rung when a transition could not be delivered, and wakes
+	// [Broker.redeliverEnds] (A119). One slot: a ring nobody has heard yet
+	// says everything a second would.
+	owedRing chan struct{}
+	health   protocol.MachineHealth
+	hasHB    bool
 	// peerVersion is the protocol version the control plane's last hello
 	// said, or "" before one: what decides whether 2.2's fields are sent.
 	peerVersion string
@@ -357,6 +362,7 @@ func Open(opts Options) (*Broker, error) {
 		waiters:    map[string]*waiter{},
 		sinks:      map[string]*sink{},
 		pending:    map[string][]protocol.Update{},
+		owedRing:   make(chan struct{}, 1),
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -546,19 +552,43 @@ func (b *Broker) Report(ctx context.Context, runID string, u protocol.Update) er
 	}
 
 	ack, err := b.request(ctx, frame{Kind: kindUpdate, Update: &updateFrame{RunID: runID, Update: u}})
-	switch {
-	case err != nil:
+	if err != nil {
+		// No answer: the link failed, the request timed out, or the control
+		// plane threw while handling it and sent nothing back, which is what
+		// its gateway does with an exception. None of those is an answer, so
+		// the transition stays owed (A119).
 		b.rememberReport(runID, u)
 		return fmt.Errorf("remote: Report %s %s: %w", runID, u.State, err)
-	case !ack.OK:
-		// A refusal is the control plane's answer, not a delivery failure, so it
-		// is not replayed: replaying something the far side declined would loop
-		// on every reconnect for the life of the run.
-		return fmt.Errorf("remote: Report %s %s refused: %s", runID, u.State, ackReason(ack))
 	}
-	b.forgetReport(runID, u.State)
-	b.markReported(ctx, runID, u.State)
+	b.settle(ctx, runID, u.State, ack)
+	if !ack.OK {
+		return fmt.Errorf("remote: Report %s %s %w: %s", runID, u.State, errRefused, ackReason(ack))
+	}
 	return nil
+}
+
+// errRefused marks a transition the control plane answered with a refusal.
+// It is an answer, so the transition is settled and not sent again; every
+// other error from a report leaves it owed (A119).
+var errRefused = errors.New("refused")
+
+// settle records that the control plane answered one transition, whichever
+// way it answered.
+//
+// An acceptance is a delivery. A refusal — `ok: false`, an unknown run, an
+// update it could not read — is the far side's considered answer, and it is
+// settled the same way: before A119 a refusal was kept out of broker_state, so
+// store.Unreported handed it back on every reconnect for the life of the
+// machine and, once owed transitions were retried while connected, it would
+// have been retried for ever. What is never settled is a request nobody
+// answered, a server exception among them: see [Broker.Report].
+func (b *Broker) settle(ctx context.Context, runID string, state protocol.RunState, ack protocol.Ack) {
+	b.forgetReport(runID, state)
+	b.markReported(ctx, runID, state)
+	if !ack.OK {
+		b.log.Warn("the control plane refused a transition; it will not be sent again",
+			"run_id", runID, "state", state, "reason", ackReason(ack))
+	}
 }
 
 // ReportPlan sends a plan's answer and waits for the control plane to accept

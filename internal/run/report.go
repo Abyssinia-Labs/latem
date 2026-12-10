@@ -14,7 +14,9 @@ const (
 	// RUNNER_SPEC §11: "Report is retried with backoff; the run does not block
 	// on it." Giving up after a handful of tries is not data loss — the store
 	// still holds the transition and that broker's reported_state still lags
-	// it, so store.Unreported replays the whole thing on the next reconnect.
+	// it, so store.Unreported replays the whole thing on the next reconnect,
+	// and the remote transport keeps sending a run's end on its own backoff
+	// while it stays connected (A119).
 	defaultReportAttempts = 5
 	defaultReportBackoff  = 250 * time.Millisecond
 

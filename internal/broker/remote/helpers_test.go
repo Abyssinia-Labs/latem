@@ -77,8 +77,13 @@ type controlPlane struct {
 	swallowLogs   bool
 	refuseClaims  bool
 	refuseUpdates bool
-	hello         *helloFrame
-	onResume      func(cp *controlPlane, c *websocket.Conn, r protocol.Resume)
+	// throwUpdates is how many update frames still to answer as latem-cloud
+	// answers one whose mutation threw: with nothing at all, and nothing
+	// recorded. Negative throws every one until it is changed (A119).
+	throwUpdates int
+	thrown       int
+	hello        *helloFrame
+	onResume     func(cp *controlPlane, c *websocket.Conn, r protocol.Resume)
 
 	// stallNext turns the connection that reads the next frame into a black
 	// hole: after that frame it reads nothing, so answers no ping, and never
@@ -284,6 +289,17 @@ func (cp *controlPlane) handle(conn *websocket.Conn, data []byte) {
 
 	case kindUpdate:
 		cp.mu.Lock()
+		if cp.throwUpdates != 0 {
+			// The gateway logs "handling a frame failed" and writes no ack;
+			// runTransitions never sees the update.
+			if cp.throwUpdates > 0 {
+				cp.throwUpdates--
+			}
+			cp.thrown++
+			cp.mu.Unlock()
+			cp.notify()
+			return
+		}
 		cp.updates = append(cp.updates, recordedUpdate{RunID: f.Update.RunID, Update: f.Update.Update})
 		refuse := cp.refuseUpdates
 		cp.mu.Unlock()
@@ -442,6 +458,28 @@ func (cp *controlPlane) SwallowLogs(v bool) {
 	cp.mu.Lock()
 	cp.swallowLogs = v
 	cp.mu.Unlock()
+}
+
+// ThrowUpdates makes the next n update frames go unanswered, as a control
+// plane whose report mutation throws leaves them; negative means every one.
+func (cp *controlPlane) ThrowUpdates(n int) {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	cp.throwUpdates = n
+}
+
+// Thrown is how many update frames went unanswered so.
+func (cp *controlPlane) Thrown() int {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	return cp.thrown
+}
+
+// RefuseUpdates makes every update frame answered `ok: false`.
+func (cp *controlPlane) RefuseUpdates(v bool) {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	cp.refuseUpdates = v
 }
 
 func (cp *controlPlane) RefuseClaims(v bool) {
@@ -756,6 +794,11 @@ type harnessOptions struct {
 	db *store.DB
 	// pingEvery overrides [DefaultPingInterval], for the tests of A98.
 	pingEvery time.Duration
+	// reqTimeout overrides [DefaultRequestTimeout], for the tests of a
+	// control plane that answers nothing (A119).
+	reqTimeout time.Duration
+	// throwUpdates is set on the control plane before the broker dials it.
+	throwUpdates int
 }
 
 func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
@@ -766,6 +809,7 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 	}
 
 	cp := newControlPlane(t, ho.token)
+	cp.ThrowUpdates(ho.throwUpdates)
 	db := ho.db
 	if db == nil {
 		db = newStore(t)
@@ -788,6 +832,7 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 		QueueTTL:       ho.queueTTL,
 		Backoff:        DefaultBackoff,
 		PingInterval:   ho.pingEvery,
+		RequestTimeout: ho.reqTimeout,
 		Logger:         logger,
 		sleep:          clock.sleep,
 		// A fixed midpoint makes the schedule assertable. The dithering itself

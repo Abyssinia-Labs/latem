@@ -187,17 +187,25 @@ func (b *Broker) runSession(ctx context.Context, conn *websocket.Conn) bool {
 	}()
 
 	ok := true
+	retryDone := make(chan struct{})
 	if err := b.onConnect(sctx); err != nil {
 		if !b.stopping() && !live.givenUp() {
 			b.log.Warn("resuming with the control plane failed", "url", b.url, "err", err)
 		}
 		_ = conn.CloseNow()
 		ok = false
+		close(retryDone)
+	} else {
+		go func() {
+			defer close(retryDone)
+			b.redeliverEnds(sctx)
+		}()
 	}
 
 	err := <-readDone
 	cancel()
 	<-kaDone
+	<-retryDone
 	// A connection this side gave up has said why already, in words that name
 	// the deadline; the read's own error would only be "use of closed network
 	// connection".
@@ -254,6 +262,15 @@ func (b *Broker) onConnect(ctx context.Context) error {
 //     lower number would re-send frames the server has. The store's value is
 //     used for runs this process has no sink for, which is the case it is right
 //     for: a run that survived an agent restart.
+//
+// A run whose end this transport still owes is listed too, in its terminal
+// state (A119). Before that the frame listed non-terminal runs only, so a run
+// that finished while the control plane could not take its report — a
+// partition, or a server that threw on every attempt — was missing from the
+// next resume, and the control plane, which still had it running, read the
+// gap as a machine that had lost the run: it marked it unaccounted and closed
+// it `interrupted`, whatever the build had done. Listed, it is adopted in the
+// state the agent holds, and the replay that follows carries the rest.
 func (b *Broker) sendResume(ctx context.Context) error {
 	runs, err := b.st.NonTerminal(ctx)
 	if err != nil {
@@ -270,29 +287,64 @@ func (b *Broker) sendResume(ctx context.Context) error {
 		if run.IsLocal() {
 			continue // latem try's, which the control plane never sent (A76)
 		}
-		var seq uint64
-		if s := b.sinkFor(run.ID); s != nil {
-			seq = s.Acked()
-		} else if stored, serr := b.st.LastAckedSeq(ctx, store.BrokerRemote, run.ID); serr != nil {
-			// Zero is the safe direction: the server re-sends from 1 and its
-			// (run_id, seq) dedupe discards what it already has. Claiming a
-			// resume point this transport could not read would lose frames.
-			b.log.Warn("could not read the log resume point; resuming this run from the start",
-				"run_id", run.ID, "err", serr)
-		} else {
-			seq = stored
-		}
 		r.Runs = append(r.Runs, protocol.RunResume{
 			RunID:        run.ID,
 			State:        run.State,
-			LastAckedSeq: seq,
+			LastAckedSeq: b.resumePoint(ctx, run.ID),
 			// Not held back from an older control plane: resume goes before
 			// its hello says what it speaks, and an older one reads the
 			// fields it knows and leaves the rest.
 			NeedsTokens: b.lostTokens(run),
 		})
 	}
+	for _, run := range b.owedEndRows(ctx) {
+		r.Runs = append(r.Runs, protocol.RunResume{
+			RunID:        run.ID,
+			State:        run.State,
+			LastAckedSeq: b.resumePoint(ctx, run.ID),
+		})
+	}
 	return b.send(ctx, frame{Kind: kindResume, Resume: &r})
+}
+
+// resumePoint is this transport's log position for one run: the live sink's
+// when there is one, else what broker_state holds under its key.
+func (b *Broker) resumePoint(ctx context.Context, runID string) uint64 {
+	if s := b.sinkFor(runID); s != nil {
+		return s.Acked()
+	}
+	stored, err := b.st.LastAckedSeq(ctx, store.BrokerRemote, runID)
+	if err != nil {
+		// Zero is the safe direction: the server re-sends from 1 and its
+		// (run_id, seq) dedupe discards what it already has. Claiming a
+		// resume point this transport could not read would lose frames.
+		b.log.Warn("could not read the log resume point; resuming this run from the start",
+			"run_id", runID, "err", err)
+		return 0
+	}
+	return stored
+}
+
+// owedEndRows returns the runs that have ended and whose end the control plane
+// has not answered: a terminal state that broker_state does not hold under
+// this transport's key (A119). A run latem try made is not one; the control
+// plane never had it (A76).
+//
+// A store that cannot be read owes nothing for now. The connection's replay
+// reads it again, and says so if it still cannot.
+func (b *Broker) owedEndRows(ctx context.Context) []store.Run {
+	rows, err := b.st.Unreported(ctx, store.BrokerRemote)
+	if err != nil {
+		b.log.Debug("could not read the runs whose end is owed", "err", err)
+		return nil
+	}
+	out := rows[:0]
+	for _, run := range rows {
+		if run.State.IsTerminal() && !run.IsLocal() {
+			out = append(out, run)
+		}
+	}
+	return out
 }
 
 // lostTokens reports a workflow job from a control plane that holds neither
@@ -329,9 +381,10 @@ func (b *Broker) lostTokens(run store.Run) bool {
 func (b *Broker) replayReports(ctx context.Context) {
 	for runID, updates := range b.takePending() {
 		for _, u := range updates {
-			if err := b.reportOnce(ctx, runID, u); err != nil {
+			if err := b.reportOnce(ctx, runID, u); err != nil && !errors.Is(err, errRefused) {
 				// Put the rest back: a link that died again mid-replay must not
-				// eat the transitions it had not reached yet.
+				// eat the transitions it had not reached yet, and a control
+				// plane that threw has not answered (A119).
 				b.rememberReport(runID, u)
 			}
 		}
@@ -349,41 +402,109 @@ func (b *Broker) replayReports(ctx context.Context) {
 			b.markReported(ctx, run.ID, run.State)
 			continue
 		}
-		u := protocol.Update{
-			State:         run.State,
-			ExitCode:      run.ExitCode,
-			ErrorCode:     run.ErrorCode,
-			ErrorMsg:      run.ErrorMsg,
-			StartedAt:     run.StartedAt,
-			FinishedAt:    run.FinishedAt,
-			Runner:        run.Runner,
-			CancelReason:  run.CancelReason,
-			RefNormalized: run.RefNormalized,
-			SHA:           run.SHA,
-		}
-		if err := b.reportOnce(ctx, run.ID, u); err != nil {
+		err := b.reportOnce(ctx, run.ID, updateFromRow(run))
+		switch {
+		case errors.Is(err, errRefused):
+			// Answered, and settled by reportOnce. The next row is owed still.
+		case err != nil:
 			b.log.Debug("replaying a transition failed", "run_id", run.ID, "state", run.State, "err", err)
 			return
 		}
 	}
 }
 
-// reportOnce publishes one update without the memory that [Broker.Report] keeps.
+// updateFromRow rebuilds the update for a run's current state from its row.
+// It is what a replay sends when this transport holds no copy of its own,
+// which is every replay after a restart.
+func updateFromRow(run store.Run) protocol.Update {
+	return protocol.Update{
+		State:         run.State,
+		ExitCode:      run.ExitCode,
+		ErrorCode:     run.ErrorCode,
+		ErrorMsg:      run.ErrorMsg,
+		StartedAt:     run.StartedAt,
+		FinishedAt:    run.FinishedAt,
+		Runner:        run.Runner,
+		CancelReason:  run.CancelReason,
+		RefNormalized: run.RefNormalized,
+		SHA:           run.SHA,
+	}
+}
+
+// redeliverEnds keeps sending, for as long as this connection lasts, every
+// run's end the control plane has not answered (A119).
 //
-// It does record the delivery in broker_state, because that record is what
+// Before A119 an undelivered transition was sent again only when a new
+// connection opened. On 2026-12-09 that was not enough: latem-cloud's
+// `agent.report` threw on every report of one run's `failed`, its gateway
+// answered nothing, the agent's five attempts timed out, and the link itself
+// stayed up. The two reconnects that happened replayed it while the server
+// still threw; after the server was fixed nothing sent it again, and the
+// control plane closed the run `interrupted`.
+//
+// Only ends are sent here. A run's end is the last thing it reports and a
+// control plane keeps a terminal state against any later one (PROTOCOL.md
+// §4.2), so sending it while internal/run is still delivering the run's
+// earlier states reorders nothing that shows. An earlier state sent out of
+// turn would: `running` after `collecting` shows a build going backwards. So
+// those wait for the reconnect, as before.
+//
+// The schedule is §7.4's reconnect backoff: 1s, doubling, capped at 60s,
+// dithered. It starts again from the base once nothing is owed, and with
+// nothing owed this waits, costing nothing, until a report fails.
+func (b *Broker) redeliverEnds(ctx context.Context) {
+	attempt := 0
+	for {
+		if len(b.owedEndRows(ctx)) == 0 {
+			attempt = 0
+			select {
+			case <-ctx.Done():
+				return
+			case <-b.done:
+				return
+			case <-b.owedRing:
+			}
+			continue
+		}
+		if !b.sleep(ctx, b.backoff.Delay(attempt, b.jitter())) {
+			return
+		}
+		attempt++
+		// Read again after the wait: internal/run may have delivered it
+		// meanwhile, and the store is the one answer to what is still owed.
+		for _, run := range b.owedEndRows(ctx) {
+			u, ok := b.pendingUpdate(run.ID, run.State)
+			if !ok {
+				u = updateFromRow(run)
+			}
+			err := b.reportOnce(ctx, run.ID, u)
+			if err != nil && !errors.Is(err, errRefused) {
+				// Not answered. Leave the rest for the next attempt: whatever
+				// kept this one from an answer most likely keeps them too.
+				b.log.Debug("sending a run's end again failed", "run_id", run.ID, "state", run.State,
+					"attempt", attempt, "err", err)
+				break
+			}
+		}
+	}
+}
+
+// reportOnce publishes one update without remembering it on failure, as
+// [Broker.Report] does: the caller decides what an unanswered one means.
+//
+// An answer is settled in broker_state either way, because that record is what
 // stops the run coming back out of store.Unreported on the next connection. A
-// refusal is not a delivery and is deliberately not marked: the server declined
-// this state, and pretending it took it would hide the transition from the
-// replay forever.
+// refusal is an answer (A119) and comes back wrapping [errRefused]; anything
+// else that fails is no answer, and the transition is still owed.
 func (b *Broker) reportOnce(ctx context.Context, runID string, u protocol.Update) error {
 	ack, err := b.request(ctx, frame{Kind: kindUpdate, Update: &updateFrame{RunID: runID, Update: u}})
 	if err != nil {
 		return err
 	}
+	b.settle(ctx, runID, u.State, ack)
 	if !ack.OK {
-		return fmt.Errorf("remote: replaying %s %s refused: %s", runID, u.State, ackReason(ack))
+		return fmt.Errorf("remote: replaying %s %s %w: %s", runID, u.State, errRefused, ackReason(ack))
 	}
-	b.markReported(ctx, runID, u.State)
 	return nil
 }
 

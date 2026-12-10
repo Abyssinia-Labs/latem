@@ -625,7 +625,9 @@ empty `id` is discarded.
 ```
 
 Sent immediately on connect, **before anything else**, carrying
-`{run_id, state, last_acked_seq}` for every non-terminal run the machine owns.
+`{run_id, state, last_acked_seq}` for every non-terminal run the machine owns,
+and for every run whose end the control plane has not answered, in that
+terminal state (A119).
 No `id`; **no ack is expected or wanted**.
 
 | Field | Type | Notes |
@@ -633,7 +635,7 @@ No `id`; **no ack is expected or wanted**.
 | `machine_id` | string | May be `""` on a machine that has never completed registration. |
 | `runs` | array (never `null`) | See §5. |
 | `runs[].run_id` | string | |
-| `runs[].state` | string | One of §11's thirteen (2.0 added `skipped`). |
+| `runs[].state` | string | One of §11's thirteen (2.0 added `skipped`). Terminal for a run whose end is owed (A119). |
 | `runs[].last_acked_seq` | number (uint64) | **This transport's own** position, never the machine's. |
 | `runs[].needs_tokens` | boolean, omitted when false | A workflow job, `queued` or `claimed`, that lost its tokens to a restart (2.7, A75). |
 
@@ -657,7 +659,7 @@ sends it when it cannot read the real value: the server re-sends from 1 and its
 |---|---|---|
 | `queued`, unclaimed | no | Replay the `run` command. |
 | past `queued` | no | **Do not replay.** Mark unaccounted and wait. |
-| any non-terminal | yes | Adopt the agent's state; replay a pending `cancel`; resume logs at `last_acked_seq + 1`. |
+| any non-terminal | yes | Adopt the agent's state, terminal ones included (A119); replay a pending `cancel`; resume logs at `last_acked_seq + 1`. |
 | non-terminal, and the agent says `needs_tokens` | yes, `queued` or `claimed` | Replay the `run` command: its delivery mints fresh tokens. A run the agent has claimed takes them and stays claimed (A75). |
 | terminal | either | Nothing. |
 | unknown to this server | yes | Report it; do not adopt. Nothing here can invent an intent. |
@@ -706,6 +708,13 @@ is the second recorded contract defect.
 `ref_normalized` and `sha` together are the answer to the only question anyone
 asks about a surprising build: "requested as `main`, built `refs/heads/main` at
 `3bf1261`".
+
+**What counts as an answer (A119).** An `ack`, `ok: true` or `ok: false`,
+answers an update, and the agent records either in `broker_state` and does not
+send it again. No `ack` is no answer: the agent sends the update again, and a
+run's end keeps being sent while the session lasts. So a server that cannot
+handle an update must send nothing rather than `ok: false`; latem-cloud's
+gateway does, logging the exception.
 
 **Idempotent by `(run_id, state)`.** A broker receiving the same transition twice
 must treat the second as a no-op. This is not defensive: the agent replays
@@ -1030,6 +1039,8 @@ What the agent does, in this order, on every connection (`runSession` →
 3. Send `heartbeat` with the last known health, if there is any.
 4. Replay undelivered `update`s — first from the transport's own memory, then
    from `store.Unreported` under `broker = 'remote'`. **Both fire.**
+   From here until the session ends, a run's end that is still unanswered is
+   sent again on the reconnect backoff (A119).
 5. Flush every sink's unacknowledged log frames.
 
 A session that got as far as sending its resume frame resets the backoff to one

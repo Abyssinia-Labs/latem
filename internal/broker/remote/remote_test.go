@@ -740,8 +740,9 @@ func TestReport_DeliveredTransitionsLeaveTheReplaySet(t *testing.T) {
 		t.Errorf("Unreported after a delivered report = %+v; the run would be replayed on every reconnect from now on", rows)
 	}
 
-	// A refusal is not a delivery. The control plane declined this state, so
-	// pretending it took it would hide the transition from the replay forever.
+	// A refusal is an answer too (A119). Kept in the replay set it would be
+	// sent again on every reconnect, and retried while connected, for the life
+	// of the machine; the control plane has said what it will say.
 	h.CP.mu.Lock()
 	h.CP.refuseUpdates = true
 	h.CP.mu.Unlock()
@@ -755,7 +756,7 @@ func TestReport_DeliveredTransitionsLeaveTheReplaySet(t *testing.T) {
 	}
 	if rows, err = h.DB.Unreported(t.Context(), store.BrokerRemote); err != nil {
 		t.Fatal(err)
-	} else if len(rows) != 1 {
-		t.Errorf("Unreported after a REFUSED report = %+v; a state the control plane declined was recorded as delivered and would never be replayed", rows)
+	} else if len(rows) != 0 {
+		t.Errorf("Unreported after a REFUSED report = %+v; a state the control plane declined would be sent again for ever", rows)
 	}
 }
