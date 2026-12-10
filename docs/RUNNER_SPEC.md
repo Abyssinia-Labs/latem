@@ -5394,6 +5394,29 @@ made only when `vault-install` is offered or `latem vault` finds no vault.
 which LAT-34 drops. The release link `https://github.com/Abyssinia-Labs/latem-vault/releases`
 stays until that repository is renamed; GitHub redirects it then.
 
+### Amendment from out-of-memory kills
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A116 | §21, A63 | **A step that exits 137 is `E_OOM`, failed and retryable, when its executor has evidence the OOM killer did it. Docker: the run container cgroup's `oom_kill` count from `memory.events` (v2) or `memory.oom_control` (v1), read by an exec of `cat` as root after the step and compared with the count read after the last 137, else the daemon's `State.OOMKilled` when the count cannot be read; for a `uses: docker://` step, its own container's `State.OOMKilled`. Native: the `oom_kill` count of the agent's own cgroup v2, read before the step and after; none on macOS or without cgroup v2. The limit is the runner's `memory`, else the Docker VM's `MemTotal` from the daemon, else for native the tightest `memory.max` up the cgroup tree, else the host's `MemTotal`. The peak is the run container cgroup's `memory.peak` (v2) or `memory.max_usage_in_bytes` (v1), and unknown for a container step and for native. The run's error, the run log's last line and the step's last line say `out of memory on <machine> (<limit> limit, peak <peak>)`, then the step and its exit. The machine is `[machine] name`, else the host name, else the runner. Everything else about a 137 is `E_STEP`, as before. The wire is unchanged but for the new code** | On `Embr-Jobs/t4ndem`, jobs on the MacBook, whose Docker VM has 8 GB and takes two jobs, were killed for memory (LAT-39). Each was reported `E_STEP`, "step exited 137", not retryable, with a log that stopped mid-step, so they read as code bugs. Re-placing such a job on a machine with more memory, and marking the runner too small for it, are latem-cloud's to do with this code (LC-69) |
+
+**Why evidence and not the exit.** 137 is 128 plus SIGKILL, and a SIGKILL has other senders: a
+person, a timeout's escalation, a test harness. Calling each of them memory would send someone to
+buy RAM for a job that was killed by hand, which is the same mistake as calling every OOM kill a
+code bug. So the executor names the kill only when the kernel's counter or the daemon says so.
+
+**What it cannot tell apart.** On docker, a step the OOM killer hit without killing it, followed
+by a later step exiting 137 for another reason: the later step reads as memory, which on a
+container that has already run out once is the likelier story. On native, a kill in a concurrent
+job of the same agent, since both are in the agent's cgroup; and no peak, since that cgroup's
+`memory.peak` is the agent's and every slot's together.
+
+**Not in this amendment.** Retrying an `E_OOM` run on a machine with more memory, and flagging the
+runner as too small for the job (LAT-39 parts 3 and 4, with latem-cloud's LC-69). The heartbeat
+already carries what placement needs: `capacity.memory_gb`, the host's, and
+`capacity.docker.memory_gb`, the Docker VM's `MemTotal` (A63).
+
+
 ### Amendment from a bun cache that let one job build at a time
 
 | # | Section | Change | Why |
@@ -5441,29 +5464,6 @@ A workflow job collects in upload steps, which need the container, so it would g
 **What it costs.** One more lock mode per cache, and one more field (`lock`) a `jobs.yaml` can
 carry. A shared cache's lock stays held until `collecting`, as an exclusive one does, so prune
 evicts it only when no run is using it.
-
-
-### Amendment from out-of-memory kills
-
-| # | Section | Change | Why |
-|---|---|---|---|
-| A116 | §21, A63 | **A step that exits 137 is `E_OOM`, failed and retryable, when its executor has evidence the OOM killer did it. Docker: the run container cgroup's `oom_kill` count from `memory.events` (v2) or `memory.oom_control` (v1), read by an exec of `cat` as root after the step and compared with the count read after the last 137, else the daemon's `State.OOMKilled` when the count cannot be read; for a `uses: docker://` step, its own container's `State.OOMKilled`. Native: the `oom_kill` count of the agent's own cgroup v2, read before the step and after; none on macOS or without cgroup v2. The limit is the runner's `memory`, else the Docker VM's `MemTotal` from the daemon, else for native the tightest `memory.max` up the cgroup tree, else the host's `MemTotal`. The peak is the run container cgroup's `memory.peak` (v2) or `memory.max_usage_in_bytes` (v1), and unknown for a container step and for native. The run's error, the run log's last line and the step's last line say `out of memory on <machine> (<limit> limit, peak <peak>)`, then the step and its exit. The machine is `[machine] name`, else the host name, else the runner. Everything else about a 137 is `E_STEP`, as before. The wire is unchanged but for the new code** | On `Embr-Jobs/t4ndem`, jobs on the MacBook, whose Docker VM has 8 GB and takes two jobs, were killed for memory (LAT-39). Each was reported `E_STEP`, "step exited 137", not retryable, with a log that stopped mid-step, so they read as code bugs. Re-placing such a job on a machine with more memory, and marking the runner too small for it, are latem-cloud's to do with this code (LC-69) |
-
-**Why evidence and not the exit.** 137 is 128 plus SIGKILL, and a SIGKILL has other senders: a
-person, a timeout's escalation, a test harness. Calling each of them memory would send someone to
-buy RAM for a job that was killed by hand, which is the same mistake as calling every OOM kill a
-code bug. So the executor names the kill only when the kernel's counter or the daemon says so.
-
-**What it cannot tell apart.** On docker, a step the OOM killer hit without killing it, followed
-by a later step exiting 137 for another reason: the later step reads as memory, which on a
-container that has already run out once is the likelier story. On native, a kill in a concurrent
-job of the same agent, since both are in the agent's cgroup; and no peak, since that cgroup's
-`memory.peak` is the agent's and every slot's together.
-
-**Not in this amendment.** Retrying an `E_OOM` run on a machine with more memory, and flagging the
-runner as too small for the job (LAT-39 parts 3 and 4, with latem-cloud's LC-69). The heartbeat
-already carries what placement needs: `capacity.memory_gb`, the host's, and
-`capacity.docker.memory_gb`, the Docker VM's `MemTotal` (A63).
 
 
 ### Amendment from joining with the web app's code
