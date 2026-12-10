@@ -93,7 +93,20 @@ type Defaults struct {
 type CacheDecl struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
+	// Lock is how a run holds the cache while it is mounted (A117):
+	// "exclusive", the default, one run at a time; or "shared", any number
+	// at once, for a content-addressed package store.
+	Lock string `json:"lock,omitempty"`
 }
+
+// Cache lock modes, as jobs.yaml writes them (A117). The cache package has
+// the same two words as its own type; they are repeated here rather than
+// imported because the registry describes a file and must not depend on what
+// runs it.
+const (
+	CacheLockExclusive = "exclusive"
+	CacheLockShared    = "shared"
+)
 
 // Job is one named unit of work.
 type Job struct {
@@ -272,6 +285,11 @@ func (r *Registry) Validate() error {
 		}
 		if c.Path == "" {
 			add("caches[%d] (%s): path is required", i, c.Name)
+		}
+		switch c.Lock {
+		case "", CacheLockExclusive, CacheLockShared:
+		default:
+			add("caches[%d] (%s): lock %q must be %q or %q", i, c.Name, c.Lock, CacheLockExclusive, CacheLockShared)
 		}
 	}
 

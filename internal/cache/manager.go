@@ -32,7 +32,44 @@ var ErrLockTimeout = errors.New("cache: lock acquisition timed out")
 type Request struct {
 	Name   string
 	Target string
+	// Lock is how the run holds the cache while it is mounted (A117). The
+	// zero value is [LockExclusive], §14.3's behaviour before A117.
+	Lock LockMode
 }
+
+// LockMode is how a run holds a cache's lock (A117).
+type LockMode string
+
+const (
+	// LockExclusive is flock(LOCK_EX): one run at a time. It is the default,
+	// because a store that rewrites shared index files in place — ~/.gradle,
+	// ~/.cargo — is corrupted by two writers, and the failures look like flaky
+	// builds rather than a cache problem.
+	LockExclusive LockMode = "exclusive"
+	// LockShared is flock(LOCK_SH): any number of runs mount the cache at
+	// once. It is for content-addressed stores — bun's install cache, npm's
+	// _cacache, the pnpm store, Go's module cache, pip's http cache — which
+	// write each entry under a temporary name and rename it into place, so
+	// concurrent processes never see a partial entry. Eviction still takes
+	// LOCK_EX, so it waits for every run using the cache.
+	LockShared LockMode = "shared"
+)
+
+// ParseLockMode reads a lock mode as jobs.yaml or a workflow's `latem-lock`
+// input writes it. Empty is [LockExclusive].
+func ParseLockMode(s string) (LockMode, error) {
+	switch LockMode(s) {
+	case "", LockExclusive:
+		return LockExclusive, nil
+	case LockShared:
+		return LockShared, nil
+	}
+	return "", fmt.Errorf("lock %q must be %q or %q", s, LockExclusive, LockShared)
+}
+
+// Exclusive reports whether m excludes every other holder. Anything but
+// [LockShared] does, so a mode nobody set fails safe.
+func (m LockMode) Exclusive() bool { return m != LockShared }
 
 // Manager provisions caches for runs and reclaims space between them.
 type Manager interface {
@@ -42,15 +79,20 @@ type Manager interface {
 	// runs writing one ~/.gradle corrupt each other in ways that surface as
 	// intermittent build failures nobody attributes to caching. Within a
 	// runner at concurrency > 1, this takes a per-cache flock held until
-	// [Release], and returns [ErrLockTimeout] rather than blocking forever.
+	// [Release] — exclusive or shared, as each Request's Lock says (A117) —
+	// and returns [ErrLockTimeout] rather than blocking forever.
+	//
+	// holder names who holds the locks: the run's id. Since A117 more than
+	// one run can hold one cache, so a release has to say whose hold it drops.
 	//
 	// A Request with an empty Target is an error, not a cache that quietly
 	// does nothing.
-	Acquire(ctx context.Context, runner string, reqs []Request) ([]executor.CacheMount, error)
+	Acquire(ctx context.Context, runner, holder string, reqs []Request) ([]executor.CacheMount, error)
 
-	// Release drops the locks taken by [Acquire]. It must be idempotent and
-	// safe to call after a failed Acquire.
-	Release(ctx context.Context, runner string, names []string) error
+	// Release drops holder's locks taken by [Acquire]. It must be idempotent
+	// and safe to call after a failed Acquire, and it never drops another
+	// holder's shared hold on the same cache.
+	Release(ctx context.Context, runner, holder string, names []string) error
 
 	// List reports known caches and their sizes.
 	List(ctx context.Context) ([]Info, error)
@@ -101,11 +143,11 @@ type NotImplemented struct{}
 
 var _ Manager = NotImplemented{}
 
-func (NotImplemented) Acquire(context.Context, string, []Request) ([]executor.CacheMount, error) {
+func (NotImplemented) Acquire(context.Context, string, string, []Request) ([]executor.CacheMount, error) {
 	return nil, fmt.Errorf("cache: Acquire: %w", errors.ErrUnsupported)
 }
 
-func (NotImplemented) Release(context.Context, string, []string) error {
+func (NotImplemented) Release(context.Context, string, string, []string) error {
 	return fmt.Errorf("cache: Release: %w", errors.ErrUnsupported)
 }
 

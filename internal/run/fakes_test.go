@@ -596,11 +596,14 @@ type fakeCache struct {
 
 	acquired []cache.Request
 	released [][]string
+	// holders are who each Acquire and Release was for, in call order.
+	holders []string
 }
 
-func (c *fakeCache) Acquire(_ context.Context, _ string, reqs []cache.Request) ([]executor.CacheMount, error) {
+func (c *fakeCache) Acquire(_ context.Context, _, holder string, reqs []cache.Request) ([]executor.CacheMount, error) {
 	c.mu.Lock()
 	c.acquired = append(c.acquired, reqs...)
+	c.holders = append(c.holders, "acquire:"+holder)
 	err := c.acquireErr
 	c.mu.Unlock()
 	if err != nil {
@@ -613,10 +616,11 @@ func (c *fakeCache) Acquire(_ context.Context, _ string, reqs []cache.Request) (
 	return out, nil
 }
 
-func (c *fakeCache) Release(_ context.Context, _ string, names []string) error {
+func (c *fakeCache) Release(_ context.Context, _, holder string, names []string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.released = append(c.released, names)
+	c.holders = append(c.holders, "release:"+holder)
 	return nil
 }
 
@@ -636,6 +640,12 @@ func (c *fakeCache) releaseCount() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.released)
+}
+
+func (c *fakeCache) holderCalls() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.holders...)
 }
 
 func (c *fakeCache) requests() []cache.Request {

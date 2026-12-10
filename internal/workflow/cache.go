@@ -31,6 +31,10 @@ const cacheAction = "actions/cache"
 // pointed at — npm, pnpm, Go modules, Gradle, Cargo, pip — accumulating is
 // what was wanted all along.
 //
+// Each mount carries a lock mode (A117): shared for the content-addressed
+// stores in [sharedStores], so jobs caching one store do not queue for it,
+// exclusive otherwise; the `latem-lock` input overrides either.
+//
 // ok is false for any other action.
 func cacheShim(st Step, sc expr.Scope) (decls []registry.CacheDecl, outputs map[string]*expr.Program, ok bool, err error) {
 	ref, parseErr := actions.ParseRef(st.Uses)
@@ -47,10 +51,13 @@ func cacheShim(st Step, sc expr.Scope) (decls []registry.CacheDecl, outputs map[
 	if err != nil {
 		return nil, nil, true, err
 	}
+	lockInput := ""
 	for _, name := range sortedNames(with) {
 		v := strings.TrimSpace(with[name])
 		switch strings.ToLower(name) {
 		case "path", "key", "restore-keys":
+		case lockInputName:
+			lockInput = v
 		case "upload-chunk-size", "enablecrossosarchive", "save-always":
 			// Tuning for an upload that does not happen, and a deprecated
 			// switch for a save that always happens.
@@ -84,7 +91,11 @@ func cacheShim(st Step, sc expr.Scope) (decls []registry.CacheDecl, outputs map[
 			continue
 		}
 		seen[target] = true
-		decls = append(decls, registry.CacheDecl{Name: cacheNameFor(target), Path: target})
+		lock, err := cacheLock(target, lockInput, st.Uses)
+		if err != nil {
+			return nil, nil, true, err
+		}
+		decls = append(decls, registry.CacheDecl{Name: cacheNameFor(target), Path: target, Lock: lock})
 	}
 
 	// What a later step can read. cache-hit is 'false' because it is the safe
@@ -189,4 +200,106 @@ func cacheNameFor(target string) string {
 	}
 	sum := sha256.Sum256([]byte(target))
 	return "gha-" + slug + "-" + hex.EncodeToString(sum[:4])
+}
+
+// lockInputName is the `with:` input that says how a run holds the cache
+// (A117): `shared` or `exclusive`. actions/cache has no such input, and
+// GitHub's runner warns about an input it does not know and carries on, so
+// one workflow runs in both places.
+const lockInputName = "latem-lock"
+
+// sharedStores are the package stores a path names that latem mounts with a
+// shared lock unless `latem-lock` says otherwise (A117). Each is
+// content-addressed: an entry is written under a temporary name and renamed
+// into place, so concurrent processes never see a partial one, and the tool
+// is built for several of itself running at once on one machine. This list is
+// the one place the mapping lives.
+//
+// Each suffix is matched against the end of the path, a whole component at a
+// time, so it holds wherever the home directory is: ~/.bun/install/cache,
+// /root/.bun/install/cache and /Users/ci/.bun/install/cache alike.
+//
+// ~/.npm as a whole is not here: npx installs packages into ~/.npm/_npx, and
+// two of those at once are not safe. Its _cacache is. ~/.gradle and ~/.cargo
+// rewrite shared index files in place, which is §14.3's reason for the lock,
+// so they are never here and `latem-lock: shared` is refused for them.
+var sharedStores = []struct {
+	tool   string
+	suffix string
+	// versioned admits a trailing v<N>, the layout version pnpm appends:
+	// `pnpm store path` prints .../store/v10, and that is what gets pasted.
+	versioned bool
+}{
+	{tool: "bun", suffix: ".bun/install/cache"},
+	{tool: "npm", suffix: ".npm/_cacache"},
+	{tool: "pnpm", suffix: "pnpm/store", versioned: true},
+	{tool: "pnpm", suffix: ".pnpm-store", versioned: true},
+	{tool: "go", suffix: "go/pkg/mod"},
+	{tool: "pip", suffix: "pip/http"},
+	{tool: "pip", suffix: "pip/http-v2"},
+}
+
+// inPlaceStores are path components naming a store that must not be shared,
+// whatever a workflow asks.
+var inPlaceStores = []string{".gradle", ".cargo"}
+
+// sharedStoreFor names the tool whose content-addressed store target is, or
+// "" when it is none of [sharedStores].
+func sharedStoreFor(target string) string {
+	trimmed := target
+	if i := strings.LastIndexByte(target, '/'); i >= 0 && isLayoutVersion(target[i+1:]) {
+		trimmed = target[:i]
+	}
+	for _, s := range sharedStores {
+		if endsWithPath(target, s.suffix) || (s.versioned && endsWithPath(trimmed, s.suffix)) {
+			return s.tool
+		}
+	}
+	return ""
+}
+
+// endsWithPath reports whether path ends with suffix at a component boundary.
+func endsWithPath(path, suffix string) bool {
+	return path == suffix || strings.HasSuffix(path, "/"+suffix)
+}
+
+func isLayoutVersion(s string) bool {
+	if len(s) < 2 || s[0] != 'v' {
+		return false
+	}
+	for _, r := range s[1:] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// cacheLock decides how a run holds the cache at target (A117): what the
+// `latem-lock` input says, else shared for a store in [sharedStores], else
+// exclusive, written as the empty default.
+func cacheLock(target, input, uses string) (string, error) {
+	switch strings.ToLower(input) {
+	case "":
+		if sharedStoreFor(target) != "" {
+			return registry.CacheLockShared, nil
+		}
+		return "", nil
+	case registry.CacheLockExclusive:
+		return "", nil
+	case registry.CacheLockShared:
+		for _, c := range strings.Split(target, "/") {
+			for _, bad := range inPlaceStores {
+				if c == bad {
+					return "", fmt.Errorf(
+						"uses: %s path %q: %s: shared is refused for %s, which rewrites shared files in "+
+							"place; two runs at once corrupt it (§14.3). Drop the input",
+						uses, target, lockInputName, bad)
+				}
+			}
+		}
+		return registry.CacheLockShared, nil
+	}
+	return "", fmt.Errorf("uses: %s %s: %q must be %q or %q",
+		uses, lockInputName, input, registry.CacheLockShared, registry.CacheLockExclusive)
 }

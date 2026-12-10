@@ -15,7 +15,7 @@ import (
 // clear refusal from the two operations that genuinely need a syscall, rather
 // than a build failure in a package they were only trying to import.
 
-func tryFlock(*os.File) (bool, error) {
+func tryFlock(*os.File, bool) (bool, error) {
 	return false, fmt.Errorf("cache: file locking is unsupported on %s", runtime.GOOS)
 }
 

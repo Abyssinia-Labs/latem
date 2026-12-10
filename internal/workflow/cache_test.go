@@ -217,3 +217,127 @@ runs:
 		t.Errorf("steps = %+v", job.Steps)
 	}
 }
+
+// A117: the path-to-mode mapping. Known content-addressed stores are shared
+// wherever the home directory is; everything else, Gradle and Cargo above all,
+// stays exclusive.
+func TestCacheLock_PathToMode(t *testing.T) {
+	cases := map[string]string{
+		"~/.bun/install/cache":             "shared",
+		"/root/.bun/install/cache":         "shared",
+		"/Users/ci/.bun/install/cache":     "shared",
+		"~/.npm/_cacache":                  "shared",
+		"~/.local/share/pnpm/store":        "shared",
+		"~/.local/share/pnpm/store/v10":    "shared",
+		"~/Library/pnpm/store/v3":          "shared",
+		"~/.pnpm-store":                    "shared",
+		"/home/runner/.pnpm-store/v3":      "shared",
+		"~/go/pkg/mod":                     "shared",
+		"/root/go/pkg/mod":                 "shared",
+		"~/.cache/pip/http":                "shared",
+		"~/.cache/pip/http-v2":             "shared",
+		"~/Library/Caches/pip/http":        "shared",
+		"~/.gradle":                        "",
+		"~/.gradle/caches":                 "",
+		"~/.cargo":                         "",
+		"~/.cargo/registry":                "",
+		"~/.npm":                           "", // _npx installs there
+		"~/.cache/pip":                     "", // wheels as well as http
+		"~/.bun-cache":                     "", // a path, not a store latem knows
+		"~/.bun/install":                   "",
+		"~/go":                             "",
+		"~/notgo/pkg/mod/x":                "",
+		"~/.local/share/pnpm/store/vX":     "",
+		"~/.local/share/pnpm/store/v10/x":  "",
+		"/opt/my.bun/install/cache-backup": "",
+	}
+	for path, want := range cases {
+		got, err := cacheLock(path, "", "actions/cache@v4")
+		if err != nil {
+			t.Errorf("cacheLock(%q): %v", path, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("cacheLock(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestCacheLock_InputOverridesThePath(t *testing.T) {
+	for _, tc := range []struct{ path, input, want string }{
+		{"~/.bun-cache", "shared", "shared"},
+		{"~/.bun/install/cache", "exclusive", ""},
+		{"~/.npm", "Shared", "shared"},
+	} {
+		got, err := cacheLock(tc.path, tc.input, "actions/cache@v4")
+		if err != nil || got != tc.want {
+			t.Errorf("cacheLock(%q, %q) = %q, %v; want %q", tc.path, tc.input, got, err, tc.want)
+		}
+	}
+	for _, path := range []string{"~/.gradle", "~/.gradle/caches", "/root/.cargo/registry"} {
+		_, err := cacheLock(path, "shared", "actions/cache@v4")
+		if err == nil || !strings.Contains(err.Error(), "§14.3") {
+			t.Errorf("latem-lock: shared on %s: err = %v, want a refusal citing §14.3", path, err)
+		}
+	}
+	if _, err := cacheLock("~/.npm", "sometimes", "actions/cache@v4"); err == nil {
+		t.Error("an unknown latem-lock value was accepted")
+	}
+}
+
+// Through the compiler: the mode rides on each declared mount, the input
+// applies to every path line, and the registry built from the job accepts it.
+func TestCacheShim_CarriesTheLockMode(t *testing.T) {
+	job, err := compileDefault(t, `
+jobs:
+  b:
+    runs-on: [linux]
+    steps:
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.gradle/caches
+          key: k
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun-cache
+          key: k
+          latem-lock: shared
+      - run: bun install
+`)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	got := map[string]string{}
+	for _, d := range job.CacheDecls {
+		got[d.Path] = d.Lock
+	}
+	want := map[string]string{"~/.bun/install/cache": "shared", "~/.gradle/caches": "", "~/.bun-cache": "shared"}
+	for path, lock := range want {
+		if l, ok := got[path]; !ok || l != lock {
+			t.Errorf("%s: lock = %q (declared %v), want %q", path, l, ok, lock)
+		}
+	}
+	if err := RegistryFor("b", job).Validate(); err != nil {
+		t.Fatalf("the registry built from the job is invalid: %v", err)
+	}
+}
+
+func TestCacheShim_RefusesSharingGradle(t *testing.T) {
+	_, err := compileDefault(t, `
+jobs:
+  b:
+    runs-on: [linux]
+    steps:
+      - uses: actions/cache@v4
+        with:
+          path: ~/.gradle/caches
+          key: k
+          latem-lock: shared
+      - run: ./gradlew build
+`)
+	if err == nil || !strings.Contains(err.Error(), "latem-lock") {
+		t.Fatalf("err = %v, want a refusal naming latem-lock", err)
+	}
+}
