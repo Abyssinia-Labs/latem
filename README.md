@@ -48,6 +48,18 @@ which is fully supported. Last, it installs the agent as a user service and
 runs `latem doctor`. Each step skips what is already done, so it is safe to run
 again. [Step by step](docs/install.md#latem-setup).
 
+Signed in at app.latem.dev, the page gives you a code, good for ten minutes,
+and the command to go with it:
+
+```console
+$ latem setup --code BCDF-GHJK
+```
+
+You then approve the machine on that page, for your workspace. A code that has
+expired is answered with a new one and a link to approve it. The install
+script takes the code too, and runs `latem setup --code` once latem is
+installed: `curl -fsSL … | sh -s -- --code BCDF-GHJK`.
+
 ### 3. A first green run
 
 From a checkout of one of those repositories, ask which of its workflow jobs
@@ -123,7 +135,7 @@ $ latem update                                     # the latest release (Homebre
 ## Commands
 
 ```
-latem setup [--repo owner/name] [--like HOST|FILE] [--url U] [--no-register] [--no-service] [--plain]   config, repositories, toolchains, registration, service and doctor; safe to run again. --like copies another machine's actions allowlist, and asks for its label aliases and two settings
+latem setup [--repo owner/name] [--like HOST|FILE] [--code XXXX-XXXX] [--url U] [--no-register] [--no-service] [--plain]   config, repositories, toolchains, registration, service and doctor; safe to run again. --like copies another machine's actions allowlist, and asks for its label aliases and two settings. --code is the web app's: approve on that page
 latem setup --json                   what this machine builds and what is in the way; changes nothing
 latem setup apply <id>... [--kind K] [--json]   close what is in the way, as the setup screen would; a person's item exits 4
 latem setup android-sdk              Google's Android command-line tools in $ANDROID_HOME or ~/Android/Sdk, on Linux
@@ -138,7 +150,7 @@ latem result <run-id> [--json]       how each step ended, and the errors their o
 latem artifacts <run-id>             what a run collected, with each file's path on this machine; reads no content
 latem cancel <run-id> [--reason R]
 latem approve <run-id>               local only, at a terminal: you type the commit it pins (INV-5)
-latem register [--url U] [--token-file F]   no token: approve this machine in the browser
+latem register [--url U] [--token-file F] [--code XXXX-XXXX]   no token: approve this machine in the browser, or on the web app page that gave the code
 latem repo add <owner/name> | list | remove <key|owner/name>
 latem secrets set | list | rm [--repo R] [--env E] NAME   value from stdin or a hidden prompt
 latem secrets copy --to HOST [-i KEY] [--repo R] [--env E] NAME...   to another machine, on ssh's stdin
