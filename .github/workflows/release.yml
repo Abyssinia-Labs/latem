@@ -448,3 +448,33 @@ jobs:
             dist/*.tar.gz \
             "dist/latem_${BARE}_checksums.txt" \
             "dist/latem_${BARE}_checksums.txt.minisig"
+
+  # Homebrew gets the release now, not at the tap's next hourly check. GitHub
+  # runs a quiet repository's schedule late or not at all: the tap's ran two or
+  # three times a day, so v0.16.0 reached brew hours after install.sh. Its
+  # bump.yml still verifies the manifest against latem.pub, tests the formula
+  # on macOS and Linux, and only then pushes, so this asks for what the hourly
+  # check would have done; the schedule stays as the fallback.
+  #
+  # GITHUB_TOKEN cannot start a workflow in another repository, so this takes
+  # HOMEBREW_TAP_TOKEN: a fine-grained token on Abyssinia-Labs/homebrew-tap
+  # alone, with Actions read and write (docs/release.md §2). Without it the
+  # release is still whole, and this says so rather than failing.
+  tap:
+    needs: [build, publish]
+    if: github.event_name == 'push' && !contains(needs.build.outputs.version, '-')
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: ask the tap to write this release
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set: Homebrew gets ${VERSION} at the tap's next hourly check"
+            exit 0
+          fi
+          gh workflow run bump.yml --repo Abyssinia-Labs/homebrew-tap -f version="$VERSION"
+          echo "Asked Abyssinia-Labs/homebrew-tap to write ${VERSION}: https://github.com/Abyssinia-Labs/homebrew-tap/actions/workflows/bump.yml"

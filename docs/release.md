@@ -106,6 +106,28 @@ and verifies each release's checksums with it before it writes a formula. Update
 it with the release that carries the new key, or the tap stops at the last
 release the old one signed (RUNNER_SPEC A78).
 
+### The Homebrew tap's token
+
+`tap`, the last job, starts the tap's `bump.yml` for the release it just
+published, so Homebrew has it in minutes rather than at the tap's next hourly
+check, which GitHub runs late on a quiet repository. It needs the
+`HOMEBREW_TAP_TOKEN` Actions secret: a fine-grained token whose only
+repository is `Abyssinia-Labs/homebrew-tap`, with **Actions: read and write**
+and nothing else.
+
+```bash
+gh secret set HOMEBREW_TAP_TOKEN --repo Abyssinia-Labs/latem
+```
+
+Without it the job warns and passes, and the tap picks the release up on its
+own schedule. The token can only start the tap's workflows; what they write is
+still checked against `latem.pub` there. When it expires, `tap` fails while the
+release stays published: renew it, and run the bump by hand for that release:
+
+```bash
+gh workflow run bump.yml -R Abyssinia-Labs/homebrew-tap -f version=v0.1.0
+```
+
 ---
 
 ## 3. Rehearsing, before there is anything to lose
@@ -160,6 +182,7 @@ What then runs, in order, with each stage gating the next:
 | `smoke` | Unpacks the artefact on a real Mac and a real Linux box and runs `version --short`, `init` and `doctor`. It reads the platform off `uname` and prints which archive it opened. `version --short` is not a formality — self-update runs exactly that on a downloaded binary and refuses the release if the answer disagrees |
 | `sign` | minisign over the manifest, then **verification against the committed `trusted.pub`**. That check is what catches an Actions secret holding a key no binary in the release trusts, which is otherwise discovered by an agent, silently, a day later |
 | `publish` | `gh release create` with all six assets and notes |
+| `tap` | Starts the Homebrew tap's `bump.yml` for this release, so brew has it in minutes. Skipped for a prerelease, and a warning without `HOMEBREW_TAP_TOKEN` (§2) |
 
 ---
 
