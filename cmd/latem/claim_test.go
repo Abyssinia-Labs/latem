@@ -504,21 +504,22 @@ func TestCodeFlag_RefusesWhatIsNotACode(t *testing.T) {
 }
 
 func TestNormalizeUserCode_AsLatemCloudReadsIt(t *testing.T) {
-	for in, want := range map[string]string{
-		"BCDF-GHJK":       "BCDF-GHJK",
-		"bcdfghjk":        "BCDF-GHJK",
-		" bcdf ghjk\t":    "BCDF-GHJK",
-		"B-C-D-F-G-H-J-K": "BCDF-GHJK",
-		"WXZB-QRST":       "WXZB-QRST",
-		"BCDF-GHJA":       "",
-		"BCDF-GHJ":        "",
-		"BCDF-GHJKL":      "",
-		"":                "",
-		"ВCDF-GHJK":       "", // a Cyrillic В
+	// A slice rather than a map: some inputs differ only in whitespace.
+	for _, c := range []struct{ in, want string }{
+		{"BCDF-GHJK", "BCDF-GHJK"},
+		{"bcdfghjk", "BCDF-GHJK"},
+		{" bcdf ghjk\t", "BCDF-GHJK"},
+		{"B-C-D-F-G-H-J-K", "BCDF-GHJK"},
+		{"WXZB-QRST", "WXZB-QRST"},
+		{"BCDF-GHJA", ""},
+		{"BCDF-GHJ", ""},
+		{"BCDF-GHJKL", ""},
+		{"", ""},
+		{"ВCDF-GHJK", ""}, // a Cyrillic В
 	} {
-		got, ok := normalizeUserCode(in)
-		if got != want || ok != (want != "") {
-			t.Errorf("normalizeUserCode(%q) = %q, %v; want %q", in, got, ok, want)
+		got, ok := normalizeUserCode(c.in)
+		if got != c.want || ok != (c.want != "") {
+			t.Errorf("normalizeUserCode(%q) = %q, %v; want %q", c.in, got, ok, c.want)
 		}
 	}
 }
