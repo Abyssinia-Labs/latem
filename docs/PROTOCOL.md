@@ -253,7 +253,7 @@ flight at once.
 ### 2.2 `protocol_version`
 
 `encode` sets `f.Version = protocol.Version` unconditionally, so **every frame
-in both directions carries it**. The current value is `"2.9"`.
+in both directions carries it**. The current value is `"2.10"`.
 
 **2.0 (amendment A52)** added the `plan` command and the `plan` frame that
 answers it, the workflow-run fields of `run` (§3.2), `update.outputs` (§4.2),
@@ -341,6 +341,11 @@ sent such a job runs it and its download finds nothing. A control plane sends
 one only to an agent whose frames say 2.9. Before a control plane says 2.9, the
 agent plans such a job with an `error` naming 2.9, as it planned a call before
 2.8. A control plane answers a 2.9 agent's hello with 2.9.
+
+**2.10 (amendment A120)** added the inbound `fetch` command (§3.2) and the
+artifact stream it is answered on (§4.9). A 2.9 agent refuses a `fetch` as an
+unknown kind, so a control plane sends one only to an agent whose frames say
+2.10. A control plane answers a 2.10 agent's hello with 2.10.
 
 The agent's own test control plane fails a test if an inbound frame arrives
 without it, so a server that omits it is non-conformant against the suite that
@@ -443,12 +448,12 @@ report nothing.
 }
 ```
 
-**The inbound command set is closed at three kinds, `run`, `cancel` and `plan`**
-(INV-2; `plan` is 2.0's, A52). A fourth is a RUNNER_SPEC §5 change requiring a
-written threat model, not a feature; the decoder rejects an unknown kind rather
-than zero-valuing it. Our negative control confirms: `{"kind":"deploy"}` is
-refused with *"the inbound set is closed to \"run\", \"cancel\" and \"plan\"
-(INV-2)"*.
+**The inbound command set is closed at four kinds, `run`, `cancel`, `plan` and
+`fetch`** (INV-2; `plan` is 2.0's, A52, and `fetch` 2.10's, A120). A fifth is a
+RUNNER_SPEC §5 change requiring a written threat model, not a feature; the
+decoder rejects an unknown kind rather than zero-valuing it. Our negative
+control confirms: `{"kind":"deploy"}` is refused with *"the inbound set is
+closed to \"run\", \"cancel\", \"plan\" and \"fetch\" (INV-2)"*.
 
 #### `run` — `protocol.RunRequest`
 
@@ -553,6 +558,23 @@ A cancel is **durable nowhere on the agent**. No table remembers it and only the
 goroutine holding the run's context can act on it, so the control plane is the
 only thing that can re-offer one after a partition.
 
+#### `fetch` — `protocol.FetchRequest` (2.10, A120)
+
+```json
+{ "kind": "fetch", "fetch": { "id": "f7k9m2p4", "run_id": "r2yxf4zp3aae2uy3u53x2ujhj", "path": "t4.zip/t4.zip" } }
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `id` | string | **yes** | Names this fetch, and is the last segment of the stream's URL (§4.9), so it is held to `run.id`'s class. |
+| `run_id` | string | **yes** | Same validation as `run.id`. |
+| `path` | string | **yes** | An artifact's `path` exactly as the agent reported it (§4.4): relative, `/`-separated, at most 1024 bytes, with no empty, `.` or `..` segment, no backslash and no control character. |
+
+The agent matches `(run_id, path)` exactly against its own artifacts table and
+opens only a regular file under `artifacts/<run-id>/` whose size is the one it
+recorded. A `fetch` runs nothing and is durable nowhere. The local broker
+refuses it.
+
 #### What the agent answers
 
 `handleCommand` makes an inbound run durable **before** it acknowledges, then
@@ -566,6 +588,12 @@ That is what makes replay after a resume safe.
 For a `cancel`, the answer is delivery: `ok: true` if it reached the command
 channel, `ok: false` with *"the agent is not reading commands; the cancel was not
 delivered"* if the buffer was full.
+
+A `fetch` is answered by the broker itself. `ok: true` means the file is there
+and its stream (§4.9) is being dialled. `ok: false` with `code: "E_ARTIFACT"`
+means there is no such file to send: the run reported none at that path,
+retention or the budget removed it, it changed since it was recorded, or the
+agent is already sending two.
 
 A `plan` is answered the same way — delivery, not the plan. Fetching and reading
 a repository takes longer than an acknowledgement should, so the plan itself
@@ -973,6 +1001,28 @@ The answer to a `plan` command, correlated by `plan.id`, and acked like an
 | `jobs[].requires` | `[{key, version?}]` | 2.2, A61. What the job needs of a machine that nothing in it provides, read from the commit: `xcode` at `27`, `ios-simulator`, `jdk` at `17`, `docker-daemon`. Keys from a closed vocabulary that may grow (a control plane keeps a key it has no words for), versions only digits and dots, at most 32. **Never route on it**: it is for saying a job is likely to fail on the machine it went to. Sent only to a control plane that said 2.2. |
 
 ---
+
+### 4.9 The artifact stream (2.10, A120)
+
+An accepted `fetch` is answered on a second WebSocket the agent dials to its
+control plane: **its broker URL with `/artifact/<fetch id>` after the path**
+(`wss://gw.latem.dev/agent` → `wss://gw.latem.dev/agent/artifact/f7k9m2p4`),
+with the same `Authorization: Bearer <machine token>` and
+`Latem-Protocol-Version` as the command connection. It is outbound, like every
+connection (INV-1), and carries no frames of §2.
+
+| Direction | Message | Meaning |
+|---|---|---|
+| agent → server | binary, ≤ 256 KiB | The file's next bytes, in order. |
+| server → agent | text `{"received": 1048576}` | The bytes the server has passed on so far. The agent keeps at most 4 MiB sent and not yet acknowledged. |
+| agent → server | text `{"done": {"size_bytes": 307407, "sha256": "dfe1…"}}` | The last message: everything was sent, and this is what it hashed to, the recorded size and digest. |
+| agent → server | text `{"error": {"code": "E_ARTIFACT", "message": "…"}}` | The last message instead of `done`: the file could not be read, or no longer matches its record. |
+| server → agent | text `{"error": "…"}` | The server is ending the stream, for instance because whoever asked for the file has gone. |
+
+The server closes with 1000 after `done`, once it has acknowledged every byte.
+It hashes what it receives and must not trust `done` alone. A stream that
+acknowledges nothing for 60 s is given up by the agent, and none lasts longer
+than 30 minutes.
 
 ## 5. Encoding traps
 

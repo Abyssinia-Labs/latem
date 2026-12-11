@@ -136,7 +136,7 @@ func encode(f frame) ([]byte, error) {
 // a control plane adding a field breaks older agents loudly — and it is the
 // same trade [protocol.Command.UnmarshalJSON] makes deliberately at the same
 // boundary: a loud refusal beats a quiet misinterpretation. The command payload
-// re-enters that decoder on the way through, so the closed two-kind set, the
+// re-enters that decoder on the way through, so the closed command set, the
 // payload/kind agreement, and [protocol.ValidateID] are all enforced by the
 // frozen code that owns them rather than by a second copy here.
 func decode(data []byte) (frame, error) {

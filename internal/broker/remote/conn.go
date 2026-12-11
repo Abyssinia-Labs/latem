@@ -644,6 +644,13 @@ func (b *Broker) handleCommand(ctx context.Context, id string, cmd protocol.Comm
 			return
 		}
 		b.reply(ctx, id, protocol.Ack{OK: true, RunID: cmd.Plan.ID})
+
+	case protocol.CommandFetch:
+		// A fetch is the broker's own to answer (A120): the agent's command
+		// loop runs builds, and this runs none. It opens a file the run
+		// reported, by the path it reported, and sends it on a stream of its
+		// own; nothing is made durable.
+		b.handleFetch(ctx, id, *cmd.Fetch)
 	}
 }
 

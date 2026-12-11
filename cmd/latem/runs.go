@@ -4,15 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/Abyssinia-Labs/latem/internal/artifact"
 	"github.com/Abyssinia-Labs/latem/internal/store"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
@@ -548,23 +547,7 @@ func listArtifacts(cmd *cobra.Command, runID string) error {
 // somebody copies off the machine. Outside the run's directory, it could be
 // any file on it.
 func localArtifactPath(root, runID, rel string) (string, error) {
-	p := filepath.FromSlash(rel)
-	if !filepath.IsLocal(p) {
-		return "", fmt.Errorf("%s records an artifact at %q, outside its own directory — refusing to resolve it", runID, rel)
-	}
-	abs := filepath.Join(root, runID, p)
-	fi, err := os.Lstat(abs)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return "", nil
-	case err != nil:
-		return "", err
-	case !fi.Mode().IsRegular():
-		// The store holds copies, never links or directories, so whatever is
-		// at this path now is not the file that was recorded.
-		return "", nil
-	}
-	return abs, nil
+	return artifact.Locate(root, runID, rel)
 }
 
 // artifactExpiry is when a declared retain runs out, or a dash for an artifact

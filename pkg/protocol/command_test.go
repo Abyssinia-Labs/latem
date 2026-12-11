@@ -319,3 +319,49 @@ func TestCommandUnmarshal_WorkflowRun(t *testing.T) {
 		})
 	}
 }
+
+// A120: a fetch names an artifact by the run and the path the agent reported.
+// The decoder refuses any path that could not have been one, before the
+// agent's own lookup — the check that decides — ever sees it.
+func TestCommandUnmarshal_Fetch(t *testing.T) {
+	ok := `{"kind":"fetch","fetch":{"id":"f7k9m2p4","run_id":"r2yxf4zp3aae2uy3u53x2ujhj",` +
+		`"path":"t4ndem-companion-production-11028f7.zip/t4ndem-companion-production-11028f7.zip"}}`
+	var c Command
+	if err := json.Unmarshal([]byte(ok), &c); err != nil {
+		t.Fatalf("refused a fetch for a reported artifact: %v", err)
+	}
+	if c.Kind != CommandFetch || c.Fetch == nil || c.Fetch.RunID != "r2yxf4zp3aae2uy3u53x2ujhj" {
+		t.Fatalf("decoded %+v", c)
+	}
+
+	hostile := map[string]string{
+		"a parent segment":       `"../../.ssh/id_ed25519"`,
+		"a parent inside":        `"dist/../../x"`,
+		"an absolute path":       `"/etc/passwd"`,
+		"an empty segment":       `"dist//app.js"`,
+		"a dot segment":          `"./app.ipa"`,
+		"a backslash":            `"dist\\app.ipa"`,
+		"a control character":    `"app\u0000.ipa"`,
+		"a newline":              `"app\n.ipa"`,
+		"nothing":                `""`,
+		"more than a path holds": `"` + strings.Repeat("a", MaxArtifactPathLength+1) + `"`,
+	}
+	for name, path := range hostile {
+		body := `{"kind":"fetch","fetch":{"id":"f1","run_id":"r1","path":` + path + `}}`
+		if err := json.Unmarshal([]byte(body), &c); err == nil {
+			t.Errorf("accepted a fetch with %s: %s", name, body)
+		}
+	}
+
+	for name, body := range map[string]string{
+		"an id that is a path":  `{"kind":"fetch","fetch":{"id":"../agent","run_id":"r1","path":"a"}}`,
+		"a run id that is one":  `{"kind":"fetch","fetch":{"id":"f1","run_id":"../r1","path":"a"}}`,
+		"an address":            `{"kind":"fetch","fetch":{"id":"f1","run_id":"r1","path":"a","url":"https://x"}}`,
+		"no payload":            `{"kind":"fetch"}`,
+		"a run payload as well": `{"kind":"fetch","fetch":{"id":"f1","run_id":"r1","path":"a"},"cancel":{"id":"r1"}}`,
+	} {
+		if err := json.Unmarshal([]byte(body), &c); err == nil {
+			t.Errorf("accepted a fetch with %s: %s", name, body)
+		}
+	}
+}
