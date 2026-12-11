@@ -178,15 +178,17 @@ The agent MUST NOT bind a TCP listener on any non-loopback interface. The local 
 
 ### INV-2 — The broker supplies names, never definitions
 
-The inbound command set is **closed at two kinds**: `run` and `cancel` (§7). A third kind is a §5 change requiring a written threat model, not a feature.
+The inbound command set is **closed at four kinds**: `run`, `cancel`, `plan` (A52) and `fetch` (A120) (§7). A fifth kind is a §5 change requiring a written threat model, not a feature.
 
 A `run` carries `{id, repo, job, ref, inputs, origin}`. It MUST NOT carry commands, scripts, images, environment definitions, file paths, executor selection, cache configuration, timeouts, or label overrides. `RunRequest` has no field capable of expressing any of those.
 
 A `cancel` carries `{id, actor, reason}` and nothing executable. `reason` is display-only: capped at 200 runes, never interpolated, never passed to a shell, redacted before it is logged or persisted. It exists so a build stopped from a phone says why.
 
+A `fetch` carries `{id, run_id, path}` and asks for one artifact the agent itself reported (A120). The agent matches `(run_id, path)` exactly against its own artifacts table and opens only a regular file it finds there, under `artifacts/<run-id>/`; the path is never joined to anything before that match. It runs nothing, carries no address, and the file goes back on a connection the agent dials (INV-1).
+
 The agent resolves `job` against the registry it read from disk. An unknown name is rejected with `E_UNKNOWN_JOB` before any process starts.
 
-*Test:* fuzz every field of both command kinds with hostile values; assert no execution occurs outside the registry-declared command set, and assert the JSON decoder rejects any `kind` outside the closed set rather than defaulting.
+*Test:* fuzz every field of every command kind with hostile values, a fetch's path with traversals, absolute paths and paths the run did not report among them; assert no execution occurs outside the registry-declared command set, and assert the JSON decoder rejects any `kind` outside the closed set rather than defaulting.
 
 ### INV-3 — Broker-supplied values are never interpolated into a shell
 
@@ -344,7 +346,7 @@ type LogSink interface {
 
 ### 7.1 Inbound — the complete trust boundary
 
-Two command kinds. This is a closed set (INV-2); the decoder rejects anything else rather than zero-valuing it.
+Four command kinds: `run` and `cancel` below, `plan` (A52) and `fetch` (A120). This is a closed set (INV-2); the decoder rejects anything else rather than zero-valuing it.
 
 ```go
 package protocol
@@ -378,6 +380,14 @@ type CancelRequest struct {
     ID     string `json:"id"`
     Actor  string `json:"actor,omitempty"`
     Reason string `json:"reason,omitempty"` // display only, ≤200 runes, redacted
+}
+
+// FetchRequest names one artifact the agent reported (A120). Matched exactly
+// against the agent's own artifacts table; never joined to a path before that.
+type FetchRequest struct {
+    ID    string `json:"id"`     // ValidateID: becomes the stream's URL segment
+    RunID string `json:"run_id"` // ValidateID
+    Path  string `json:"path"`   // as reported: relative, no "." or ".." segment
 }
 
 type Origin struct {
@@ -1212,7 +1222,7 @@ Retention: `agent.log_retention` (default 14d), enforced by the daily ticker. Lo
   This applies only to a **literal path**. A pattern that matches a directory simply does not collect it — a directory is not an artifact — which is what makes `*` stop at one segment.
 - Copied to `~/.latem/artifacts/<run-id>/`, preserving relative paths.
 - Retention per declaration, enforced daily.
-- Only `ArtifactRef{name, size, sha256}` is reported to a broker. Content never crosses the boundary (§5).
+- Only `ArtifactRef{name, size, sha256}` is reported to a broker. Content crosses the boundary only when a control plane asks for one artifact by name with `fetch`, and then on a connection of its own (A120); it is never pushed, and never sent unasked.
 - `latem artifacts <run-id>` is how an operator finds a file: it prints each recorded artifact with its path under `artifacts/<run-id>/` on this machine, and copying it off is theirs to do. It stats each file and opens none, and a file retention has removed is shown as missing, because the record outlives it.
 - Large-artifact hygiene: `.ipa` and `.aab` files are 50–300 MB. Default total artifact budget 50 GB, evicted oldest-first, surfaced in `latem doctor`.
 
@@ -5511,3 +5521,33 @@ refused end would be listed in every resume and retried every minute for the lif
 lists for a run it still holds non-terminal, which takes the run out of the unaccounted sweep. A
 run it has closed already, or never had, comes back as `unknown` and changes nothing. The full
 update follows in the replay and is recorded in the run's history either way.
+
+### Amendment from a file that could only be fetched with a shell
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A120 | §5 INV-2, §7.1, §17, PROTOCOL.md §2.2, §2.4, §3.2, §4.9 | **A fourth inbound command, `fetch {id, run_id, path}`, asks for one artifact the agent reported. The agent matches `(run_id, path)` exactly in its own artifacts table, opens only a regular file under `artifacts/<run-id>/` whose size is the recorded one, and answers `E_ARTIFACT` for anything else: a path the run did not report, a file retention or the budget removed, one that changed. It sends the file on a second WebSocket it dials itself, at its broker URL with `/artifact/<id>` after the path, with its machine token: binary messages of at most 256 KiB, then one text message, `done` with the size and sha256 of what it sent, or `error`. The control plane acks each chunk it has passed on with the bytes received so far, and the agent keeps at most 4 MiB unacknowledged. The agent hashes as it sends and ends with an error instead of `done` when the file no longer matches its record. It serves at most two fetches at once and refuses a third. A control plane sends `fetch` only to an agent whose frames say 2.10** | On 2026-12-10 t4ndem's Deploy Production built the production Chrome extension, and the zip it uploaded was the point of the run. latem-cloud listed it with its digest, but nobody could get it without a shell on the desktop: `latem artifacts`, then `scp`. A person on a phone, or an agent with only the MCP connector, could not get it at all. Michael approved the amendment that day, for LC-72 |
+
+**The threat model.** A `fetch` reads; it executes nothing, and what it can read is bounded by what
+the agent itself wrote into its artifacts table, which comes from the job's own declarations at the
+pinned commit (§17, INV-5). A control plane that sends a hostile path gets the same answer as one
+that names a file retention removed: no match, `E_ARTIFACT`. The decoder refuses an absolute path, a
+`.` or `..` segment, an empty segment, a backslash and a control character before the lookup sees
+it. The lookup also refuses a recorded path that is not local, which the collector never writes.
+The `id` becomes a URL path segment, so it is held to `ValidateID`'s class. The command carries no
+address: the stream goes to the control plane the agent already dials, so a compromised control
+plane can read back the artifacts it was already told about, and nothing else.
+
+**What it does not change.** INV-4 holds. A secret never enters an artifact through latem, and the
+redactor is not asked to read binary files. A job that writes a secret into a file it then declares
+as an artifact has published that secret wherever the artifact goes, with or without `fetch`, just
+as an `upload-artifact` to GitHub would have. The local broker refuses `fetch`. On one machine,
+`latem artifacts` gives the path, and the file is already there.
+
+**Why a second connection.** The command socket carries heartbeats, acks and log frames, and both
+ends give it up after 30 s without traffic (A98). A 300 MB `.ipa` in 1 MiB frames would block that
+socket for as long as a slow downloader takes, and a binary frame on it would break PROTOCOL.md
+§1's text-only rule. A plain HTTPS upload was ruled out because Cloudflare caps request bodies at
+100 MB on its Free and Pro plans, and a WebSocket's messages are not capped that way. The acks keep
+a slow downloader from piling the file up in the control plane's memory.
+

@@ -100,6 +100,9 @@ type controlPlane struct {
 	// waiters is how a test blocks until something has happened without
 	// sleeping for it.
 	waiters []chan struct{}
+
+	// artifact answers the agent's artifact streams (A120), when set.
+	artifact http.HandlerFunc
 }
 
 type recordedUpdate struct {
@@ -147,6 +150,17 @@ func (cp *controlPlane) serve(w http.ResponseWriter, r *http.Request) {
 	if token != "" && r.Header.Get("Authorization") != "Bearer "+token {
 		cp.count(&cp.refusals)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/artifact/") {
+		cp.mu.Lock()
+		h := cp.artifact
+		cp.mu.Unlock()
+		if h == nil {
+			http.NotFound(w, r)
+			return
+		}
+		h(w, r)
 		return
 	}
 
@@ -799,6 +813,8 @@ type harnessOptions struct {
 	reqTimeout time.Duration
 	// throwUpdates is set on the control plane before the broker dials it.
 	throwUpdates int
+	// artifacts is what a fetch opens (A120).
+	artifacts ArtifactSource
 }
 
 func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
@@ -827,6 +843,7 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 		TokenFile:      tokenFile,
 		MachineID:      "mch_test",
 		Store:          db,
+		Artifacts:      ho.artifacts,
 		LogMode:        ho.logMode,
 		MaxBufferBytes: ho.maxBuf,
 		QueueTTL:       ho.queueTTL,

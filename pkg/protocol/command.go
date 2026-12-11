@@ -5,16 +5,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
 
-// CommandKind names an inbound verb. The set is closed at three values.
+// CommandKind names an inbound verb. The set is closed at four values.
 //
 // Closing it is the mechanical half of INV-2: a control plane can ask the
 // agent to start work it already knows how to do, to stop work it already
-// started, or to say what an event would start (A52), and there is nothing
-// else it can say. Adding a kind requires a written threat model and a change
+// started, to say what an event would start (A52), or to send it a file the
+// agent itself reported collecting (A120), and there is nothing else it can
+// say. Adding a kind requires a written threat model and a change
 // to RUNNER_SPEC §5 — it is not a feature.
 type CommandKind string
 
@@ -26,7 +28,16 @@ const (
 	// CommandPlan asks the agent which workflow runs an event starts. It
 	// reads files and runs nothing. See [PlanRequest].
 	CommandPlan CommandKind = "plan"
+	// CommandFetch asks the agent for one artifact it reported, by the run
+	// and the path it reported it under (A120). It runs nothing and names no
+	// file the agent did not name first. See [FetchRequest].
+	CommandFetch CommandKind = "fetch"
 )
+
+// MaxArtifactPathLength bounds [FetchRequest.Path]. A path the agent reported
+// is relative to its run's artifact directory; anything longer than this was
+// never one.
+const MaxArtifactPathLength = 1024
 
 // MaxCancelReasonRunes bounds [CancelRequest.Reason]. The field is display
 // text originating outside the trust boundary; the cap stops it being used as
@@ -75,6 +86,71 @@ type Command struct {
 	Run    *RunRequest    `json:"run,omitempty"`
 	Cancel *CancelRequest `json:"cancel,omitempty"`
 	Plan   *PlanRequest   `json:"plan,omitempty"`
+	Fetch  *FetchRequest  `json:"fetch,omitempty"`
+}
+
+// FetchRequest asks for one artifact, by names the agent gave it (A120).
+//
+// RUNNER_SPEC §17 kept content on the machine; A120 lets a control plane ask
+// for one file, once, on a person's or an agent's request. What it may name is
+// narrower than a path: the agent looks up (RunID, Path) in its own artifacts
+// table — an exact match against what it reported — and opens only a file it
+// finds there, under its own artifact directory. Path is never joined to
+// anything before that lookup succeeds. A path it did not report is answered
+// E_ARTIFACT, the same as one retention removed.
+//
+// The bytes do not travel on the connection that carried this command. The
+// agent dials a second one to its control plane, at a path built from its own
+// configured URL and ID (see the remote broker's artifact stream), so a large
+// file never stands between a heartbeat and the network, and the command
+// carries no address.
+type FetchRequest struct {
+	// ID names this fetch. It is the path segment of the stream the agent
+	// dials, so it is held to [ValidateID]'s class.
+	ID string `json:"id"`
+	// RunID is the run whose artifact it is.
+	RunID string `json:"run_id"`
+	// Path is the artifact's path as the agent reported it ([ArtifactRef.Path]).
+	Path string `json:"path"`
+}
+
+// validate checks a fetch's shape. The lookup that decides what it may open is
+// the agent's, against its own table.
+func (f FetchRequest) validate() error {
+	if err := ValidateID(f.ID); err != nil {
+		return fmt.Errorf("protocol: fetch id: %w", err)
+	}
+	if err := ValidateID(f.RunID); err != nil {
+		return fmt.Errorf("protocol: fetch run_id: %w", err)
+	}
+	return ValidateArtifactPath(f.Path)
+}
+
+// ValidateArtifactPath checks a path an artifact could have been reported
+// under: relative, slash-separated, with no "." or ".." segment, no empty
+// segment, no backslash and no control character. It is a shape check that
+// refuses early; the lookup in the agent's own table is what decides.
+func ValidateArtifactPath(p string) error {
+	switch {
+	case p == "":
+		return fmt.Errorf("protocol: artifact path is empty")
+	case len(p) > MaxArtifactPathLength:
+		return fmt.Errorf("protocol: artifact path is %d bytes, limit %d", len(p), MaxArtifactPathLength)
+	case !utf8.ValidString(p):
+		return fmt.Errorf("protocol: artifact path is not UTF-8")
+	}
+	for _, r := range p {
+		if r < 0x20 || r == 0x7f || r == '\\' {
+			return fmt.Errorf("protocol: artifact path %q has a control character or a backslash", p)
+		}
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf(
+				"protocol: artifact path %q must be relative, with no empty, %q or %q segment", p, ".", "..")
+		}
+	}
+	return nil
 }
 
 // RunRequest is the complete set of data crossing the trust boundary inbound
@@ -164,6 +240,11 @@ func NewPlanCommand(p PlanRequest) Command {
 	return Command{Kind: CommandPlan, Plan: &p}
 }
 
+// NewFetchCommand builds a fetch command.
+func NewFetchCommand(f FetchRequest) Command {
+	return Command{Kind: CommandFetch, Fetch: &f}
+}
+
 // NewCancelCommand builds a cancel command with its reason already normalized.
 func NewCancelCommand(c CancelRequest) Command {
 	c.Normalize()
@@ -195,7 +276,7 @@ func (c Command) Validate() error {
 		for _, p := range []struct {
 			kind CommandKind
 			set  bool
-		}{{CommandRun, c.Run != nil}, {CommandCancel, c.Cancel != nil}, {CommandPlan, c.Plan != nil}} {
+		}{{CommandRun, c.Run != nil}, {CommandCancel, c.Cancel != nil}, {CommandPlan, c.Plan != nil}, {CommandFetch, c.Fetch != nil}} {
 			if p.set && p.kind != kind {
 				return string(p.kind)
 			}
@@ -242,13 +323,22 @@ func (c Command) Validate() error {
 		}
 		return c.Plan.Event.validate()
 
+	case CommandFetch:
+		if c.Fetch == nil {
+			return fmt.Errorf("protocol: command kind %q with no fetch payload", c.Kind)
+		}
+		if o := other(c.Kind); o != "" {
+			return fmt.Errorf("protocol: command kind %q carries a %s payload", c.Kind, o)
+		}
+		return c.Fetch.validate()
+
 	case "":
 		return fmt.Errorf("protocol: command has no kind")
 
 	default:
 		return fmt.Errorf(
-			"protocol: unknown command kind %q; the inbound set is closed to %q, %q and %q (INV-2)",
-			c.Kind, CommandRun, CommandCancel, CommandPlan)
+			"protocol: unknown command kind %q; the inbound set is closed to %q, %q, %q and %q (INV-2)",
+			c.Kind, CommandRun, CommandCancel, CommandPlan, CommandFetch)
 	}
 }
 

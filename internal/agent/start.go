@@ -389,6 +389,7 @@ func (a *Agent) startRemoteBroker() error {
 		TokenFile: a.cfg.Paths.TokenFile,
 		MachineID: a.cfg.Machine.ID,
 		Store:     a.db,
+		Artifacts: artifact.Source{DB: a.db, Root: a.cfg.Paths.Artifacts},
 		QueueTTL:  a.queueTTL(),
 		LogMode:   remote.LogMode(a.cfg.Agent.RemoteLogs),
 		Logger:    a.log,

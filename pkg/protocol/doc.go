@@ -24,7 +24,7 @@
 //
 // # What validation lives here
 //
-// Only structural well-formedness: that a command's kind is one of the two
+// Only structural well-formedness: that a command's kind is one of the four
 // known values, that its payload matches its kind, and that identifiers are
 // present. Semantic validation — that a repo appears in local config, that a
 // ref survives the INV-3 regex, that an input is declared by the job — is
@@ -44,4 +44,4 @@ package protocol
 // older agents as a decode failure rather than as silence, which is the
 // trade this package makes deliberately: at a trust boundary, a loud refusal
 // beats a quiet misinterpretation.
-const Version = "2.9"
+const Version = "2.10"

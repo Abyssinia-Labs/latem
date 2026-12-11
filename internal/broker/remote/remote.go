@@ -180,6 +180,10 @@ type Options struct {
 	// told "accepted" for a run that evaporates on the next restart was lied to.
 	Store Store
 
+	// Artifacts opens what a run reported collecting, for a fetch (A120).
+	// Nil answers every fetch E_ARTIFACT.
+	Artifacts ArtifactSource
+
 	// QueueTTL sets expires_at on a run accepted from the control plane (§11,
 	// §22). Zero means no deadline. It is configuration, so it lives here and
 	// not on the wire (INV-2).
@@ -228,9 +232,15 @@ type Options struct {
 
 // Broker is the WebSocket transport. It satisfies [broker.Broker].
 type Broker struct {
-	url        string
-	tokenFile  string
-	st         Store
+	url       string
+	tokenFile string
+	st        Store
+	artifacts ArtifactSource
+	// streams holds a slot for each artifact being sent (MaxArtifactStreams).
+	streams chan struct{}
+	// life ends when the broker closes; an artifact stream outlives the
+	// command that asked for it, and no longer than this.
+	life       context.Context
 	queueTTL   time.Duration
 	mode       LogMode
 	maxBuffer  int64
@@ -343,6 +353,8 @@ func Open(opts Options) (*Broker, error) {
 		url:        opts.URL,
 		tokenFile:  opts.TokenFile,
 		st:         opts.Store,
+		artifacts:  opts.Artifacts,
+		streams:    make(chan struct{}, MaxArtifactStreams),
 		queueTTL:   opts.QueueTTL,
 		mode:       opts.LogMode,
 		maxBuffer:  opts.MaxBufferBytes,
@@ -367,6 +379,7 @@ func Open(opts Options) (*Broker, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	b.cancel = cancel
+	b.life = ctx
 
 	b.wg.Add(1)
 	go func() {
@@ -375,6 +388,9 @@ func Open(opts Options) (*Broker, error) {
 	}()
 	return b, nil
 }
+
+// lifetime is a context that ends when the broker closes.
+func (b *Broker) lifetime() context.Context { return b.life }
 
 // Close stops reconnecting, drops the connection, and releases every goroutine.
 //

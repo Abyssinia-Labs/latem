@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Abyssinia-Labs/latem/internal/agent"
+	"github.com/Abyssinia-Labs/latem/internal/artifact"
 	"github.com/Abyssinia-Labs/latem/internal/broker/local"
 	"github.com/Abyssinia-Labs/latem/internal/readiness"
 	"github.com/Abyssinia-Labs/latem/internal/result"
@@ -114,7 +115,8 @@ func mcpTools() []mcpTool {
 			title: "Get a run",
 			description: "One run on this machine: its state, commit, exit code and error, its workflow run when it is a workflow job, its inputs, and what it waits for when it is held. " +
 				"With it, its result: each step and how it ended, and the problems the steps' output named — a compiler's errors, a failed test — each with its file, line, message and the tool's own suggested fix when it gave one. " +
-				"A run still going shows the steps so far.",
+				"A run still going shows the steps so far. " +
+				"And its artifacts: each file it collected, with its size, sha256 and its path on this machine, or missing once retention or the budget removed it.",
 			input:    schemaObject([]string{"runId"}, map[string]any{"runId": runID}),
 			readOnly: true, idempotent: true,
 			call: mcpGetRun,
@@ -312,6 +314,20 @@ type mcpRun struct {
 	ExpiresAt    *time.Time     `json:"expiresAt,omitempty"`
 	ApprovedAt   *time.Time     `json:"approvedAt,omitempty"`
 	ApprovedSHA  string         `json:"approvedSha,omitempty"`
+	// Artifacts are what the run collected (§17): by getRun.
+	Artifacts []mcpArtifact `json:"artifacts,omitempty"`
+}
+
+// mcpArtifact is one file a run collected, and where it is on this machine.
+type mcpArtifact struct {
+	Path      string     `json:"path"`
+	SizeBytes int64      `json:"sizeBytes"`
+	SHA256    string     `json:"sha256"`
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	// LocalPath is the file on this machine. Empty when it is no longer
+	// there: retention removed it, or the budget evicted it (Missing).
+	LocalPath string `json:"localPath,omitempty"`
+	Missing   bool   `json:"missing,omitempty"`
 }
 
 type mcpChanges struct {
@@ -454,7 +470,33 @@ func mcpGetRun(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	v := runView(r, true)
 	v.Result = mcpResultOf(st, r)
+	v.Artifacts = mcpArtifactsOf(ctx, st, r.ID)
 	return v, nil
+}
+
+// mcpArtifactsOf is what a run collected, each with its path on this machine,
+// as `latem artifacts` lists it. It stats each file and opens none.
+func mcpArtifactsOf(ctx context.Context, st *state, runID string) []mcpArtifact {
+	refs, err := st.db.Artifacts(ctx, runID)
+	if err != nil {
+		return nil
+	}
+	out := make([]mcpArtifact, 0, len(refs))
+	for _, a := range refs {
+		local, err := artifact.Locate(st.cfg.Paths.Artifacts, runID, a.Path)
+		if err != nil {
+			continue
+		}
+		out = append(out, mcpArtifact{
+			Path:      a.Path,
+			SizeBytes: a.SizeBytes,
+			SHA256:    a.SHA256,
+			ExpiresAt: a.ExpiresAt,
+			LocalPath: local,
+			Missing:   local == "",
+		})
+	}
+	return out
 }
 
 // mcpResultOf is a run's result (A92) for a run that has got far enough to

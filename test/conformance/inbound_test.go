@@ -38,12 +38,14 @@ const serverCorpus = "server-frames.jsonl"
 const refusalMarker = "refusing a malformed frame"
 
 type serverFixture struct {
-	Name      string          `json:"name"`
-	Expect    string          `json:"expect"`
-	RunID     string          `json:"run_id"`
-	MachineID string          `json:"machine_id"`
-	Why       string          `json:"why"`
-	Frame     json.RawMessage `json:"frame"`
+	Name      string `json:"name"`
+	Expect    string `json:"expect"`
+	RunID     string `json:"run_id"`
+	MachineID string `json:"machine_id"`
+	// Code is the error code of the ack an "answered" fixture expects.
+	Code  string          `json:"code"`
+	Why   string          `json:"why"`
+	Frame json.RawMessage `json:"frame"`
 }
 
 // TestConformance_ServerFrames replays every fixture in order against one live
@@ -111,6 +113,20 @@ func TestConformance_ServerFrames(t *testing.T) {
 				if got := commandID(cmd); got != f.RunID {
 					t.Errorf("the agent yielded a command for %q, want %q", got, f.RunID)
 				}
+				assertNoRefusal(t, logs, f)
+
+			case "answered":
+				// A command the broker answers itself and hands nobody: a
+				// fetch (A120). Its ack is the whole of its effect.
+				var env struct {
+					ID string `json:"id"`
+				}
+				_ = json.Unmarshal(f.Frame, &env)
+				waitUntil(t, 20*time.Second, func() bool { return ackCode(rec, env.ID) == f.Code })
+				if got := ackCode(rec, env.ID); got != f.Code {
+					t.Errorf("the agent answered %q with code %q, want %q", env.ID, got, f.Code)
+				}
+				assertNoCommand(t, commands)
 				assertNoRefusal(t, logs, f)
 
 			case "hello":
@@ -200,7 +216,7 @@ func TestConformance_ServerCorpusCoversTheDocumentedCases(t *testing.T) {
 		}
 	}
 
-	for _, e := range []string{"command", "hello", "ignored", "refused"} {
+	for _, e := range []string{"command", "answered", "hello", "ignored", "refused"} {
 		if byExpect[e] == 0 {
 			t.Errorf("no fixture expects %q", e)
 		}
@@ -366,4 +382,22 @@ func (c *logCapture) waitFor(substr string, timeout time.Duration) bool {
 		time.Sleep(5 * time.Millisecond)
 	}
 	return false
+}
+
+// ackCode is the error code of the agent's ack for the command frame id, or
+// "" until there is one.
+func ackCode(rec *recorder, id string) string {
+	for _, raw := range rec.frames() {
+		var f struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+			Ack  struct {
+				Code string `json:"code"`
+			} `json:"ack"`
+		}
+		if json.Unmarshal(raw, &f) == nil && f.Kind == "ack" && f.ID == id {
+			return f.Ack.Code
+		}
+	}
+	return ""
 }
