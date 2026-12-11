@@ -49,15 +49,11 @@ func (s Source) Open(ctx context.Context, runID, path string) (*os.File, protoco
 		if ref.Path != path {
 			continue
 		}
-		abs, err := Locate(s.Root, runID, ref.Path)
-		if err != nil {
-			return nil, ref, err
-		}
-		if abs == "" {
+		f, err := openUnder(s.Root, runID, ref.Path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
 			return nil, ref, fmt.Errorf("%w: %s's %s is no longer on this machine", ErrNotReported, runID, path)
-		}
-		f, err := os.Open(abs) //nolint:gosec // abs is a recorded path, checked local by Locate
-		if err != nil {
+		case err != nil:
 			return nil, ref, err
 		}
 		fi, err := f.Stat()
@@ -71,6 +67,34 @@ func (s Source) Open(ctx context.Context, runID, path string) (*os.File, protoco
 	return nil, protocol.ArtifactRef{}, fmt.Errorf("%w: %s reported no artifact at %q", ErrNotReported, runID, path)
 }
 
+// openUnder opens a recorded artifact through an [os.Root] at the artifact
+// directory, so nothing it opens can be outside it: not by a "..", not by an
+// absolute path, and not by a symlink placed in the run's directory after the
+// collector wrote it. The run's directory and the recorded path are checked
+// local first, as [Locate] does, so a row nothing should have written is
+// refused rather than resolved.
+func openUnder(root, runID, rel string) (*os.File, error) {
+	name := filepath.Join(runID, filepath.FromSlash(rel))
+	if !filepath.IsLocal(name) || filepath.Dir(filepath.Clean(name)) == "." {
+		return nil, fmt.Errorf("%s records an artifact at %q, outside its own directory — refusing to open it", runID, rel)
+	}
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = r.Close() }()
+	fi, err := r.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		// The store holds copies, never links or directories, so whatever is
+		// at this path now is not the file that was recorded.
+		return nil, fs.ErrNotExist
+	}
+	return r.Open(name)
+}
+
 // Locate is where a recorded artifact is on this machine, or "" when that
 // file is no longer there. It stats and opens nothing.
 //
@@ -80,12 +104,19 @@ func (s Source) Open(ctx context.Context, runID, path string) (*os.File, protoco
 // copies off the machine, or that a fetch sends. Outside the run's directory,
 // it could be any file on it.
 func Locate(root, runID, rel string) (string, error) {
-	p := filepath.FromSlash(rel)
-	if !filepath.IsLocal(p) {
+	name := filepath.Join(runID, filepath.FromSlash(rel))
+	if !filepath.IsLocal(name) || filepath.Dir(filepath.Clean(name)) == "." {
 		return "", fmt.Errorf("%s records an artifact at %q, outside its own directory — refusing to resolve it", runID, rel)
 	}
-	abs := filepath.Join(root, runID, p)
-	fi, err := os.Lstat(abs)
+	r, err := os.OpenRoot(root)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "", nil
+	case err != nil:
+		return "", err
+	}
+	defer func() { _ = r.Close() }()
+	fi, err := r.Lstat(name)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return "", nil
@@ -96,5 +127,5 @@ func Locate(root, runID, rel string) (string, error) {
 		// at this path now is not the file that was recorded.
 		return "", nil
 	}
-	return abs, nil
+	return filepath.Join(root, name), nil
 }
