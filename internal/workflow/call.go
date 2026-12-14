@@ -798,6 +798,10 @@ type calledJob struct {
 	scope expr.Scope
 	// secretsFrom is [registry.Job.SecretsFrom].
 	secretsFrom map[string]string
+	// inherited is the token scopes the job has when it names none: its
+	// workflow's, which for a called workflow that names none is what its
+	// caller was granted (A82). The planner's rule, followed down the path.
+	inherited map[string]string
 	// skipped is set when a caller's if: was false; skipReason is that
 	// condition.
 	skipped    bool
@@ -825,7 +829,7 @@ func resolveCall(fsys fs.FS, w *Workflow, jobPath string, sc expr.Scope, opts Op
 	if err != nil {
 		return nil, badRegistry("%s: %v", w.Path, err)
 	}
-	cur := &calledJob{w: w, key: segs[0], scope: scope}
+	cur := &calledJob{w: w, key: segs[0], scope: scope, inherited: workflowPermissions(w)}
 	files := []string{w.Path}
 	prefix := ""
 	// A caller's false if: skips the job, and the rest of the path is still
@@ -885,8 +889,18 @@ func resolveCall(fsys fs.FS, w *Workflow, jobPath string, sc expr.Scope, opts Op
 		if err != nil {
 			return nil, badRegistry("%s: job %q: %v", cur.w.Path, seg, err)
 		}
+		grant := jobPermissions(caller, cur.inherited)
+		calleePerms := grant
+		if own, declared, err := planPermissions(cw.w.Permissions); err != nil {
+			calleePerms = map[string]string{}
+		} else if declared {
+			calleePerms = own
+		}
 		prefix += seg + "/"
-		cur = &calledJob{w: cw.w, key: segs[i+1], scope: withContext(sc, "inputs", inputs), secretsFrom: from}
+		cur = &calledJob{
+			w: cw.w, key: segs[i+1], scope: withContext(sc, "inputs", inputs), secretsFrom: from,
+			inherited: calleePerms,
+		}
 	}
 	if cur.w.Jobs[cur.key] == nil {
 		return nil, unknownJob(cur.w, cur.key)
@@ -1022,6 +1036,10 @@ func CompileJobPath(
 	if called.w != w {
 		job.Inputs = dispatchDeclarations(w)
 		job.SecretsFrom = called.secretsFrom
+		// What the called workflow's jobs inherit is their caller's grant
+		// when the called workflow names none, which CompileWith, reading
+		// one file, could not know.
+		job.Permissions = jobPermissions(called.w.Jobs[called.key], called.inherited)
 	}
 	return job, called.w, called.key, nil
 }

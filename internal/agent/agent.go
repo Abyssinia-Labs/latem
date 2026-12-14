@@ -76,6 +76,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/capacity"
 	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/executor"
+	"github.com/Abyssinia-Labs/latem/internal/idtoken"
 	"github.com/Abyssinia-Labs/latem/internal/metrics"
 	"github.com/Abyssinia-Labs/latem/internal/repovars"
 	"github.com/Abyssinia-Labs/latem/internal/run"
@@ -280,7 +281,11 @@ type Agent struct {
 	brokers    []transport
 	metrics    *metrics.Metrics
 	metricsSrv *metrics.Server
-	closers    []io.Closer
+	// idtokens is the loopback endpoint a job asks for an identity token at
+	// (A121), with a control plane to ask; nil without one. It listens from
+	// the first job that may ask.
+	idtokens *idtoken.Server
+	closers  []io.Closer
 
 	runners []*runnerState
 	slots   *slots
@@ -431,6 +436,15 @@ func (a *Agent) MetricsAddr() string {
 		return ""
 	}
 	return a.metricsSrv.Addr()
+}
+
+// IDTokenAddr is where the identity token endpoint listens, or "" when it
+// does not: no control plane, or no job that may ask has started yet (A121).
+func (a *Agent) IDTokenAddr() string {
+	if a.idtokens == nil {
+		return ""
+	}
+	return a.idtokens.Addr()
 }
 
 // Run performs RUNNER_SPEC §6 and blocks until ctx is cancelled — which for

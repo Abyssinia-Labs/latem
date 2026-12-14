@@ -18,6 +18,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/executor"
 	"github.com/Abyssinia-Labs/latem/internal/executor/docker"
 	"github.com/Abyssinia-Labs/latem/internal/executor/native"
+	"github.com/Abyssinia-Labs/latem/internal/idtoken"
 	"github.com/Abyssinia-Labs/latem/internal/logstream"
 	"github.com/Abyssinia-Labs/latem/internal/metrics"
 	"github.com/Abyssinia-Labs/latem/internal/run"
@@ -317,6 +318,11 @@ func (a *Agent) buildOrchestrator() error {
 	// correctly; see the ordering note on [Agent.start] for why it is not what
 	// happens. Every configured transport is passed, and internal/run fans
 	// reports and log frames out to all of them.
+	// The identity token endpoint exists only with a control plane to ask
+	// (A121), and binds nothing until a job that may ask begins.
+	if a.remoteBrk != nil {
+		a.idtokens = idtoken.New(idtoken.Options{Issuer: a.remoteBrk, Logger: a.log})
+	}
 	orch, err := run.New(run.Options{
 		Config:       a.cfg,
 		Store:        a.db,
@@ -330,6 +336,7 @@ func (a *Agent) buildOrchestrator() error {
 		Runners:      runners,
 		Now:          a.now,
 		Toolchains:   a.toolchains.Load,
+		IDTokens:     a.idtokens,
 	})
 	if err != nil {
 		return wrapStartup("orchestrator", err)
@@ -500,6 +507,12 @@ func (a *Agent) stop(ctx context.Context) {
 	if a.metricsSrv != nil {
 		_ = a.metricsSrv.Close(ctx)
 		a.metricsSrv = nil
+	}
+	if a.idtokens != nil {
+		// Before the remote broker it asks through, so no request is left
+		// waiting on a transport that has gone.
+		_ = a.idtokens.Close(ctx)
+		a.idtokens = nil
 	}
 	if a.remoteBrk != nil {
 		// Before the local broker, so that the last thing a control plane hears

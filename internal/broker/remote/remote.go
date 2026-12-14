@@ -203,6 +203,9 @@ type Options struct {
 	CommandBuffer    int
 	RequestTimeout   time.Duration
 	HandshakeTimeout time.Duration
+	// IDTokenTimeout bounds one identity token request (A121). Zero means
+	// [DefaultIDTokenTimeout].
+	IDTokenTimeout time.Duration
 
 	// PingInterval is how often the connection is pinged; twice it is the
 	// silence after which the connection is given up, and every frame's write
@@ -226,6 +229,11 @@ type Options struct {
 	// schedule can be asserted exactly rather than probabilistically.
 	jitter func() float64
 
+	// connected, when set, is called each time a session has finished
+	// [Broker.onConnect]: everything a reconnect sends of its own accord has
+	// been sent. For tests.
+	connected func()
+
 	// now is the clock for anything that is not a delay.
 	now func() time.Time
 }
@@ -247,6 +255,8 @@ type Broker struct {
 	backoff    Backoff
 	reqTimeout time.Duration
 	handshake  time.Duration
+	// idTokenTimeout is [Options.IDTokenTimeout].
+	idTokenTimeout time.Duration
 	// pingEvery and silence are A98's: how often the connection is pinged, and
 	// how long it may go without a frame or a pong — which is also how long one
 	// frame may take to write.
@@ -255,6 +265,7 @@ type Broker struct {
 	log       *slog.Logger
 	sleep     func(ctx context.Context, d time.Duration) bool
 	jitter    func() float64
+	connected func()
 	now       func() time.Time
 
 	cmds chan protocol.Command
@@ -291,6 +302,17 @@ type Broker struct {
 	// peerVersion is the protocol version the control plane's last hello
 	// said, or "" before one: what decides whether 2.2's fields are sent.
 	peerVersion string
+	// sessionVersion is what the current connection's own hello said, or ""
+	// until it has said it. It is cleared when a connection opens or closes,
+	// so a frame that a reconnect could carry to an older control plane is
+	// gated on it rather than on peerVersion (A121, PROTOCOL.md §4.10).
+	sessionVersion string
+	// delivered is every run this transport queued from a control plane's
+	// `run` command in this process, until it ends: the proof that a run
+	// came from here and not from a local client, whatever origin it names
+	// (A121). Memory only, as tokens are; a run sent again after a restart
+	// for its tokens (A75) is vouched for again.
+	delivered map[string]struct{}
 }
 
 var _ broker.Broker = (*Broker)(nil)
@@ -330,6 +352,9 @@ func Open(opts Options) (*Broker, error) {
 	if opts.HandshakeTimeout <= 0 {
 		opts.HandshakeTimeout = DefaultHandshakeTimeout
 	}
+	if opts.IDTokenTimeout <= 0 {
+		opts.IDTokenTimeout = DefaultIDTokenTimeout
+	}
 	if opts.PingInterval <= 0 {
 		opts.PingInterval = DefaultPingInterval
 	}
@@ -350,31 +375,33 @@ func Open(opts Options) (*Broker, error) {
 	}
 
 	b := &Broker{
-		url:        opts.URL,
-		tokenFile:  opts.TokenFile,
-		st:         opts.Store,
-		artifacts:  opts.Artifacts,
-		streams:    make(chan struct{}, MaxArtifactStreams),
-		queueTTL:   opts.QueueTTL,
-		mode:       opts.LogMode,
-		maxBuffer:  opts.MaxBufferBytes,
-		backoff:    opts.Backoff.orDefault(),
-		reqTimeout: opts.RequestTimeout,
-		handshake:  opts.HandshakeTimeout,
-		pingEvery:  opts.PingInterval,
-		silence:    2 * opts.PingInterval,
-		log:        opts.Logger,
-		sleep:      opts.sleep,
-		jitter:     opts.jitter,
-		now:        opts.now,
-		cmds:       make(chan protocol.Command, opts.CommandBuffer),
-		done:       make(chan struct{}),
-		machineID:  opts.MachineID,
-		session:    closedChan(),
-		waiters:    map[string]*waiter{},
-		sinks:      map[string]*sink{},
-		pending:    map[string][]protocol.Update{},
-		owedRing:   make(chan struct{}, 1),
+		url:            opts.URL,
+		tokenFile:      opts.TokenFile,
+		st:             opts.Store,
+		artifacts:      opts.Artifacts,
+		streams:        make(chan struct{}, MaxArtifactStreams),
+		queueTTL:       opts.QueueTTL,
+		mode:           opts.LogMode,
+		maxBuffer:      opts.MaxBufferBytes,
+		backoff:        opts.Backoff.orDefault(),
+		reqTimeout:     opts.RequestTimeout,
+		handshake:      opts.HandshakeTimeout,
+		idTokenTimeout: opts.IDTokenTimeout,
+		pingEvery:      opts.PingInterval,
+		silence:        2 * opts.PingInterval,
+		log:            opts.Logger,
+		sleep:          opts.sleep,
+		jitter:         opts.jitter,
+		connected:      opts.connected,
+		now:            opts.now,
+		cmds:           make(chan protocol.Command, opts.CommandBuffer),
+		done:           make(chan struct{}),
+		machineID:      opts.MachineID,
+		session:        closedChan(),
+		waiters:        map[string]*waiter{},
+		sinks:          map[string]*sink{},
+		pending:        map[string][]protocol.Update{},
+		owedRing:       make(chan struct{}, 1),
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -565,6 +592,9 @@ func (b *Broker) Report(ctx context.Context, runID string, u protocol.Update) er
 	// shutdown.
 	if u.State.IsTerminal() {
 		b.resolveSink(ctx, runID, u.State)
+		b.mu.Lock()
+		delete(b.delivered, runID)
+		b.mu.Unlock()
 	}
 
 	ack, err := b.request(ctx, frame{Kind: kindUpdate, Update: &updateFrame{RunID: runID, Update: u}})

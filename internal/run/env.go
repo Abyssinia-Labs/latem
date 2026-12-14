@@ -61,6 +61,9 @@ func (x *execution) buildEnv() map[string]string {
 		for k, v := range x.githubEnv() {
 			env[k] = v
 		}
+		// A121: the endpoint a job asks for an identity token at, and its
+		// secret, for a job that may ask.
+		x.idTokenEnv(env)
 		if slug, ok := x.githubRepository(); !ok {
 			x.note("GITHUB_REPOSITORY is the config key %q: set github = \"owner/name\" in [repos.%s] "+
 				"when the url does not name the repository on github.com", slug, x.req.Repo)

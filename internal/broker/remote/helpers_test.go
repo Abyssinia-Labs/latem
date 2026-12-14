@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,6 +104,12 @@ type controlPlane struct {
 
 	// artifact answers the agent's artifact streams (A120), when set.
 	artifact http.HandlerFunc
+
+	// idTokens are the id_token frames the agent sent (A121), and
+	// answerIDToken decides each answer: the ack, or ok false to send none.
+	// Unset answers every one with a denial, E_ID_TOKEN_DISABLED.
+	idTokens      []protocol.IDTokenRequest
+	answerIDToken func(conn *websocket.Conn, req protocol.IDTokenRequest) (protocol.Ack, bool)
 }
 
 type recordedUpdate struct {
@@ -354,6 +361,21 @@ func (cp *controlPlane) handle(conn *websocket.Conn, data []byte) {
 		cp.notify()
 		cp.push(conn, frame{Kind: kindAck, ID: f.ID, Ack: &protocol.Ack{OK: true}})
 
+	case kindIDToken:
+		cp.mu.Lock()
+		cp.idTokens = append(cp.idTokens, *f.IDToken)
+		answer := cp.answerIDToken
+		cp.mu.Unlock()
+		cp.notify()
+		ack := protocol.Ack{Code: protocol.ErrIDTokenDisabled}
+		send := true
+		if answer != nil {
+			ack, send = answer(conn, *f.IDToken)
+		}
+		if send {
+			cp.push(conn, frame{Kind: kindAck, ID: f.ID, Ack: &ack})
+		}
+
 	case kindAck:
 		// The agent's answer to a command this control plane sent.
 		cp.mu.Lock()
@@ -480,6 +502,20 @@ func (cp *controlPlane) ThrowUpdates(n int) {
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
 	cp.throwUpdates = n
+}
+
+// AnswerIDTokens sets how each id_token frame is answered (A121).
+func (cp *controlPlane) AnswerIDTokens(fn func(conn *websocket.Conn, req protocol.IDTokenRequest) (protocol.Ack, bool)) {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	cp.answerIDToken = fn
+}
+
+// IDTokenRequests is every id_token frame the agent sent.
+func (cp *controlPlane) IDTokenRequests() []protocol.IDTokenRequest {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	return append([]protocol.IDTokenRequest(nil), cp.idTokens...)
 }
 
 // Thrown is how many update frames went unanswered so.
@@ -793,6 +829,17 @@ type harness struct {
 	Token string
 	// Narration is what the transport logged, at warn and above.
 	Narration *testWriter
+	// connects counts sessions that have finished onConnect.
+	connects *atomic.Int32
+}
+
+// AwaitOnConnect blocks until n sessions have finished everything a
+// connection sends of its own accord: resume, health, replays, log flush.
+func (h *harness) AwaitOnConnect(t *testing.T, n int) {
+	t.Helper()
+	h.CP.Await(t, fmt.Sprintf("%d sessions to finish connecting", n), func() bool {
+		return int(h.connects.Load()) >= n
+	})
 }
 
 type harnessOptions struct {
@@ -815,6 +862,11 @@ type harnessOptions struct {
 	throwUpdates int
 	// artifacts is what a fetch opens (A120).
 	artifacts ArtifactSource
+	// idTokenTimeout overrides [DefaultIDTokenTimeout] (A121).
+	idTokenTimeout time.Duration
+	// hello is what the control plane says first, set before the broker
+	// dials it.
+	hello *helloFrame
 }
 
 func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
@@ -826,6 +878,9 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 
 	cp := newControlPlane(t, ho.token)
 	cp.ThrowUpdates(ho.throwUpdates)
+	if ho.hello != nil {
+		cp.SetHello(ho.hello)
+	}
 	db := ho.db
 	if db == nil {
 		db = newStore(t)
@@ -838,6 +893,7 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 	}
 
 	logger, narration := newTestLogger(t)
+	connects := &atomic.Int32{}
 	b, err := Open(Options{
 		URL:            cp.URL(),
 		TokenFile:      tokenFile,
@@ -850,18 +906,23 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 		Backoff:        DefaultBackoff,
 		PingInterval:   ho.pingEvery,
 		RequestTimeout: ho.reqTimeout,
+		IDTokenTimeout: ho.idTokenTimeout,
 		Logger:         logger,
 		sleep:          clock.sleep,
 		// A fixed midpoint makes the schedule assertable. The dithering itself
 		// has its own test.
 		jitter: func() float64 { return 0.5 },
+		connected: func() {
+			connects.Add(1)
+			cp.notify()
+		},
 	})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = b.Close() })
 
-	return &harness{Broker: b, CP: cp, DB: db, Clock: clock, Token: ho.token, Narration: narration}
+	return &harness{Broker: b, CP: cp, DB: db, Clock: clock, Token: ho.token, Narration: narration, connects: connects}
 }
 
 // newHarnessOn builds a harness against an existing database, which is what an

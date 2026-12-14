@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -289,6 +290,7 @@ func CompileWith(
 	out.Secrets = secretNames(out.Steps)
 	out.Secrets = mergeNames(out.Secrets, outputSecrets(out.Outputs))
 	out.Environment = environment
+	out.Permissions = jobPermissions(j, workflowPermissions(w))
 	out.Notes = append([]string(nil), x.notes...)
 	if !opts.WorkflowRun {
 		out.Notes = append(out.Notes, ignoredNotes(w, j)...)
@@ -298,9 +300,14 @@ func CompileWith(
 
 // ignoredNotes says what the job's workflow asked for that latem parsed and
 // does not do yet, so a run does not appear to honour it (A50).
+//
+// `id-token` is not among them (A121): a control plane's workflow job with
+// `id-token: write` can ask for an identity token, and one that cannot — a
+// trial, a container job — is told so in its log when it starts. The other
+// scopes keep their note.
 func ignoredNotes(w *Workflow, j *Job) []string {
 	var notes []string
-	if len(w.Permissions) > 0 || len(j.Permissions) > 0 {
+	if scopesBesidesIDToken(w.Permissions) || scopesBesidesIDToken(j.Permissions) {
 		notes = append(notes, "permissions: is not enforced — there is no GITHUB_TOKEN for it to scope yet")
 	}
 	if len(w.Concurrency) > 0 || len(j.Concurrency) > 0 {
@@ -308,6 +315,52 @@ func ignoredNotes(w *Workflow, j *Job) []string {
 			"(a jobs.yaml concurrency_group does serialise)")
 	}
 	return notes
+}
+
+// scopesBesidesIDToken reports whether a permissions: block names any scope
+// but id-token. read-all and write-all name every scope; a block that cannot
+// be read is noted, as before, since what it meant is unknown.
+func scopesBesidesIDToken(raw json.RawMessage) bool {
+	if len(raw) == 0 || string(raw) == "null" {
+		return false
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return true
+	}
+	for scope := range m {
+		if scope != "id-token" {
+			return true
+		}
+	}
+	return false
+}
+
+// workflowPermissions is what a workflow's jobs get when they say nothing: its
+// own permissions:, else GitHub's restricted default (A52). A block that does
+// not read grants nothing here; the plan has already failed the job over it.
+func workflowPermissions(w *Workflow) map[string]string {
+	perms, declared, err := planPermissions(w.Permissions)
+	switch {
+	case err != nil:
+		return map[string]string{}
+	case !declared:
+		return maps.Clone(restrictedPermissions)
+	}
+	return perms
+}
+
+// jobPermissions is a job's token scopes: its own permissions:, else what it
+// inherits (A52, A82).
+func jobPermissions(j *Job, inherited map[string]string) map[string]string {
+	own, declared, err := planPermissions(j.Permissions)
+	switch {
+	case err != nil:
+		return map[string]string{}
+	case declared:
+		return own
+	}
+	return maps.Clone(inherited)
 }
 
 // secretNames lists every secret a compiled job's late values and conditions

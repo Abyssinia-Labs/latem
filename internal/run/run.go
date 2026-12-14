@@ -68,6 +68,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/cache"
 	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/executor"
+	"github.com/Abyssinia-Labs/latem/internal/idtoken"
 	"github.com/Abyssinia-Labs/latem/internal/logstream"
 	"github.com/Abyssinia-Labs/latem/internal/registry"
 	"github.com/Abyssinia-Labs/latem/internal/repovars"
@@ -167,6 +168,10 @@ type Options struct {
 	// Now is the clock. Nil uses time.Now.
 	Now func() time.Time
 
+	// IDTokens is the agent's loopback endpoint for identity tokens (A121).
+	// Nil gives no job the variables, and a job that asks is told why.
+	IDTokens *idtoken.Server
+
 	// Toolchains is what this machine has installed for builds, as the
 	// agent last probed it, or nil before it has (A59). A run notes in its
 	// log what its job needs that the machine lacks. Nil writes no note.
@@ -230,6 +235,7 @@ type Orchestrator struct {
 	caches       cache.Manager
 	artifacts    Collector
 	runners      []Runner
+	idtokens     *idtoken.Server
 
 	logDir   string
 	ringSize int
@@ -286,6 +292,7 @@ func New(opts Options) (*Orchestrator, error) {
 		caches:          opts.Caches,
 		artifacts:       opts.Artifacts,
 		runners:         append([]Runner(nil), opts.Runners...),
+		idtokens:        opts.IDTokens,
 		logDir:          logDir,
 		ringSize:        orDefaultInt(opts.RingSize, logstream.DefaultRingSize),
 		cancelGrace:     orDefault(opts.CancelGrace, DefaultCancelGrace),

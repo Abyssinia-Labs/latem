@@ -304,6 +304,7 @@ func (x *execution) upload(
 		Exclude: exclude,
 		Retain:  a.Retain.Duration(),
 		Single:  a.Single,
+		Refuse:  x.refusedInArtifacts(),
 	})
 	if err != nil {
 		return fail(err, protocol.ErrArtifact), nil

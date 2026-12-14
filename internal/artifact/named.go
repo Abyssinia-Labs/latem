@@ -1,6 +1,7 @@
 package artifact
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -37,7 +38,15 @@ type Upload struct {
 	// Single is upload-artifact v7's `archive: false`: one file, kept as it
 	// is, and the artifact takes the file's name. Name is ignored (A77).
 	Single bool
+	// Refuse is what no file of the upload may contain: the job's identity
+	// token request secret and every token issued to it (A121). A file that
+	// holds one fails the whole upload, by name, before anything is copied.
+	Refuse [][]byte
 }
+
+// ErrHoldsCredential is an upload whose file contains one of
+// [Upload.Refuse]'s values.
+var ErrHoldsCredential = errors.New("artifact: refused (A121, INV-4)")
 
 // ErrNotSingle is an `archive: false` upload whose paths matched more than
 // one file, which upload-artifact refuses too.
@@ -121,6 +130,14 @@ func (c *Collector) CollectNamed(ctx context.Context, runID, base string, up Upl
 		name = path.Base(order[0])
 		if !ValidName(name) {
 			return nil, artifactErr(nil, "archive: false names the artifact after the file, and %q is not a plain name", name)
+		}
+	}
+
+	// Every file is read for the job's credentials before one is copied, so
+	// a refused upload leaves nothing of itself in the run's store (A121).
+	for _, rel := range order {
+		if err := refuseHeld(ctx, ws, rel, up.Refuse); err != nil {
+			return nil, err
 		}
 	}
 
@@ -371,4 +388,48 @@ func restoreFile(ws *os.Root, src, dst string) error {
 		return err
 	}
 	return out.Close()
+}
+
+// refuseHeld fails when the file at rel contains any of values. It reads the
+// file once, keeping the last bytes of each chunk so a value split across two
+// reads is still seen.
+func refuseHeld(ctx context.Context, ws *os.Root, rel string, values [][]byte) error {
+	longest := 0
+	for _, v := range values {
+		longest = max(longest, len(v))
+	}
+	if longest == 0 {
+		return nil
+	}
+	in, err := ws.Open(filepath.FromSlash(rel))
+	if err != nil {
+		return artifactErr(unwrapPath(err), "opening artifact %q", rel)
+	}
+	defer func() { _ = in.Close() }() // read-only; a close error changes nothing
+
+	const chunk = 256 << 10
+	buf := make([]byte, longest-1+chunk)
+	kept := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return artifactErr(err, "reading artifact %q", rel)
+		}
+		n, rerr := io.ReadFull(in, buf[kept:])
+		window := buf[:kept+n]
+		for _, v := range values {
+			if len(v) > 0 && bytes.Contains(window, v) {
+				return artifactErr(ErrHoldsCredential,
+					"%s holds this job's identity token or its request secret, and is not uploaded; "+
+						"keep credential files out of the paths an upload collects", rel)
+			}
+		}
+		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+			return nil
+		}
+		if rerr != nil {
+			return artifactErr(rerr, "reading artifact %q", rel)
+		}
+		kept = min(longest-1, len(window))
+		copy(buf, window[len(window)-kept:])
+	}
 }

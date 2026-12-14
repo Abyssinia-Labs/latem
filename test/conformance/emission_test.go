@@ -12,6 +12,7 @@ package conformance
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -295,6 +296,17 @@ func TestConformance_AgentEmissions(t *testing.T) {
 		t.Fatalf("closing the sink: %v", err)
 	}
 
+	// --- id_token (§4.10, A121) --------------------------------------------
+	//
+	// Sent because the hello said 2.11. The recorder refuses it, and the
+	// refusal comes back as the denial it is.
+	_, _, err = b.IDToken(ctx, "r-alpha",
+		"//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/latem/providers/latem")
+	var denied *remote.IDTokenDenied
+	if !errors.As(err, &denied) || denied.Code != protocol.ErrIDTokenPermission {
+		t.Fatalf("id_token: got %v, want the recorder's E_ID_TOKEN_PERMISSION", err)
+	}
+
 	// --- ack, agent → server (§4.7) -----------------------------------------
 	//
 	// The agent only produces one in answer to a command, so a command has to
@@ -382,7 +394,7 @@ func compareCorpus(t *testing.T, want, got []string) {
 }
 
 // agentKinds is docs/PROTOCOL.md §2.4's agent-to-server half.
-var agentKinds = []string{"resume", "update", "logs", "heartbeat", "claim", "ack", "plan"}
+var agentKinds = []string{"resume", "update", "logs", "heartbeat", "claim", "ack", "plan", "id_token"}
 
 // assertEveryAgentKindIsCovered stops the corpus from silently shrinking.
 //
@@ -410,7 +422,7 @@ func assertEveryAgentKindIsCovered(t *testing.T, got []string) {
 	}
 	for _, k := range agentKinds {
 		if seen[k] == 0 {
-			t.Errorf("the corpus covers no %q frame; docs/PROTOCOL.md §2.4 lists seven kinds the "+
+			t.Errorf("the corpus covers no %q frame; docs/PROTOCOL.md §2.4 lists eight kinds the "+
 				"agent emits and this test must drive all of them", k)
 		}
 	}
@@ -432,6 +444,7 @@ func TestConformance_EnvelopeIDsMatchTheDocumentedTable(t *testing.T) {
 		"logs":      true,
 		"ack":       true,
 		"plan":      true,
+		"id_token":  true,
 	}
 
 	for _, line := range readCorpus(t, agentCorpus) {

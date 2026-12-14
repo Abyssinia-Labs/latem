@@ -9,6 +9,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/artifact"
 	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/executor"
+	"github.com/Abyssinia-Labs/latem/internal/idtoken"
 	"github.com/Abyssinia-Labs/latem/internal/logstream"
 	"github.com/Abyssinia-Labs/latem/internal/registry"
 	"github.com/Abyssinia-Labs/latem/internal/result"
@@ -88,6 +89,9 @@ type execution struct {
 	// the environment, for a later one that does not persist to take back
 	// (A53).
 	credentialWritten bool
+	// idTokens is the job's standing with the identity token endpoint, or
+	// nil for a job that may not ask (A121).
+	idTokens *idtoken.Ticket
 
 	teardowns []teardownStep
 }
@@ -272,6 +276,9 @@ func (x *execution) drive(ctx context.Context) Result {
 		return x.finish(ctx, fail(err, protocol.ErrCache))
 	}
 
+	// Before the environment is built: the request secret is registered with
+	// the redactor here, and its variables are part of that environment.
+	x.openIDTokens()
 	if err := x.prepareEnv(jobCtx, mounts); err != nil {
 		return x.finish(ctx, fail(err, protocol.ErrExecutor))
 	}
