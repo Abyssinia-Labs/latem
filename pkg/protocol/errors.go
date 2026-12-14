@@ -58,6 +58,68 @@ const (
 	ErrAgentDown ErrorCode = "E_AGENT_DOWN"
 )
 
+// Denials of an identity token (2.11, A121). These answer an
+// [IDTokenRequest] in a refusing [Ack]'s Code; none is a run outcome, so none
+// appears in [Update.ErrorCode], and [ErrorCode.Valid] reports false for each.
+// The agent tells the job which one, and what to change.
+//
+// #nosec G101 -- error codes, not credentials: gosec reads "TOKEN" in a name as one.
+const (
+	// ErrIDTokenUnknownJob is a request from a job the agent does not know or
+	// that has ended. The agent decides it, and answers the job 401.
+	ErrIDTokenUnknownJob ErrorCode = "E_ID_TOKEN_UNKNOWN_JOB"
+	// ErrIDTokenUnsupported is a job that cannot ask: not a control-plane
+	// workflow job, or not on the native executor.
+	ErrIDTokenUnsupported ErrorCode = "E_ID_TOKEN_UNSUPPORTED"
+	// ErrIDTokenAudience is an audience that is missing, malformed, or not in
+	// the repository's allowlist for the job's environment.
+	ErrIDTokenAudience ErrorCode = "E_ID_TOKEN_AUDIENCE"
+	// ErrIDTokenDisabled is issuance switched off, or no active signing key.
+	ErrIDTokenDisabled ErrorCode = "E_ID_TOKEN_DISABLED"
+	// ErrIDTokenMachine is a machine token that is invalid, revoked, or not
+	// this machine's.
+	ErrIDTokenMachine ErrorCode = "E_ID_TOKEN_MACHINE"
+	// ErrIDTokenNotRunning is a run that does not exist, is on another
+	// machine, or is not running.
+	ErrIDTokenNotRunning ErrorCode = "E_ID_TOKEN_NOT_RUNNING"
+	// ErrIDTokenNotWorkflow is a run that is not a workflow job of its
+	// workflow run's current attempt.
+	ErrIDTokenNotWorkflow ErrorCode = "E_ID_TOKEN_NOT_WORKFLOW"
+	// ErrIDTokenTenant is an installation that is missing or not the run's
+	// tenant's.
+	ErrIDTokenTenant ErrorCode = "E_ID_TOKEN_TENANT"
+	// ErrIDTokenPermission is a job without `id-token: write`.
+	ErrIDTokenPermission ErrorCode = "E_ID_TOKEN_PERMISSION"
+	// ErrIDTokenFork is an event that is a pull request from a fork.
+	ErrIDTokenFork ErrorCode = "E_ID_TOKEN_FORK"
+	// ErrIDTokenEnvironment is a job whose environment's rules no longer
+	// allow its ref, or that lacks an approval its environment requires.
+	ErrIDTokenEnvironment ErrorCode = "E_ID_TOKEN_ENVIRONMENT"
+	// ErrIDTokenLimit is a job that has already been issued as many tokens
+	// as one job may have.
+	ErrIDTokenLimit ErrorCode = "E_ID_TOKEN_LIMIT"
+)
+
+// idTokenDenials is the set of codes above.
+var idTokenDenials = map[ErrorCode]bool{
+	ErrIDTokenUnknownJob:  true,
+	ErrIDTokenUnsupported: true,
+	ErrIDTokenAudience:    true,
+	ErrIDTokenDisabled:    true,
+	ErrIDTokenMachine:     true,
+	ErrIDTokenNotRunning:  true,
+	ErrIDTokenNotWorkflow: true,
+	ErrIDTokenTenant:      true,
+	ErrIDTokenPermission:  true,
+	ErrIDTokenFork:        true,
+	ErrIDTokenEnvironment: true,
+	ErrIDTokenLimit:       true,
+}
+
+// IDTokenDenial reports whether c is one of the codes that refuse an identity
+// token (A121).
+func (c ErrorCode) IDTokenDenial() bool { return idTokenDenials[c] }
+
 // ErrNoAgent is the sentinel behind [ErrAgentDown], for errors.Is.
 //
 // The code names the condition for a human; this names it for a program. Both

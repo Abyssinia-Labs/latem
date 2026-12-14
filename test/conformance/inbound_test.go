@@ -209,7 +209,7 @@ func TestConformance_ServerCorpusCoversTheDocumentedCases(t *testing.T) {
 				"plane may send", k)
 		}
 	}
-	for _, k := range []string{"resume", "update", "logs", "heartbeat", "claim", "plan"} {
+	for _, k := range []string{"resume", "update", "logs", "heartbeat", "claim", "plan", "id_token"} {
 		if !kinds[k] {
 			t.Errorf("the corpus never tries to send %q back at the agent; PROTOCOL §2.4 says "+
 				"that must be refused by name", k)
