@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -828,6 +829,17 @@ type harness struct {
 	Token string
 	// Narration is what the transport logged, at warn and above.
 	Narration *testWriter
+	// connects counts sessions that have finished onConnect.
+	connects *atomic.Int32
+}
+
+// AwaitOnConnect blocks until n sessions have finished everything a
+// connection sends of its own accord: resume, health, replays, log flush.
+func (h *harness) AwaitOnConnect(t *testing.T, n int) {
+	t.Helper()
+	h.CP.Await(t, fmt.Sprintf("%d sessions to finish connecting", n), func() bool {
+		return int(h.connects.Load()) >= n
+	})
 }
 
 type harnessOptions struct {
@@ -881,6 +893,7 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 	}
 
 	logger, narration := newTestLogger(t)
+	connects := &atomic.Int32{}
 	b, err := Open(Options{
 		URL:            cp.URL(),
 		TokenFile:      tokenFile,
@@ -899,13 +912,17 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 		// A fixed midpoint makes the schedule assertable. The dithering itself
 		// has its own test.
 		jitter: func() float64 { return 0.5 },
+		connected: func() {
+			connects.Add(1)
+			cp.notify()
+		},
 	})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = b.Close() })
 
-	return &harness{Broker: b, CP: cp, DB: db, Clock: clock, Token: ho.token, Narration: narration}
+	return &harness{Broker: b, CP: cp, DB: db, Clock: clock, Token: ho.token, Narration: narration, connects: connects}
 }
 
 // newHarnessOn builds a harness against an existing database, which is what an

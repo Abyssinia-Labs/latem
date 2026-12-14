@@ -52,12 +52,15 @@ jobs:
 const gcpAudience = "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/latem/providers/latem"
 
 // tokenIssuer is a control plane that grants every request, with a token
-// shaped like the issuer's.
+// shaped like the issuer's. It sent every run but those in notSent.
 type tokenIssuer struct {
-	mu     sync.Mutex
-	asked  []protocol.IDTokenRequest
-	issued []string
+	mu      sync.Mutex
+	asked   []protocol.IDTokenRequest
+	issued  []string
+	notSent map[string]bool
 }
+
+func (f *tokenIssuer) Delivered(runID string) bool { return !f.notSent[runID] }
 
 func (f *tokenIssuer) IDToken(_ context.Context, runID, audience string) (string, time.Time, error) {
 	f.mu.Lock()
@@ -242,6 +245,66 @@ func TestIDToken_ADockerJobGetsNoVariablesAndItsLogSaysWhy(t *testing.T) {
 		t.Errorf("the endpoint listens at %s for a job that may not ask", srv.Addr())
 	}
 	if log := h.logContents("run1"); !strings.Contains(log, "runs on the docker executor") {
+		t.Errorf("the log does not say why:\n%s", log)
+	}
+}
+
+func TestIDToken_ATartJobGetsNoVariablesAndItsLogSaysWhy(t *testing.T) {
+	var env map[string]string
+	h, res, srv := idTokenRun(t, &tokenIssuer{}, idTokenCase{executor: "tart", job: "deploy", origin: "webhook",
+		step: func(_ *testing.T, e map[string]string, _ string, _ io.Writer) { env = e }})
+	if res.State != protocol.StateSucceeded {
+		t.Fatalf("got %s/%s: %s", res.State, res.ErrorCode, res.ErrorMsg)
+	}
+	assertNoIDTokenVars(t, env)
+	if srv.Addr() != "" {
+		t.Errorf("the endpoint listens at %s for a job that may not ask", srv.Addr())
+	}
+	if log := h.logContents("run1"); !strings.Contains(log, "runs on the tart executor") {
+		t.Errorf("the log does not say why:\n%s", log)
+	}
+}
+
+func TestIDToken_AJobsYAMLJobGetsNoVariables(t *testing.T) {
+	// jobs.yaml has no permissions to give: its jobs are not GitHub
+	// workflows, and no control plane vouches for their identity.
+	h := newHarness(t)
+	h.exec.name = "native"
+	srv := idtoken.New(idtoken.Options{Issuer: &tokenIssuer{}})
+	t.Cleanup(func() { _ = srv.Close(context.Background()) })
+	h.opts.IDTokens = srv
+	var env map[string]string
+	h.env.exec = func(context.Context, executor.Step, io.Writer, io.Writer) (int, error) {
+		env = h.env.runSpec().Env
+		return 0, nil
+	}
+	o := h.build()
+	req := h.request("test")
+	req.Origin.Kind = "webhook"
+	if res := h.run(o, req); res.State != protocol.StateSucceeded {
+		t.Fatalf("got %s/%s: %s", res.State, res.ErrorCode, res.ErrorMsg)
+	}
+	assertNoIDTokenVars(t, env)
+	if srv.Addr() != "" {
+		t.Errorf("the endpoint listens at %s for a jobs.yaml job", srv.Addr())
+	}
+}
+
+func TestIDToken_ARunThatClaimsAControlPlaneOriginButWasNotSentGetsNoVariables(t *testing.T) {
+	// A local client chooses the origin kind it writes; the remote broker's
+	// word that it delivered the run is what counts.
+	var env map[string]string
+	iss := &tokenIssuer{notSent: map[string]bool{"run1": true}}
+	h, res, srv := idTokenRun(t, iss, idTokenCase{executor: "native", job: "deploy", origin: "webhook",
+		step: func(_ *testing.T, e map[string]string, _ string, _ io.Writer) { env = e }})
+	if res.State != protocol.StateSucceeded {
+		t.Fatalf("got %s/%s: %s", res.State, res.ErrorCode, res.ErrorMsg)
+	}
+	assertNoIDTokenVars(t, env)
+	if srv.Addr() != "" {
+		t.Errorf("the endpoint listens at %s for a run nobody vouches for", srv.Addr())
+	}
+	if log := h.logContents("run1"); !strings.Contains(log, "the control plane did not send this run") {
 		t.Errorf("the log does not say why:\n%s", log)
 	}
 }

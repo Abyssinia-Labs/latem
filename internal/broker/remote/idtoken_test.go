@@ -48,14 +48,57 @@ func idTokenHarness(t *testing.T, version string, mutate func(*harnessOptions)) 
 	// The session is settled once its resume has arrived; a test that drops
 	// the link before then would count resumes from the wrong place.
 	h.AwaitResumes(t, 1)
-	h.CP.Await(t, "the broker to read the hello", func() bool {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		return h.peerVersion == version
-	})
+	awaitSessionHello(t, h, version)
 	srv := idtoken.New(idtoken.Options{Issuer: h.Broker})
 	t.Cleanup(func() { _ = srv.Close(t.Context()) })
 	return h, srv
+}
+
+// awaitSessionHello waits for the current connection's own hello.
+func awaitSessionHello(t *testing.T, h *harness, version string) {
+	t.Helper()
+	h.CP.Await(t, "the broker to read the hello", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.conn != nil && h.sessionVersion == version
+	})
+}
+
+// sendRun is the control plane sending a run to this agent, and waiting for
+// the agent to accept it: the only way a run comes to be one the control
+// plane can vouch for.
+func sendRun(t *testing.T, h *harness, runID string) {
+	t.Helper()
+	h.CP.Command(protocol.NewRunCommand(protocol.RunRequest{
+		ID: runID, Repo: "myapp", Job: "deploy", Ref: "main",
+		Origin: protocol.Origin{Kind: "push", Actor: "ci"},
+	}))
+	h.CP.Await(t, "the agent to accept "+runID, func() bool {
+		for _, a := range h.CP.CommandAcks() {
+			if a.RunID == runID && a.OK {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// openFor is a job of a run the control plane sent opening its ticket.
+func openFor(t *testing.T, h *harness, srv *idtoken.Server, runID string, log *jobLog) *idtoken.Ticket {
+	t.Helper()
+	if !h.Delivered(runID) {
+		sendRun(t, h, runID)
+	}
+	job := idtoken.Job{RunID: runID}
+	if log != nil {
+		job.Note, job.Register = log.note, log.register
+	}
+	tk, err := srv.Open(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tk.Close)
+	return tk
 }
 
 // jobLog is a job's log and redactor, as the endpoint sees them.
@@ -126,11 +169,7 @@ func TestIDToken_AStepsRequestAtTheLoopbackEndpointIsGrantedByTheControlPlane(t 
 	})
 
 	log := &jobLog{}
-	ticket, err := srv.Open(idtoken.Job{RunID: "r_deploy", Note: log.note, Register: log.register})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ticket.Close()
+	ticket := openFor(t, h, srv, "r_deploy", log)
 
 	status, body := ask(t, ticket.Env(), googleAudience)
 	if status != http.StatusOK || body["value"] != token {
@@ -171,11 +210,7 @@ func TestIDToken_EachDenialFromTheControlPlaneReachesTheStepAs403NamingItsCode(t
 				return protocol.Ack{RunID: req.RunID, Code: code}, true
 			})
 			log := &jobLog{}
-			ticket, err := srv.Open(idtoken.Job{RunID: "r_deploy", Note: log.note, Register: log.register})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer ticket.Close()
+			ticket := openFor(t, h, srv, "r_deploy", log)
 
 			status, body := ask(t, ticket.Env(), googleAudience)
 			if status != http.StatusForbidden || !strings.Contains(body["message"], string(code)) {
@@ -191,11 +226,7 @@ func TestIDToken_EachDenialFromTheControlPlaneReachesTheStepAs403NamingItsCode(t
 func TestIDToken_AControlPlaneOlderThan2_11IsSentNoFrameAndTheStepGets503(t *testing.T) {
 	h, srv := idTokenHarness(t, "2.10", nil)
 	log := &jobLog{}
-	ticket, err := srv.Open(idtoken.Job{RunID: "r_deploy", Note: log.note, Register: log.register})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ticket.Close()
+	ticket := openFor(t, h, srv, "r_deploy", log)
 
 	if status, body := ask(t, ticket.Env(), googleAudience); status != http.StatusServiceUnavailable {
 		t.Errorf("got %d %v, want 503", status, body)
@@ -222,17 +253,15 @@ func TestIDToken_ARequestWhoseAnswerIsLostToADroppedLinkFailsAndIsNotReplayed(t 
 		_ = conn.CloseNow() // the link drops between the request and its answer
 		return protocol.Ack{}, false
 	})
-	ticket, err := srv.Open(idtoken.Job{RunID: "r_deploy"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ticket.Close()
+	ticket := openFor(t, h, srv, "r_deploy", nil)
 
 	if status, body := ask(t, ticket.Env(), googleAudience); status != http.StatusServiceUnavailable {
 		t.Errorf("got %d %v, want 503: a lost answer is the step's to ask again", status, body)
 	}
-	h.AwaitResumes(t, 2)
-	h.AwaitConnected(t)
+	// A replay would be the reconnect's own doing, so would be sent by the
+	// time the second session has finished connecting; the claim after it,
+	// answered, proves the link has carried everything sent before.
+	h.AwaitOnConnect(t, 2)
 	if err := h.Claim(t.Context(), "r_after"); err != nil {
 		t.Fatal(err)
 	}
@@ -266,5 +295,117 @@ func TestIDToken_AnAcceptanceWithNoTokenIsNotATokenGranted(t *testing.T) {
 	var denied *IDTokenDenied
 	if _, _, err := h.IDToken(t.Context(), "r_deploy", googleAudience); err == nil || errors.As(err, &denied) {
 		t.Errorf("IDToken = %v, want an error that is not a denial", err)
+	}
+}
+
+func TestIDToken_ARefusalWithNoCodeOrAnotherCodeReachesTheStepAs503(t *testing.T) {
+	// latem-cloud's gateway answers ok:false with no code when it cannot reach
+	// its backend. That is an outage, not a denial: @actions/core asks again
+	// after a 5xx and gives up after a 403.
+	h, srv := idTokenHarness(t, protocol.Version, nil)
+	for name, code := range map[string]protocol.ErrorCode{"no code": "", "a code from elsewhere": protocol.ErrExecutor} {
+		t.Run(name, func(t *testing.T) {
+			h.CP.AnswerIDTokens(func(_ *websocket.Conn, req protocol.IDTokenRequest) (protocol.Ack, bool) {
+				return protocol.Ack{RunID: req.RunID, Code: code, Error: "backend unreachable"}, true
+			})
+			var denied *IDTokenDenied
+			if _, _, err := h.IDToken(t.Context(), "r_deploy", googleAudience); err == nil || errors.As(err, &denied) {
+				t.Errorf("IDToken = %v, want an error that is not a denial", err)
+			}
+			log := &jobLog{}
+			ticket := openFor(t, h, srv, "r_deploy", log)
+			if status, body := ask(t, ticket.Env(), googleAudience); status != http.StatusServiceUnavailable {
+				t.Errorf("got %d %v, want 503", status, body)
+			}
+			if !strings.Contains(log.text(), "backend unreachable") {
+				t.Errorf("the job's log %q does not carry the control plane's words", log.text())
+			}
+		})
+	}
+}
+
+func TestIDToken_AReconnectToAnOlderControlPlaneIsSentNoFrame(t *testing.T) {
+	h, srv := idTokenHarness(t, protocol.Version, nil)
+	ticket := openFor(t, h, srv, "r_deploy", nil)
+
+	// The next connection is to a control plane that says 2.10: a rollback,
+	// or a load balancer that put this agent on an older replica.
+	h.CP.SetHello(&helloFrame{MachineID: "mch_test", Version: "2.10"})
+	h.CP.Partition()
+	h.CP.Heal()
+	h.AwaitOnConnect(t, 2)
+	awaitSessionHello(t, h, "2.10")
+
+	if _, _, err := h.IDToken(t.Context(), "r_deploy", googleAudience); !errors.Is(err, ErrIDTokenUnsupported) {
+		t.Errorf("IDToken = %v, want ErrIDTokenUnsupported", err)
+	}
+	if status, body := ask(t, ticket.Env(), googleAudience); status != http.StatusServiceUnavailable {
+		t.Errorf("got %d %v, want 503", status, body)
+	}
+	if err := h.Claim(t.Context(), "r_after"); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.CP.IDTokenRequests(); len(got) != 0 {
+		t.Errorf("a 2.10 control plane was sent %d id_token frame(s) after a reconnect", len(got))
+	}
+}
+
+func TestIDToken_BeforeANewConnectionsHelloTheStepIsAnsweredWithoutAsking(t *testing.T) {
+	h, srv := idTokenHarness(t, protocol.Version, func(o *harnessOptions) {
+		o.idTokenTimeout = 5 * time.Second
+	})
+	ticket := openFor(t, h, srv, "r_deploy", nil)
+
+	// The next connection says nothing first. The last hello said 2.11, and
+	// what the resume needs of it still stands, but it was another
+	// connection's word (PROTOCOL.md §4.10).
+	h.CP.SetHello(nil)
+	h.CP.Partition()
+	h.CP.Heal()
+	h.AwaitOnConnect(t, 2)
+	h.mu.Lock()
+	last := h.peerVersion
+	h.mu.Unlock()
+	if last != protocol.Version {
+		t.Errorf("peerVersion = %q after a reconnect; the other version gates read it", last)
+	}
+
+	start := time.Now()
+	if _, _, err := h.IDToken(t.Context(), "r_deploy", googleAudience); !errors.Is(err, ErrIDTokenUnsupported) {
+		t.Errorf("IDToken = %v, want ErrIDTokenUnsupported", err)
+	}
+	if status, _ := ask(t, ticket.Env(), googleAudience); status != http.StatusServiceUnavailable {
+		t.Errorf("got %d, want 503", status)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("answering took %s; with no hello there is nothing to wait for", took)
+	}
+	if err := h.Claim(t.Context(), "r_after"); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.CP.IDTokenRequests(); len(got) != 0 {
+		t.Errorf("%d id_token frame(s) went out before the connection's hello", len(got))
+	}
+}
+
+func TestIDToken_OnlyARunTheControlPlaneSentMayOpenATicket(t *testing.T) {
+	h, srv := idTokenHarness(t, protocol.Version, nil)
+
+	// A run in the queue that no control plane sent: a local client's, which
+	// may claim any origin it likes.
+	seedRun(t, h.DB, "r_local", protocol.StateQueued)
+	if _, err := srv.Open(idtoken.Job{RunID: "r_local"}); !errors.Is(err, idtoken.ErrNotDelivered) {
+		t.Errorf("Open for a run the control plane never sent = %v, want ErrNotDelivered", err)
+	}
+
+	sendRun(t, h, "r_sent")
+	if !h.Delivered("r_sent") {
+		t.Fatal("a run the control plane sent is not vouched for")
+	}
+	if err := h.Report(t.Context(), "r_sent", protocol.Update{State: protocol.StateSucceeded}); err != nil {
+		t.Fatal(err)
+	}
+	if h.Delivered("r_sent") {
+		t.Error("a run that has ended is still vouched for")
 	}
 }

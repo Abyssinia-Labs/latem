@@ -229,6 +229,11 @@ type Options struct {
 	// schedule can be asserted exactly rather than probabilistically.
 	jitter func() float64
 
+	// connected, when set, is called each time a session has finished
+	// [Broker.onConnect]: everything a reconnect sends of its own accord has
+	// been sent. For tests.
+	connected func()
+
 	// now is the clock for anything that is not a delay.
 	now func() time.Time
 }
@@ -260,6 +265,7 @@ type Broker struct {
 	log       *slog.Logger
 	sleep     func(ctx context.Context, d time.Duration) bool
 	jitter    func() float64
+	connected func()
 	now       func() time.Time
 
 	cmds chan protocol.Command
@@ -296,6 +302,17 @@ type Broker struct {
 	// peerVersion is the protocol version the control plane's last hello
 	// said, or "" before one: what decides whether 2.2's fields are sent.
 	peerVersion string
+	// sessionVersion is what the current connection's own hello said, or ""
+	// until it has said it. It is cleared when a connection opens or closes,
+	// so a frame that a reconnect could carry to an older control plane is
+	// gated on it rather than on peerVersion (A121, PROTOCOL.md §4.10).
+	sessionVersion string
+	// delivered is every run this transport queued from a control plane's
+	// `run` command in this process, until it ends: the proof that a run
+	// came from here and not from a local client, whatever origin it names
+	// (A121). Memory only, as tokens are; a run sent again after a restart
+	// for its tokens (A75) is vouched for again.
+	delivered map[string]struct{}
 }
 
 var _ broker.Broker = (*Broker)(nil)
@@ -375,6 +392,7 @@ func Open(opts Options) (*Broker, error) {
 		log:            opts.Logger,
 		sleep:          opts.sleep,
 		jitter:         opts.jitter,
+		connected:      opts.connected,
 		now:            opts.now,
 		cmds:           make(chan protocol.Command, opts.CommandBuffer),
 		done:           make(chan struct{}),
@@ -574,6 +592,9 @@ func (b *Broker) Report(ctx context.Context, runID string, u protocol.Update) er
 	// shutdown.
 	if u.State.IsTerminal() {
 		b.resolveSink(ctx, runID, u.State)
+		b.mu.Lock()
+		delete(b.delivered, runID)
+		b.mu.Unlock()
 	}
 
 	ack, err := b.request(ctx, frame{Kind: kindUpdate, Update: &updateFrame{RunID: runID, Update: u}})

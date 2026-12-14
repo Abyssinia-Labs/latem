@@ -23,8 +23,10 @@ const DefaultIDTokenTimeout = 10 * time.Second
 var ErrIDTokenUnsupported = errors.New("remote: the control plane does not issue identity tokens (it has not said protocol 2.11)")
 
 // IDTokenDenied is the control plane's refusal of an identity token: an ack
-// with ok false, and one of the E_ID_TOKEN_* codes (A121). It is final for
-// that request, as a token is.
+// with ok false and one of the E_ID_TOKEN_* codes (A121). It is final for
+// that request, as a token is. An ok false with any other code, or none, is
+// not a denial: it is a control plane that could not decide, and comes back
+// as a plain error the job may ask again after.
 type IDTokenDenied struct {
 	Code protocol.ErrorCode
 	// Msg is the control plane's own words, if it said any.
@@ -32,27 +34,44 @@ type IDTokenDenied struct {
 }
 
 func (e *IDTokenDenied) Error() string {
-	switch {
-	case e.Msg != "" && e.Code != "":
+	if e.Msg != "" {
 		return fmt.Sprintf("the control plane denied the identity token: %s (%s)", e.Msg, e.Code)
-	case e.Code != "":
-		return fmt.Sprintf("the control plane denied the identity token (%s)", e.Code)
-	case e.Msg != "":
-		return "the control plane denied the identity token: " + e.Msg
 	}
-	return "the control plane denied the identity token without saying why"
+	return fmt.Sprintf("the control plane denied the identity token (%s)", e.Code)
 }
 
-// DenialCode is the code the job is told. A refusal that named none is
-// reported as it came, with an empty code.
+// DenialCode is the E_ID_TOKEN_* code the job is told.
 func (e *IDTokenDenied) DenialCode() protocol.ErrorCode { return e.Code }
 
-// SpeaksIDToken reports whether the control plane's last hello said 2.11 or
-// later, so takes an id_token frame (A121).
+// vouch records a run this transport queued from a control plane's command.
+func (b *Broker) vouch(runID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.delivered == nil {
+		b.delivered = map[string]struct{}{}
+	}
+	b.delivered[runID] = struct{}{}
+}
+
+// Delivered reports whether a control plane sent this run to this agent, in
+// this process, and it has not ended (A121). A run a local client queued is
+// not, whatever origin kind it claimed: only a run the control plane can
+// vouch for may ask it for an identity token.
+func (b *Broker) Delivered(runID string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, ok := b.delivered[runID]
+	return ok
+}
+
+// SpeaksIDToken reports whether the current connection's hello said 2.11 or
+// later, so takes an id_token frame (A121). It is false between connections
+// and before a new connection's hello. [Broker.IDToken] checks again, under
+// the lock that picks the connection it sends on.
 func (b *Broker) SpeaksIDToken() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return protocol.SupportsIDToken(b.peerVersion)
+	return b.conn != nil && protocol.SupportsIDToken(b.sessionVersion)
 }
 
 // IDToken asks the control plane for an identity token for a job this agent
@@ -71,13 +90,10 @@ func (b *Broker) IDToken(ctx context.Context, runID, audience string) (string, t
 	if err := req.Validate(); err != nil {
 		return "", time.Time{}, err
 	}
-	if !b.SpeaksIDToken() {
-		return "", time.Time{}, ErrIDTokenUnsupported
-	}
 
 	ctx, cancel := context.WithTimeout(ctx, b.idTokenTimeout)
 	defer cancel()
-	ack, err := b.request(ctx, frame{Kind: kindIDToken, IDToken: &req})
+	ack, err := b.requestIf(ctx, frame{Kind: kindIDToken, IDToken: &req}, protocol.SupportsIDToken)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return "", time.Time{}, fmt.Errorf("remote: the control plane did not answer an %s frame within %s",
@@ -86,7 +102,20 @@ func (b *Broker) IDToken(ctx context.Context, runID, audience string) (string, t
 		return "", time.Time{}, err
 	}
 	if !ack.OK {
-		return "", time.Time{}, &IDTokenDenied{Code: ack.Code, Msg: ack.Error}
+		if ack.Code.IDTokenDenial() {
+			return "", time.Time{}, &IDTokenDenied{Code: ack.Code, Msg: ack.Error}
+		}
+		// No code, or one that is not about tokens: the control plane could
+		// not answer (its own backend unreachable, say), which the step hears
+		// as a 503 and may ask again after.
+		why := ack.Error
+		if why == "" {
+			why = "no reason given"
+		}
+		if ack.Code != "" {
+			why += " (" + string(ack.Code) + ")"
+		}
+		return "", time.Time{}, fmt.Errorf("remote: the control plane could not answer an %s frame: %s", kindIDToken, why)
 	}
 	if ack.IDToken == "" || ack.ExpiresAt == nil {
 		// The ack decoded, so the two fields agree; an acceptance with neither

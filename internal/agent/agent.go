@@ -431,6 +431,13 @@ func (a *Agent) Socket() string { return a.cfg.Paths.Socket }
 
 // MetricsAddr is the address the loopback metrics endpoint bound, or "" when
 // metrics are disabled. It is only meaningful after [Agent.Ready] closes.
+func (a *Agent) MetricsAddr() string {
+	if a.metricsSrv == nil {
+		return ""
+	}
+	return a.metricsSrv.Addr()
+}
+
 // IDTokenAddr is where the identity token endpoint listens, or "" when it
 // does not: no control plane, or no job that may ask has started yet (A121).
 func (a *Agent) IDTokenAddr() string {
@@ -438,13 +445,6 @@ func (a *Agent) IDTokenAddr() string {
 		return ""
 	}
 	return a.idtokens.Addr()
-}
-
-func (a *Agent) MetricsAddr() string {
-	if a.metricsSrv == nil {
-		return ""
-	}
-	return a.metricsSrv.Addr()
 }
 
 // Run performs RUNNER_SPEC §6 and blocks until ctx is cancelled — which for

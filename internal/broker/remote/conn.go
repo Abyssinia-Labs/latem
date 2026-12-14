@@ -25,6 +25,11 @@ type waiter struct {
 	ch      chan protocol.Ack
 	runID   string
 	highSeq uint64
+	// speaks, when set, is asked about the hello of the connection the waiter
+	// is registered on, and a false refuses the request before anything is
+	// sent (A121). It is checked under the lock that picks that connection, so
+	// the frame goes out only on a connection whose own hello said enough.
+	speaks func(version string) bool
 }
 
 // supervise is the reconnect loop. It is the only thing in this package that
@@ -196,6 +201,9 @@ func (b *Broker) runSession(ctx context.Context, conn *websocket.Conn) bool {
 		ok = false
 		close(retryDone)
 	} else {
+		if b.connected != nil {
+			b.connected()
+		}
 		go func() {
 			defer close(retryDone)
 			b.redeliverEnds(sctx)
@@ -574,6 +582,9 @@ func (b *Broker) handleHello(h helloFrame) {
 	}
 	b.mu.Lock()
 	b.peerVersion = h.Version
+	// Only the live connection's reader dispatches, and a session ends before
+	// the next one opens, so this hello is the current connection's.
+	b.sessionVersion = h.Version
 	b.mu.Unlock()
 	if h.MachineID == "" {
 		return
@@ -611,6 +622,7 @@ func (b *Broker) handleCommand(ctx context.Context, id string, cmd protocol.Comm
 			b.reply(ctx, id, protocol.Ack{RunID: cmd.Run.ID, Error: err.Error()})
 			return
 		}
+		b.vouch(cmd.Run.ID)
 		b.reply(ctx, id, protocol.Ack{OK: true, RunID: cmd.Run.ID})
 		if !b.deliver(cmd) {
 			b.log.Warn("run queued but not delivered to the agent; the runner pool will claim it from the queue",
@@ -690,6 +702,13 @@ func (b *Broker) reply(ctx context.Context, id string, ack protocol.Ack) {
 // silence does; when the caller's own context ends first the write is merely
 // abandoned, as it always was.
 func (b *Broker) send(ctx context.Context, f frame) error {
+	return b.sendOnSession(ctx, nil, f)
+}
+
+// sendOnSession is [Broker.send], held to one session when session is not
+// nil: if the connection that session belongs to has gone, the frame is not
+// sent on its successor, and the error is [ErrDisconnected].
+func (b *Broker) sendOnSession(ctx context.Context, session <-chan struct{}, f frame) error {
 	data, err := encode(f)
 	if err != nil {
 		return err
@@ -697,11 +716,12 @@ func (b *Broker) send(ctx context.Context, f frame) error {
 
 	b.mu.Lock()
 	conn, live, revoked := b.conn, b.live, b.revoked
+	current := session == nil || session == (<-chan struct{})(b.session)
 	b.mu.Unlock()
 	switch {
 	case revoked:
 		return ErrRevoked
-	case conn == nil:
+	case conn == nil, !current:
 		return ErrDisconnected
 	}
 
@@ -727,15 +747,31 @@ func (b *Broker) send(ctx context.Context, f frame) error {
 // would turn a brief outage into two and a half minutes of a run not being
 // reported.
 func (b *Broker) request(ctx context.Context, f frame) (protocol.Ack, error) {
+	return b.requestIf(ctx, f, nil)
+}
+
+// requestIf is [Broker.request] for a frame only some control planes take.
+// speaks is asked about the current connection's own hello when the waiter is
+// registered; a false is [ErrIDTokenUnsupported] and nothing is sent. The
+// frame then goes out on that connection and no other: if it has been
+// replaced since, the waiter's session has ended and the call fails as a
+// dropped link does, rather than sending on a connection nobody asked.
+func (b *Broker) requestIf(ctx context.Context, f frame, speaks func(string) bool) (protocol.Ack, error) {
 	ch := make(chan protocol.Ack, 1)
-	id, session, err := b.register(&waiter{ch: ch})
+	w := &waiter{ch: ch, speaks: speaks}
+	id, session, err := b.register(w)
 	if err != nil {
 		return protocol.Ack{}, err
 	}
 	defer b.forget(id)
 
 	f.ID = id
-	if err := b.send(ctx, f); err != nil {
+	if speaks != nil {
+		err = b.sendOnSession(ctx, session, f)
+	} else {
+		err = b.send(ctx, f)
+	}
+	if err != nil {
 		return protocol.Ack{}, err
 	}
 
@@ -767,6 +803,8 @@ func (b *Broker) register(w *waiter) (string, <-chan struct{}, error) {
 		return "", nil, ErrRevoked
 	case b.conn == nil:
 		return "", nil, ErrDisconnected
+	case w.speaks != nil && !w.speaks(b.sessionVersion):
+		return "", nil, ErrIDTokenUnsupported
 	}
 	b.nextID++
 	id := strconv.FormatUint(b.nextID, 36)
@@ -817,6 +855,10 @@ func (b *Broker) openSession(conn *websocket.Conn, live *liveness) {
 	b.conn = conn
 	b.live = live
 	b.session = make(chan struct{})
+	// This connection has said nothing yet. peerVersion keeps the last hello,
+	// which the resume in onConnect relies on; a gate that must hold for this
+	// connection reads sessionVersion instead.
+	b.sessionVersion = ""
 }
 
 // closeSession drops the connection and releases every waiter on it.
@@ -841,6 +883,7 @@ func (b *Broker) closeSession(conn *websocket.Conn) {
 	}
 	b.conn = nil
 	b.live = nil
+	b.sessionVersion = ""
 	session := b.session
 	b.session = closedChan()
 	b.waiters = map[string]*waiter{}

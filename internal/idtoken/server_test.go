@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,19 +22,32 @@ import (
 const audience = "https://broker.example/testflight"
 
 // issuer is a control plane that answers every request with a token naming
-// the run it was asked for, or with err.
+// the run it was asked for, or with err. It sent every run but those in
+// notSent. With hold set, it answers nothing until the question is withdrawn,
+// and reports how it was withdrawn on gaveUp.
 type issuer struct {
-	mu    sync.Mutex
-	asked []protocol.IDTokenRequest
-	err   error
+	mu      sync.Mutex
+	asked   []protocol.IDTokenRequest
+	err     error
+	notSent map[string]bool
+	hold    bool
+	gaveUp  chan error
 }
 
-func (f *issuer) IDToken(_ context.Context, runID, aud string) (string, time.Time, error) {
+func (f *issuer) Delivered(runID string) bool { return !f.notSent[runID] }
+
+func (f *issuer) IDToken(ctx context.Context, runID, aud string) (string, time.Time, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.asked = append(f.asked, protocol.IDTokenRequest{RunID: runID, Audience: aud})
-	if f.err != nil {
-		return "", time.Time{}, f.err
+	hold, err := f.hold, f.err
+	f.mu.Unlock()
+	if hold {
+		<-ctx.Done()
+		f.gaveUp <- ctx.Err()
+		return "", time.Time{}, ctx.Err()
+	}
+	if err != nil {
+		return "", time.Time{}, err
 	}
 	return jwt("jti-"+runID, aud), time.Now().Add(5 * time.Minute), nil
 }
@@ -132,9 +147,28 @@ func TestServer_NothingListensUntilTheFirstJobThatMayAsk(t *testing.T) {
 }
 
 func TestServer_AnAddressThatIsNotLoopbackIsRefused(t *testing.T) {
-	s := New(Options{Addr: "0.0.0.0:0"})
-	if _, err := s.Open(Job{RunID: "r1"}); err == nil {
+	s := New(Options{Addr: "0.0.0.0:0", Issuer: &issuer{}})
+	_, err := s.Open(Job{RunID: "r1"})
+	if err == nil {
 		t.Fatal("the endpoint bound every interface (INV-1)")
+	}
+	if errors.Is(err, ErrNotDelivered) {
+		t.Fatalf("refused for the wrong reason, so the address was never tried: %v", err)
+	}
+}
+
+func TestServer_ARunTheControlPlaneDidNotSendGetsNoTicket(t *testing.T) {
+	// A local client may queue a run and call its origin anything; only the
+	// control plane's own word that it sent the run opens a ticket.
+	s := newServer(t, &issuer{notSent: map[string]bool{"r_local": true}})
+	if _, err := s.Open(Job{RunID: "r_local"}); !errors.Is(err, ErrNotDelivered) {
+		t.Errorf("a run the control plane did not send: %v, want ErrNotDelivered", err)
+	}
+	if s.Addr() != "" {
+		t.Errorf("the endpoint started listening for a run it refused, at %s", s.Addr())
+	}
+	if _, err := New(Options{}).Open(Job{RunID: "r1"}); !errors.Is(err, ErrNotDelivered) {
+		t.Errorf("with no control plane at all: %v, want ErrNotDelivered", err)
 	}
 }
 
@@ -185,10 +219,19 @@ func TestServer_ARequestAfterTheJobEndsGets401(t *testing.T) {
 	if status, _ := get(t, withAudience(env, audience), env[TokenVar]); status != http.StatusOK {
 		t.Fatalf("while the job runs: %d", status)
 	}
-	if len(tk.Forbidden()) != 2 {
-		t.Errorf("the job holds %d values to keep out of artifacts, want its secret and its token", len(tk.Forbidden()))
+	held := tk.Forbidden()
+	if len(held) != 2 {
+		t.Errorf("the job holds %d values to keep out of artifacts, want its secret and its token", len(held))
 	}
 	tk.Close()
+	// What a scan already holds is its own copy: Close zeroes the ticket's,
+	// and an artifact of 64 NUL bytes is not the secret.
+	if string(held[0]) != env[TokenVar] {
+		t.Error("closing the job changed a value an artifact scan was already holding")
+	}
+	if tk.Forbidden() != nil {
+		t.Error("a job that has ended still reports values to look for")
+	}
 	before := l.text()
 	if status, _ := get(t, withAudience(env, audience), env[TokenVar]); status != http.StatusUnauthorized {
 		t.Errorf("after the job ended: %d, want 401", status)
@@ -240,12 +283,63 @@ func TestServer_NoAnswerFromTheControlPlaneIs503(t *testing.T) {
 	if !strings.Contains(l.text(), "not issued") {
 		t.Errorf("the job's log does not say: %q", l.text())
 	}
+}
 
-	none := newServer(t, nil)
-	tk2, _ := open(t, none, "r2")
-	defer tk2.Close()
-	if status, _ := get(t, withAudience(tk2.Env(), audience), tk2.Env()[TokenVar]); status != http.StatusServiceUnavailable {
-		t.Errorf("with no control plane: %d, want 503", status)
+func TestServer_ARefusalThatIsNotATokenDenialIs503(t *testing.T) {
+	// The control plane's gateway answers ok:false with no code when its own
+	// backend is down, and a code from elsewhere in the table says nothing
+	// about this token. @actions/core retries a 5xx and gives up on a 403, so
+	// neither may be a 403.
+	for name, code := range map[string]protocol.ErrorCode{"no code": "", "a code from elsewhere": protocol.ErrExecutor} {
+		t.Run(name, func(t *testing.T) {
+			s := newServer(t, &issuer{err: denied{code}})
+			tk, l := open(t, s, "r1")
+			defer tk.Close()
+			status, body := get(t, withAudience(tk.Env(), audience), tk.Env()[TokenVar])
+			if status != http.StatusServiceUnavailable {
+				t.Errorf("got %d %v, want 503", status, body)
+			}
+			if strings.Contains(l.text(), ": denied,") || !strings.Contains(l.text(), "not issued") {
+				t.Errorf("the job's log calls it a denial: %q", l.text())
+			}
+		})
+	}
+}
+
+func TestServer_AJobThatEndsWhileTheControlPlaneIsAskedWithdrawsTheQuestion(t *testing.T) {
+	iss := &issuer{hold: true, gaveUp: make(chan error, 1)}
+	s := newServer(t, iss)
+	tk, l := open(t, s, "r1")
+	env := tk.Env()
+
+	answered := make(chan int, 1)
+	go func() {
+		status, _ := get(t, withAudience(env, audience), env[TokenVar])
+		answered <- status
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(iss.requests()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the control plane was never asked")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	before := l.text()
+	tk.Close()
+
+	select {
+	case err := <-iss.gaveUp:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("the question ended with %v, want it withdrawn", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the job ended and the question to the control plane is still out")
+	}
+	if status := <-answered; status != http.StatusUnauthorized {
+		t.Errorf("the step got %d, want 401: its job has ended", status)
+	}
+	if l.text() != before {
+		t.Errorf("a line was written to the log of a job that has ended: %q", l.text())
 	}
 }
 
@@ -266,8 +360,17 @@ func TestServer_ADenialIs403NamingTheCodeAndWhatToChange(t *testing.T) {
 func TestServer_TheSecretAndEachTokenAreRegisteredBeforeTheyAreHandedOver(t *testing.T) {
 	var mu sync.Mutex
 	var registered []string
+	// received is set the moment the step sees the first byte of an answer.
+	// Registering waits a little and then looks: an endpoint that answered
+	// first would have been heard by then.
+	var received atomic.Bool
+	var early atomic.Bool
 	s := newServer(t, &issuer{})
 	tk, err := s.Open(Job{RunID: "r1", Register: func(v []byte) {
+		time.Sleep(50 * time.Millisecond)
+		if received.Load() {
+			early.Store(true)
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		registered = append(registered, string(v))
@@ -281,7 +384,28 @@ func TestServer_TheSecretAndEachTokenAreRegisteredBeforeTheyAreHandedOver(t *tes
 		t.Errorf("Open registered %d value(s), want the request secret before it returned", len(registered))
 	}
 	mu.Unlock()
-	_, body := get(t, withAudience(tk.Env(), audience), tk.Env()[TokenVar])
+
+	trace := &httptrace.ClientTrace{GotFirstResponseByte: func() { received.Store(true) }}
+	ctx := httptrace.WithClientTrace(t.Context(), trace)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, withAudience(tk.Env(), audience), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+tk.Env()[TokenVar])
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]string
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	_ = resp.Body.Close()
+
+	if !received.Load() {
+		t.Fatal("the trace never saw an answer, so proves nothing")
+	}
+	if early.Load() {
+		t.Error("the step had an answer before the token was registered with the job's redactor")
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(registered) != 2 || registered[1] != body["value"] {

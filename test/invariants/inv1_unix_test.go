@@ -113,7 +113,7 @@ func TestINV1_NoInboundListeners(t *testing.T) {
 // same rule by the same detector: found among this process's listening
 // sockets, and on loopback.
 func TestINV1_TheIdentityTokenEndpointListensOnLoopbackOnly(t *testing.T) {
-	srv := idtoken.New(idtoken.Options{})
+	srv := idtoken.New(idtoken.Options{Issuer: vouchingIssuer{}})
 	t.Cleanup(func() { _ = srv.Close(context.Background()) })
 	if srv.Addr() != "" {
 		t.Fatalf("the endpoint listens at %s before any job asked", srv.Addr())
@@ -384,4 +384,14 @@ func listening(fd int) (syscall.Sockaddr, bool) {
 	default:
 		return addr, true
 	}
+}
+
+// vouchingIssuer is a control plane that sent every run and is never asked:
+// the INV-1 test needs only the listener a job's ticket starts.
+type vouchingIssuer struct{}
+
+func (vouchingIssuer) Delivered(string) bool { return true }
+
+func (vouchingIssuer) IDToken(context.Context, string, string) (string, time.Time, error) {
+	return "", time.Time{}, errors.New("not asked in this test")
 }

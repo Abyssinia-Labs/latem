@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"errors"
 
 	"github.com/Abyssinia-Labs/latem/internal/idtoken"
 )
@@ -15,10 +16,12 @@ func (x *execution) asksForIDToken() bool {
 	return x.resolved != nil && x.resolved.Job != nil && x.resolved.Job.Permissions[idTokenScope] == "write"
 }
 
-// fromControlPlane reports a workflow job a control plane sent: not a
-// `latem try` trial, which made its own commit, and not a job `latem run`
-// asked for, which the control plane has no record of. The same test that
-// decides which jobs had tokens to lose in a restart (A75).
+// fromControlPlane reports a workflow job that says a control plane sent it:
+// not a `latem try` trial, which made its own commit, and not a job `latem
+// run` asked for, which the control plane has no record of. The same test that
+// decides which jobs had tokens to lose in a restart (A75). It is what the run
+// row claims, and a local client chooses its origin kind; the proof is the
+// remote broker's, asked by [idtoken.Server.Open].
 func (x *execution) fromControlPlane() bool {
 	return x.isWorkflowRun() && !x.run.IsLocal() && x.run.OriginKind != "cli"
 }
@@ -58,6 +61,11 @@ func (x *execution) openIDTokens() {
 		Note:     x.note,
 		Register: x.red.Register,
 	})
+	if errors.Is(err, idtoken.ErrNotDelivered) {
+		x.note(none + "the control plane did not send this run to this agent, so cannot vouch for it; " +
+			"only a workflow job the control plane sent may ask for an identity token (A121)")
+		return
+	}
 	if err != nil {
 		x.note(none+"the agent's identity token endpoint could not start: %v", x.redact(err.Error()))
 		return

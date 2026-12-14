@@ -33,6 +33,7 @@
 package idtoken
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -70,7 +71,14 @@ const secretBytes = 32
 // other is no answer.
 type Issuer interface {
 	IDToken(ctx context.Context, runID, audience string) (token string, expires time.Time, err error)
+	// Delivered reports whether the issuer's control plane sent the run to
+	// this agent. [Server.Open] refuses any other: a run a local client
+	// queued has nobody to vouch for it, whatever origin it claims.
+	Delivered(runID string) bool
 }
+
+// ErrNotDelivered is [Server.Open] for a run the control plane did not send.
+var ErrNotDelivered = errors.New("idtoken: the control plane did not send this run to this agent")
 
 // denial is an [Issuer] error that refuses.
 type denial interface {
@@ -136,6 +144,12 @@ type Ticket struct {
 	secret []byte
 	job    Job
 
+	// ctx ends when the job does, and with it any request still out to the
+	// control plane for this job: a job that has ended gets no token signed,
+	// audited or counted for it.
+	ctx    context.Context
+	cancel context.CancelFunc
+
 	mu     sync.Mutex
 	issued [][]byte
 	closed bool
@@ -147,6 +161,9 @@ func (s *Server) Open(job Job) (*Ticket, error) {
 	if err := protocol.ValidateID(job.RunID); err != nil {
 		return nil, err
 	}
+	if s.issuer == nil || !s.issuer.Delivered(job.RunID) {
+		return nil, ErrNotDelivered
+	}
 	addr, err := s.listen()
 	if err != nil {
 		return nil, err
@@ -155,11 +172,14 @@ func (s *Server) Open(job Job) (*Ticket, error) {
 	if _, err := rand.Read(raw); err != nil {
 		return nil, fmt.Errorf("idtoken: making a request secret: %w", err)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	t := &Ticket{
 		s:      s,
 		url:    "http://" + addr + Path + "?api-version=1",
 		secret: []byte(hex.EncodeToString(raw)),
 		job:    job,
+		ctx:    ctx,
+		cancel: cancel,
 	}
 	if job.Register != nil {
 		job.Register(t.secret)
@@ -167,6 +187,7 @@ func (s *Server) Open(job Job) (*Ticket, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
+		cancel()
 		return nil, errors.New("idtoken: the endpoint is closed")
 	}
 	s.tickets[t] = struct{}{}
@@ -179,13 +200,21 @@ func (t *Ticket) Env() map[string]string {
 }
 
 // Forbidden is what no artifact of the job may contain: its request secret
-// and every token issued to it (A121).
+// and every token issued to it (A121). They are copies, so a scan that
+// overlaps [Ticket.Close] still looks for the values and not for the zeroes
+// Close leaves behind. Nil once the job has ended.
 func (t *Ticket) Forbidden() [][]byte {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.closed {
+		return nil
+	}
 	out := make([][]byte, 0, len(t.issued)+1)
-	out = append(out, t.secret)
-	return append(out, t.issued...)
+	out = append(out, bytes.Clone(t.secret))
+	for _, v := range t.issued {
+		out = append(out, bytes.Clone(v))
+	}
+	return out
 }
 
 // Close forgets the job: its secret answers 401 from now on, and the tokens it
@@ -194,6 +223,7 @@ func (t *Ticket) Close() {
 	t.s.mu.Lock()
 	delete(t.s.tickets, t)
 	t.s.mu.Unlock()
+	t.cancel()
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -351,16 +381,30 @@ func (t *Ticket) serve(w http.ResponseWriter, r *http.Request) {
 		t.deny(w, audience, protocol.ErrIDTokenAudience, why+"; ask with &audience=<the verifier's audience>")
 		return
 	}
-	if t.s.issuer == nil {
-		t.unavailable(w, audience, "this agent has no control plane to ask")
+	// The control plane is asked only for a job still running, and the
+	// question ends when either the step stops waiting or the job ends.
+	t.mu.Lock()
+	closed := t.closed
+	t.mu.Unlock()
+	if closed {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"message": fmt.Sprintf(
+			"%s: the job has ended", protocol.ErrIDTokenUnknownJob)})
 		return
 	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	defer context.AfterFunc(t.ctx, cancel)()
 
-	token, expires, err := t.s.issuer.IDToken(r.Context(), t.job.RunID, audience)
+	token, expires, err := t.s.issuer.IDToken(ctx, t.job.RunID, audience)
 	if err != nil {
 		var d denial
-		if errors.As(err, &d) {
+		if errors.As(err, &d) && d.DenialCode().IDTokenDenial() {
 			t.deny(w, audience, d.DenialCode(), "")
+			return
+		}
+		if t.ctx.Err() != nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"message": fmt.Sprintf(
+				"%s: the job ended before the control plane answered", protocol.ErrIDTokenUnknownJob)})
 			return
 		}
 		t.unavailable(w, audience, err.Error())
@@ -406,9 +450,7 @@ func (t *Ticket) deny(w http.ResponseWriter, audience string, code protocol.Erro
 	if detail != "" {
 		msg = detail
 	}
-	if code != "" {
-		msg = fmt.Sprintf("%s: %s", code, msg)
-	}
+	msg = fmt.Sprintf("%s: %s", code, msg)
 	t.mu.Lock()
 	if !t.closed {
 		t.note("identity token for audience %q: denied, %s", audience, msg)
@@ -466,8 +508,6 @@ func Advice(code protocol.ErrorCode) string {
 		return "the job's environment no longer allows this ref, or is waiting for an approval it requires"
 	case protocol.ErrIDTokenLimit:
 		return "the job has had as many identity tokens as one job may; keep one for its five minutes"
-	case "":
-		return "the control plane refused without saying why"
 	}
 	return "the control plane refused"
 }
