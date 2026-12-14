@@ -17,7 +17,7 @@
 //     to RUNNER_SPEC §5 (INV-2), not a feature.
 //
 //   - Outbound — [Update], [LogFrame], [MachineHealth], [Resume],
-//     [PlanResult]. The agent
+//     [PlanResult], [IDTokenRequest]. The agent
 //     produces these. [LogFrame] in particular has already passed the
 //     redactor by the time it exists (INV-4); a frame that has been
 //     constructed is safe to transmit.
@@ -33,6 +33,15 @@
 // RUNNER_SPEC §10.
 //
 // Callers must not treat a successfully decoded [Command] as a safe one.
+//
+// # A reply that carries a credential
+//
+// Since 2.11 (A121) an [Ack] may carry an identity token, answering an
+// [IDTokenRequest] the agent sent for a job it is running. That is still a
+// reply and not a verb: the control plane sends only hello, command and ack,
+// and the command set is unchanged. [Ack.UnmarshalJSON] decodes strictly and
+// refuses a token on a refusal, a token without its expiry, and a token that
+// is not one printable word.
 package protocol
 
 // Version is the wire protocol version. An agent and a control plane
@@ -44,4 +53,4 @@ package protocol
 // older agents as a decode failure rather than as silence, which is the
 // trade this package makes deliberately: at a trust boundary, a loud refusal
 // beats a quiet misinterpretation.
-const Version = "2.10"
+const Version = "2.11"

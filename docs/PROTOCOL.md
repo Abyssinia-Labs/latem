@@ -208,7 +208,7 @@ payload field is populated, and it is the one matching `kind`.
 
 | Field | JSON | Type | Direction | Required |
 |---|---|---|---|---|
-| Kind | `kind` | string, one of nine below | both | **yes** |
+| Kind | `kind` | string, one of ten below | both | **yes** |
 | ID | `id` | string | both | when a reply is wanted — see §2.1 |
 | Version | `protocol_version` | string | both | stamped on every frame by `encode`; see §2.2 |
 | Hello | `hello` | object | server → agent | with `kind: "hello"` |
@@ -220,6 +220,7 @@ payload field is populated, and it is the one matching `kind`.
 | Heartbeat | `heartbeat` | object | agent → server | with `kind: "heartbeat"` |
 | Claim | `claim` | object | agent → server | with `kind: "claim"` |
 | Plan | `plan` | object | agent → server | with `kind: "plan"` — 2.0, A52 |
+| IDToken | `id_token` | object | agent → server | with `kind: "id_token"` — 2.11, A121 |
 
 All payload fields are `omitempty`. Unset fields are **absent**, not `null` —
 with the exceptions in §5.
@@ -227,8 +228,8 @@ with the exceptions in §5.
 ### 2.1 `id` — correlation
 
 The envelope carries the correlation identifier because `protocol.Ack` (added by
-amendment A18) carries only `{ok, run_id, code, error}` — enough to answer "did
-that work", not enough to answer "which of the three things outstanding for this
+amendment A18) carries only `{ok, run_id, code, error}`, and since 2.11 a token
+for an `id_token` request — enough to answer "did that work", not enough to answer "which of the three things outstanding for this
 run does this refer to". A log batch and a state report for one run can be in
 flight at once.
 
@@ -249,11 +250,12 @@ flight at once.
 | `logs` | **yes** | The ack advances the sink's resume point. |
 | `ack` | **yes** | Echoes the `id` of the `command` being answered. |
 | `plan` | **yes** | `ReportPlan` blocks on the answer. Nothing replays it: the control plane, which is waiting for it, asks again. |
+| `id_token` | **yes** | The answer is the token, or its denial (§4.10). Nothing replays it: an answer lost to a dropped link is an error to the job, which asks again. |
 
 ### 2.2 `protocol_version`
 
 `encode` sets `f.Version = protocol.Version` unconditionally, so **every frame
-in both directions carries it**. The current value is `"2.10"`.
+in both directions carries it**. The current value is `"2.11"`.
 
 **2.0 (amendment A52)** added the `plan` command and the `plan` frame that
 answers it, the workflow-run fields of `run` (§3.2), `update.outputs` (§4.2),
@@ -347,6 +349,19 @@ artifact stream it is answered on (§4.9). A 2.9 agent refuses a `fetch` as an
 unknown kind, so a control plane sends one only to an agent whose frames say
 2.10. A control plane answers a 2.10 agent's hello with 2.10.
 
+**2.11 (amendment A121)** added the agent's `id_token` frame (§4.10) and the two
+`ack` fields that answer it, `id_token` and `expires_at` (§3.3), with the
+`E_ID_TOKEN_*` codes that deny it. A job the agent is running asks for an
+identity token for one audience; the control plane checks the run and signs,
+and answers in the `ack`. The rule runs agent-first, as 2.2's did: **the agent
+sends `id_token` only to a control plane whose `hello` said 2.11 or later**,
+because an older one decodes the envelope strictly and would refuse the frame,
+and the job would wait for an answer that never comes. Before then the agent
+answers the job itself, without asking. A 2.10 agent refuses an `ack` carrying
+either field, but no control plane sends one except in answer to an `id_token`,
+which a 2.10 agent never sends. A control plane answers a 2.11 agent's hello
+with 2.11.
+
 The agent's own test control plane fails a test if an inbound frame arrives
 without it, so a server that omits it is non-conformant against the suite that
 exists.
@@ -378,7 +393,7 @@ refusal beats a quiet misinterpretation. Practically, for a control plane:
 
 ```
 server → agent:   hello   command   ack
-agent → server:   resume  update    logs   heartbeat   claim   ack   plan
+agent → server:   resume  update    logs   heartbeat   claim   ack   plan   id_token
 ```
 
 `frame.validate()` on the agent accepts **only** `hello`, `command`, and `ack`
@@ -386,6 +401,11 @@ from a control plane, and refuses everything else by name — "a control plane m
 not send a %q frame". A server echoing back a heartbeat or a resume is "either
 confused or probing, and neither deserves an answer". This server applies the
 mirror image.
+
+`id_token` (2.11, A121) is the agent's to send, like the others in the second
+row. A control plane never asks for a token and never sends one unasked: it
+answers the agent's request in an `ack`. The server's vocabulary is still
+`hello`, `command` and `ack`, and the command set is unchanged (INV-2).
 
 ---
 
@@ -610,8 +630,15 @@ answer does not come, ask again, here or of another machine with the repository.
 |---|---|---|---|
 | `ok` | bool | **yes** | No `omitempty` on the Go side, so `false` is present, not absent. |
 | `run_id` | string | no | Echo, for logging. |
-| `code` | string | no | One of §21's codes, set when `ok` is false. |
+| `code` | string | no | One of §21's codes, set when `ok` is false. For an `id_token`, one of the `E_ID_TOKEN_*` codes (§4.10). |
 | `error` | string | no | Human-facing, already redacted. |
+| `id_token` | string | no | 2.11, A121. The signed token answering an `id_token` frame: one printable word, at most 8192 bytes. **Only when `ok` is true, and always with `expires_at`.** |
+| `expires_at` | string, RFC 3339 | no | 2.11, A121. When the token stops being valid, its `exp`. **Only with `id_token`.** |
+
+The agent decodes an `ack` strictly (2.11): it refuses, as a malformed frame, an
+`ack` with `id_token` or `expires_at` and `ok: false`, one with either field and
+not the other, and one whose token is not one printable word. A refused `ack`
+answers nothing, so the request it was for times out.
 
 `ackReason` renders these as `error (code)`, `error`, `code`, or *"the control
 plane refused without saying why"*.
@@ -631,6 +658,10 @@ Per frame kind:
   lines are still in the run's log file on the machine. **The ack must not be
   sent until the frames are durable**, because `sink.ack` advances the resume
   point on receipt and drops everything at or below it from the buffer.
+- **`id_token`** — `ok: true` with `id_token` and `expires_at` is the token;
+  `ok: false` with an `E_ID_TOKEN_*` code is a denial, and the agent tells the
+  job which. Either is final for that request. No answer is not a denial: the
+  agent does not replay the request, and the job asks again (§4.10).
 
 An `ack` for an unknown `id` is discarded silently by `resolve`. An `ack` with an
 empty `id` is discarded.
@@ -1023,6 +1054,68 @@ The server closes with 1000 after `done`, once it has acknowledged every byte.
 It hashes what it receives and must not trust `done` alone. A stream that
 acknowledges nothing for 60 s is given up by the agent, and none lasts longer
 than 30 minutes.
+
+### 4.10 `id_token` (2.11, A121)
+
+```json
+{ "kind": "id_token", "id": "12", "protocol_version": "2.11",
+  "id_token": { "run_id": "r7k9m2p4q6r8s0t2",
+                "audience": "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/latem/providers/latem" } }
+```
+
+A job the agent is running asks for an identity token: an OIDC token, signed by
+the control plane, for **one** verifier. The job reaches the agent on loopback;
+the agent asks here, on the connection it already has. It is `protocol.IDTokenRequest`,
+decoded strictly.
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `run_id` | string | **yes** | The run the token is for, a workflow job this agent is running. Same validation as `run.id`. |
+| `audience` | string | **yes** | The verifier the token is for, its `aud`. Printable ASCII (space to `~`), at most 256 characters. No default: a request without one is refused. |
+
+**The job chooses the audience and nothing else.** There is no field for a claim,
+a lifetime or a second audience, and an unknown field fails the frame. Every
+claim the token carries is the control plane's own record of the run, never
+what a machine reports.
+
+**Rules for the agent.**
+
+- Send it only to a control plane whose `hello` said 2.11 or later
+  (`protocol.SupportsIDToken`). Before that hello, or after one that said less,
+  answer the job without asking.
+- Never replay it. It is not in `resume`, it is not re-sent on reconnect, and a
+  request whose answer was lost to a dropped link is an error to the job, which
+  asks again. A token is good for minutes; an old request answered late is worth
+  less than a fresh one.
+- Hold the token in memory only. Register it with the job's redactor before the
+  job sees it, and never write it to a log, an artifact or the database (INV-4).
+
+**The answer** is an `ack` echoing the `id` (§3.3): `ok: true` with `id_token`
+and `expires_at`, or `ok: false` with one of these codes. The control plane
+checks in this order and answers with the first that fails. The first two are
+the agent's own, decided before anything is sent; it uses them to tell the job
+why, and never receives them.
+
+| Code | Means |
+|---|---|
+| `E_ID_TOKEN_UNKNOWN_JOB` | The agent knows no running job for the request (agent). |
+| `E_ID_TOKEN_UNSUPPORTED` | The job cannot ask: not a control-plane workflow job, or not on the native executor (agent). |
+| `E_ID_TOKEN_AUDIENCE` | The audience is missing or malformed, or is not in the repository's allowlist for the job's environment. |
+| `E_ID_TOKEN_DISABLED` | Issuance is switched off, or there is no active signing key. |
+| `E_ID_TOKEN_MACHINE` | The machine token is invalid, revoked, or not this machine's. |
+| `E_ID_TOKEN_NOT_RUNNING` | The run does not exist, is on another machine, or is not `running`. |
+| `E_ID_TOKEN_NOT_WORKFLOW` | The run is not a workflow job of its workflow run's current attempt. |
+| `E_ID_TOKEN_TENANT` | The installation is missing, or not the run's tenant's. |
+| `E_ID_TOKEN_PERMISSION` | The job does not have `id-token: write`. |
+| `E_ID_TOKEN_FORK` | The event is a pull request from a fork. |
+| `E_ID_TOKEN_ENVIRONMENT` | The job's environment no longer allows its ref, or lacks an approval it requires. |
+| `E_ID_TOKEN_LIMIT` | The job has been issued as many tokens as one job may have. |
+
+**Why this is not a hole in INV-2.** The server still sends only `hello`,
+`command` and `ack`, and the command set is unchanged. An `ack` that carries a
+token answers a request this agent made, for a job it is running; with nobody
+waiting on its `id` it is discarded, as any `ack` is. A control plane cannot use
+it to start, change or name work.
 
 ## 5. Encoding traps
 

@@ -1,6 +1,11 @@
 package protocol
 
-import "time"
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"time"
+)
 
 // Update publishes a state transition. It is idempotent by (run id, state):
 // a broker receiving the same transition twice must treat the second as a
@@ -71,6 +76,58 @@ type Ack struct {
 	Code ErrorCode `json:"code,omitempty"`
 	// Error is human-facing, already redacted.
 	Error string `json:"error,omitempty"`
+
+	// IDToken and ExpiresAt answer an [IDTokenRequest] the agent sent (2.11,
+	// A121): the signed token, one printable word, and when it stops being
+	// valid. Both or neither, and only when OK is true; a refusal carries an
+	// E_ID_TOKEN_* code instead. The agent holds the token in memory only,
+	// registers it with the job's redactor and hands it to the job that
+	// asked. It never reaches a log, a file or a durable row.
+	IDToken   string     `json:"id_token,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+// Validate checks that an ack's fields agree: a token and its expiry come
+// together, only on an acceptance, and the token is one printable word of at
+// most [MaxIDTokenBytes].
+func (a Ack) Validate() error {
+	if a.IDToken == "" && a.ExpiresAt == nil {
+		return nil
+	}
+	switch {
+	case !a.OK:
+		return fmt.Errorf("protocol: an ack that refuses carries an id_token or expires_at")
+	case a.IDToken == "":
+		return fmt.Errorf("protocol: an ack carries expires_at and no id_token")
+	case a.ExpiresAt == nil:
+		return fmt.Errorf("protocol: an ack carries an id_token and no expires_at")
+	case !validIDToken(a.IDToken):
+		return fmt.Errorf("protocol: an ack's id_token is not one printable word of at most %d bytes",
+			MaxIDTokenBytes)
+	}
+	return nil
+}
+
+// UnmarshalJSON decodes strictly, as [Command.UnmarshalJSON] does: an unknown
+// field fails, and so does an ack whose fields disagree (see [Ack.Validate]).
+// An ack is a reply rather than a verb, but it is still read from outside the
+// trust boundary, and since 2.11 one of them carries a credential.
+func (a *Ack) UnmarshalJSON(b []byte) error {
+	type wire Ack
+
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+
+	var w wire
+	if err := dec.Decode(&w); err != nil {
+		return fmt.Errorf("protocol: decoding ack: %w", err)
+	}
+	ack := Ack(w)
+	if err := ack.Validate(); err != nil {
+		return err
+	}
+	*a = ack
+	return nil
 }
 
 // ArtifactRef describes an artifact without carrying it.

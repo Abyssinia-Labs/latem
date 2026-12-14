@@ -186,6 +186,8 @@ A `cancel` carries `{id, actor, reason}` and nothing executable. `reason` is dis
 
 A `fetch` carries `{id, run_id, path}` and asks for one artifact the agent itself reported (A120). The agent matches `(run_id, path)` exactly against its own artifacts table and opens only a regular file it finds there, under `artifacts/<run-id>/`; the path is never joined to anything before that match. It runs nothing, carries no address, and the file goes back on a connection the agent dials (INV-1).
 
+An `ack` may carry an identity token (A121). That is not a fifth kind: it answers an `id_token` request the agent itself sent, for a job it is running, and a control plane still sends only `hello`, `command` and `ack`. An `ack` with nobody waiting on it is discarded, so a control plane cannot use one to start, change or name work. A121 records the threat model.
+
 The agent resolves `job` against the registry it read from disk. An unknown name is rejected with `E_UNKNOWN_JOB` before any process starts.
 
 *Test:* fuzz every field of every command kind with hostile values, a fetch's path with traversals, absolute paths and paths the run did not report among them; assert no execution occurs outside the registry-declared command set, and assert the JSON decoder rejects any `kind` outside the closed set rather than defaulting.
@@ -1441,6 +1443,23 @@ Stable codes; the web app maps them to human copy, and they appear in `Update.Er
 `E_OOM` is new in amendment A116. A step the kernel killed for memory used to be `E_STEP`, "step exited 137", not retryable, which sent the author to their code when the machine was the problem. It is retryable because another machine may have the memory. Exit 137 alone is not enough: it is any SIGKILL. The docker executor takes the run container cgroup's `oom_kill` count, compared with the last time it looked, else the daemon's `State.OOMKilled`; a `uses: docker://` step's own container's `State.OOMKilled`. The native executor takes the `oom_kill` count of the agent's cgroup v2, read before the step and after; with no cgroup v2 to read (macOS) a 137 stays `E_STEP`. The run's error and the step's last log line read `out of memory on <machine> (<limit> limit, peak <peak>)`, each part left out when it is not known.
 
 Retryable errors are safe for the control plane to offer as a one-click retry. Non-retryable ones need a human or a commit.
+
+Twelve codes answer a request rather than end a run, and never appear in `Update.ErrorCode` either: they deny an identity token (A121), in the `code` of the `ack` that answers an `id_token` frame. The control plane checks in this order and answers with the first that fails; the first two are the agent's, decided before it asks.
+
+| Code | Decided by | Meaning |
+|---|---|---|
+| `E_ID_TOKEN_UNKNOWN_JOB` | agent | No running job made the request |
+| `E_ID_TOKEN_UNSUPPORTED` | agent | Not a control-plane workflow job, or not on the native executor |
+| `E_ID_TOKEN_AUDIENCE` | agent, control plane | Audience missing, not printable ASCII, over 256 characters, or not in the repository's allowlist for the job's environment |
+| `E_ID_TOKEN_DISABLED` | control plane | Issuance is off, or there is no active signing key |
+| `E_ID_TOKEN_MACHINE` | control plane | Machine token invalid, revoked, or not this machine's |
+| `E_ID_TOKEN_NOT_RUNNING` | control plane | The run does not exist, is on another machine, or is not `running` |
+| `E_ID_TOKEN_NOT_WORKFLOW` | control plane | Not a workflow job of its workflow run's current attempt |
+| `E_ID_TOKEN_TENANT` | control plane | The installation is missing, or not the run's tenant's |
+| `E_ID_TOKEN_PERMISSION` | control plane | The job does not have `id-token: write` |
+| `E_ID_TOKEN_FORK` | control plane | The event is a pull request from a fork |
+| `E_ID_TOKEN_ENVIRONMENT` | control plane | The job's environment no longer allows its ref, or lacks a required approval |
+| `E_ID_TOKEN_LIMIT` | control plane | The job has had as many tokens as one job may |
 
 One code never appears in `Update.ErrorCode` because it never belongs to a run: `E_AGENT_DOWN` is what a `latem run` that follows or waits exits with (exit 3) when no agent is listening (§7.3, A81). It is a CLI condition, not a run outcome. So is exit 4, `latem approve` with no terminal on stdin or stdout (A89), and `latem setup apply` naming an item that is a person's to do (A94).
 
@@ -5551,3 +5570,45 @@ socket for as long as a slow downloader takes, and a binary frame on it would br
 100 MB on its Free and Pro plans, and a WebSocket's messages are not capped that way. The acks keep
 a slow downloader from piling the file up in the control plane's memory.
 
+### Amendment from deploying without a stored key
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A121 | §5 INV-2, §21, PROTOCOL.md §2, §2.1, §2.2, §2.4, §3.3, §4.10 | **Protocol 2.11. A new agent-to-server frame, `id_token {run_id, audience}`, asks the control plane for an identity token for a job the agent is running: an OIDC token it signs, for exactly one audience. The control plane answers in the `ack` for that frame's `id`: `ok: true` with two new fields, `id_token`, one printable word of at most 8192 bytes, and `expires_at`, RFC 3339; or `ok: false` with one of twelve `E_ID_TOKEN_*` codes (§21). The two fields come together and only with `ok: true`, and the agent refuses an `ack` that breaks that as a malformed frame. `audience` is required, printable ASCII, at most 256 characters; the request has no other field, so a job chooses its audience and nothing else. The agent sends `id_token` only to a control plane whose `hello` said 2.11 or later, never replays it after a reconnect, and holds a token in memory only. The server's frames are still `hello`, `command` and `ack`, and the command set is unchanged** | LAT-42: deploying to Google Play from a Latem job meant a service account key in the job's secrets, which an organization policy (`iam.disableServiceAccountKeyCreation`) may forbid and which lives until somebody rotates it. GitHub-hosted jobs ask GitHub for an OIDC token and trade it at Google's STS through Workload Identity Federation; a Latem job had nothing to ask. latem-cloud already holds everything a verifier should trust about the job (the repository, ref, commit, workflow, job, environment and attempt it dispatched), so it is the issuer. This amendment is the wire; the agent's side (LAT-47) and the issuer's checks (LAT-46) build on it |
+
+**The threat model (§5).** INV-2 bounds what a control plane can make an agent do, and this
+amendment adds nothing to that. The server's vocabulary stays `hello`, `command` and `ack`, and the
+inbound command set stays `run`, `cancel`, `plan` and `fetch`. An `ack` carrying a token answers a
+request the agent itself made, for a job it is running; an `ack` whose `id` nobody is waiting on is
+discarded, as any is. So a hostile control plane can do two things with this frame: refuse a token,
+which costs the job its deploy, or hand the job a token that is not genuine, which the verifier the
+job presents it to refuses, because the verifier checks the signature against the issuer's
+published keys and not against anything the agent says. Neither starts, changes or names work.
+
+What flows the other way is narrower still. The request carries a run id the control plane gave
+the agent and an audience the job chose. It carries no claim: every claim in a token is read from
+the control plane's own record of the run, never from what a machine reports, because a machine is
+its owner's and is not trusted to describe its own work. Whoever controls a machine can obtain a
+token for any job running on it, as with a GitHub self-hosted runner; trust policies therefore pin
+the tenant, the repository's numeric id, the ref and the environment, and the control plane signs
+only for a run that is `running` on that machine, with `id-token: write`, for an audience on the
+repository's allowlist.
+
+**INV-4.** A token is a credential. The agent keeps it in memory, registers it with the job's
+redactor before the job sees it, and never writes it to a log, an artifact or `state.db`. Nothing
+replays the request, so no copy waits in a buffer for a reconnect.
+
+**Why the answer rides in an `ack`.** The alternatives were a fifth inbound command, which INV-2
+exists to make expensive and which would let a control plane push a credential nobody asked for,
+or a token minted ahead with the `run` command, which would fix the audience before the job could
+name it and keep a credential alive for the whole of a long job. An answer to the agent's own
+request is neither.
+
+**Why it is never replayed.** A token lives five minutes. A request whose answer was lost to a
+dropped link fails at once, and the job, which retries, asks again on the next connection. A
+replayed request answered late would hand the job a token it may no longer be waiting for.
+
+**Why 2.11 first at the control plane.** A 2.10 control plane decodes the envelope strictly and
+would refuse the frame as an unknown field, and the job would wait for an answer that never comes.
+So the control plane is upgraded first, as for 2.2's fields, and the agent asks only one whose
+`hello` said 2.11 (`protocol.SupportsIDToken`).
