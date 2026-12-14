@@ -103,6 +103,12 @@ type controlPlane struct {
 
 	// artifact answers the agent's artifact streams (A120), when set.
 	artifact http.HandlerFunc
+
+	// idTokens are the id_token frames the agent sent (A121), and
+	// answerIDToken decides each answer: the ack, or ok false to send none.
+	// Unset answers every one with a denial, E_ID_TOKEN_DISABLED.
+	idTokens      []protocol.IDTokenRequest
+	answerIDToken func(conn *websocket.Conn, req protocol.IDTokenRequest) (protocol.Ack, bool)
 }
 
 type recordedUpdate struct {
@@ -354,6 +360,21 @@ func (cp *controlPlane) handle(conn *websocket.Conn, data []byte) {
 		cp.notify()
 		cp.push(conn, frame{Kind: kindAck, ID: f.ID, Ack: &protocol.Ack{OK: true}})
 
+	case kindIDToken:
+		cp.mu.Lock()
+		cp.idTokens = append(cp.idTokens, *f.IDToken)
+		answer := cp.answerIDToken
+		cp.mu.Unlock()
+		cp.notify()
+		ack := protocol.Ack{Code: protocol.ErrIDTokenDisabled}
+		send := true
+		if answer != nil {
+			ack, send = answer(conn, *f.IDToken)
+		}
+		if send {
+			cp.push(conn, frame{Kind: kindAck, ID: f.ID, Ack: &ack})
+		}
+
 	case kindAck:
 		// The agent's answer to a command this control plane sent.
 		cp.mu.Lock()
@@ -480,6 +501,20 @@ func (cp *controlPlane) ThrowUpdates(n int) {
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
 	cp.throwUpdates = n
+}
+
+// AnswerIDTokens sets how each id_token frame is answered (A121).
+func (cp *controlPlane) AnswerIDTokens(fn func(conn *websocket.Conn, req protocol.IDTokenRequest) (protocol.Ack, bool)) {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	cp.answerIDToken = fn
+}
+
+// IDTokenRequests is every id_token frame the agent sent.
+func (cp *controlPlane) IDTokenRequests() []protocol.IDTokenRequest {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	return append([]protocol.IDTokenRequest(nil), cp.idTokens...)
 }
 
 // Thrown is how many update frames went unanswered so.
@@ -815,6 +850,11 @@ type harnessOptions struct {
 	throwUpdates int
 	// artifacts is what a fetch opens (A120).
 	artifacts ArtifactSource
+	// idTokenTimeout overrides [DefaultIDTokenTimeout] (A121).
+	idTokenTimeout time.Duration
+	// hello is what the control plane says first, set before the broker
+	// dials it.
+	hello *helloFrame
 }
 
 func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
@@ -826,6 +866,9 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 
 	cp := newControlPlane(t, ho.token)
 	cp.ThrowUpdates(ho.throwUpdates)
+	if ho.hello != nil {
+		cp.SetHello(ho.hello)
+	}
 	db := ho.db
 	if db == nil {
 		db = newStore(t)
@@ -850,6 +893,7 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 		Backoff:        DefaultBackoff,
 		PingInterval:   ho.pingEvery,
 		RequestTimeout: ho.reqTimeout,
+		IDTokenTimeout: ho.idTokenTimeout,
 		Logger:         logger,
 		sleep:          clock.sleep,
 		// A fixed midpoint makes the schedule assertable. The dithering itself

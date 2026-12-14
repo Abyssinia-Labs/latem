@@ -36,6 +36,10 @@ const (
 	kindClaim     frameKind = "claim"
 	// kindPlan answers a plan command (A52).
 	kindPlan frameKind = "plan"
+	// kindIDToken asks for an identity token for a job this agent is running
+	// (2.11, A121). Sent only to a control plane whose hello said 2.11, and
+	// answered by an ack that carries the token or a denial.
+	kindIDToken frameKind = protocol.IDTokenFrameKind
 
 	// Either direction: a reply, never a verb.
 	kindAck frameKind = "ack"
@@ -74,15 +78,16 @@ type frame struct {
 	// that diagnosable rather than mysterious.
 	Version string `json:"protocol_version,omitempty"`
 
-	Hello     *helloFrame             `json:"hello,omitempty"`
-	Command   *protocol.Command       `json:"command,omitempty"`
-	Ack       *protocol.Ack           `json:"ack,omitempty"`
-	Resume    *protocol.Resume        `json:"resume,omitempty"`
-	Update    *updateFrame            `json:"update,omitempty"`
-	Logs      []protocol.LogFrame     `json:"logs,omitempty"`
-	Heartbeat *protocol.MachineHealth `json:"heartbeat,omitempty"`
-	Claim     *claimRequest           `json:"claim,omitempty"`
-	Plan      *protocol.PlanResult    `json:"plan,omitempty"`
+	Hello     *helloFrame              `json:"hello,omitempty"`
+	Command   *protocol.Command        `json:"command,omitempty"`
+	Ack       *protocol.Ack            `json:"ack,omitempty"`
+	Resume    *protocol.Resume         `json:"resume,omitempty"`
+	Update    *updateFrame             `json:"update,omitempty"`
+	Logs      []protocol.LogFrame      `json:"logs,omitempty"`
+	Heartbeat *protocol.MachineHealth  `json:"heartbeat,omitempty"`
+	Claim     *claimRequest            `json:"claim,omitempty"`
+	Plan      *protocol.PlanResult     `json:"plan,omitempty"`
+	IDToken   *protocol.IDTokenRequest `json:"id_token,omitempty"`
 }
 
 // helloFrame is the control plane's first message. It is how a machine learns
@@ -159,6 +164,12 @@ func decode(data []byte) (frame, error) {
 // agent's own outbound vocabulary, and a server echoing one back — a heartbeat,
 // a resume — is either confused or probing, and neither deserves an answer.
 func (f frame) validate() error {
+	if f.IDToken != nil {
+		// The request is this agent's alone. A control plane that sends one
+		// back, on any kind, is echoing or probing, and its frame is refused
+		// whole rather than read around the field (A121).
+		return fmt.Errorf("remote: a control plane may not send an %s payload", kindIDToken)
+	}
 	switch f.Kind {
 	case kindCommand:
 		if f.Command == nil {

@@ -163,6 +163,12 @@ func (r *recorder) maybeAck(ctx context.Context, conn *websocket.Conn, data []by
 	}
 	switch env.Kind {
 	case "claim", "update", "logs", "plan":
+	case "id_token":
+		// A denial: the token itself is the control plane's to sign, and a
+		// refusal is as much an answer (A121).
+		ack := fmt.Sprintf(`{"kind":"ack","id":%q,"protocol_version":"2.11","ack":{"ok":false,"code":"E_ID_TOKEN_PERMISSION"}}`, env.ID)
+		_ = conn.Write(ctx, websocket.MessageText, []byte(ack))
+		return
 	default:
 		return // resume, heartbeat and ack want no answer (PROTOCOL §2.1)
 	}

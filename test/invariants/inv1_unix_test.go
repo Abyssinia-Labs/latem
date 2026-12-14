@@ -30,6 +30,7 @@ import (
 
 	"github.com/Abyssinia-Labs/latem/internal/agent"
 	"github.com/Abyssinia-Labs/latem/internal/config"
+	"github.com/Abyssinia-Labs/latem/internal/idtoken"
 )
 
 // TestINV1_NoInboundListeners — the agent only makes outbound connections.
@@ -93,8 +94,59 @@ func TestINV1_NoInboundListeners(t *testing.T) {
 	if !sawUnix {
 		t.Error("the agent's own Unix socket was not among the listening sockets; the enumeration missed it")
 	}
+	// The identity token endpoint (A121) is loopback too, and the loop above
+	// holds it to that; this agent has no control plane, so it has none.
+	if a.IDTokenAddr() != "" {
+		t.Errorf("an agent with no control plane listens for identity token requests on %s", a.IDTokenAddr())
+	}
 	if a.MetricsAddr() != "" && !sawMetrics {
 		t.Errorf("the loopback metrics listener on %s was not enumerated", a.MetricsAddr())
+	}
+}
+
+// TestINV1_TheIdentityTokenEndpointListensOnLoopbackOnly — the second
+// loopback listener (A121).
+//
+// A job asks the agent for an identity token on 127.0.0.1, at a port the
+// kernel picks when the first job that may ask begins. It is the only inbound
+// surface the agent added since §20's metrics endpoint, and it is held to the
+// same rule by the same detector: found among this process's listening
+// sockets, and on loopback.
+func TestINV1_TheIdentityTokenEndpointListensOnLoopbackOnly(t *testing.T) {
+	srv := idtoken.New(idtoken.Options{})
+	t.Cleanup(func() { _ = srv.Close(context.Background()) })
+	if srv.Addr() != "" {
+		t.Fatalf("the endpoint listens at %s before any job asked", srv.Addr())
+	}
+	ticket, err := srv.Open(idtoken.Job{RunID: "r_inv1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ticket.Close()
+
+	port := portOf(srv.Addr())
+	seen := false
+	for _, l := range listeners(t) {
+		var ip net.IP
+		var p int
+		switch addr := l.addr.(type) {
+		case *syscall.SockaddrInet4:
+			ip, p = net.IP(addr.Addr[:]), addr.Port
+		case *syscall.SockaddrInet6:
+			ip, p = net.IP(addr.Addr[:]), addr.Port
+		default:
+			continue
+		}
+		if p != port {
+			continue
+		}
+		seen = true
+		if !ip.IsLoopback() {
+			t.Errorf("the identity token endpoint listens on %v:%d, which is not loopback (INV-1)", ip, p)
+		}
+	}
+	if !seen {
+		t.Errorf("the identity token endpoint on %s was not enumerated", srv.Addr())
 	}
 }
 

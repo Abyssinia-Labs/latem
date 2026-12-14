@@ -203,6 +203,9 @@ type Options struct {
 	CommandBuffer    int
 	RequestTimeout   time.Duration
 	HandshakeTimeout time.Duration
+	// IDTokenTimeout bounds one identity token request (A121). Zero means
+	// [DefaultIDTokenTimeout].
+	IDTokenTimeout time.Duration
 
 	// PingInterval is how often the connection is pinged; twice it is the
 	// silence after which the connection is given up, and every frame's write
@@ -247,6 +250,8 @@ type Broker struct {
 	backoff    Backoff
 	reqTimeout time.Duration
 	handshake  time.Duration
+	// idTokenTimeout is [Options.IDTokenTimeout].
+	idTokenTimeout time.Duration
 	// pingEvery and silence are A98's: how often the connection is pinged, and
 	// how long it may go without a frame or a pong — which is also how long one
 	// frame may take to write.
@@ -330,6 +335,9 @@ func Open(opts Options) (*Broker, error) {
 	if opts.HandshakeTimeout <= 0 {
 		opts.HandshakeTimeout = DefaultHandshakeTimeout
 	}
+	if opts.IDTokenTimeout <= 0 {
+		opts.IDTokenTimeout = DefaultIDTokenTimeout
+	}
 	if opts.PingInterval <= 0 {
 		opts.PingInterval = DefaultPingInterval
 	}
@@ -350,31 +358,32 @@ func Open(opts Options) (*Broker, error) {
 	}
 
 	b := &Broker{
-		url:        opts.URL,
-		tokenFile:  opts.TokenFile,
-		st:         opts.Store,
-		artifacts:  opts.Artifacts,
-		streams:    make(chan struct{}, MaxArtifactStreams),
-		queueTTL:   opts.QueueTTL,
-		mode:       opts.LogMode,
-		maxBuffer:  opts.MaxBufferBytes,
-		backoff:    opts.Backoff.orDefault(),
-		reqTimeout: opts.RequestTimeout,
-		handshake:  opts.HandshakeTimeout,
-		pingEvery:  opts.PingInterval,
-		silence:    2 * opts.PingInterval,
-		log:        opts.Logger,
-		sleep:      opts.sleep,
-		jitter:     opts.jitter,
-		now:        opts.now,
-		cmds:       make(chan protocol.Command, opts.CommandBuffer),
-		done:       make(chan struct{}),
-		machineID:  opts.MachineID,
-		session:    closedChan(),
-		waiters:    map[string]*waiter{},
-		sinks:      map[string]*sink{},
-		pending:    map[string][]protocol.Update{},
-		owedRing:   make(chan struct{}, 1),
+		url:            opts.URL,
+		tokenFile:      opts.TokenFile,
+		st:             opts.Store,
+		artifacts:      opts.Artifacts,
+		streams:        make(chan struct{}, MaxArtifactStreams),
+		queueTTL:       opts.QueueTTL,
+		mode:           opts.LogMode,
+		maxBuffer:      opts.MaxBufferBytes,
+		backoff:        opts.Backoff.orDefault(),
+		reqTimeout:     opts.RequestTimeout,
+		handshake:      opts.HandshakeTimeout,
+		idTokenTimeout: opts.IDTokenTimeout,
+		pingEvery:      opts.PingInterval,
+		silence:        2 * opts.PingInterval,
+		log:            opts.Logger,
+		sleep:          opts.sleep,
+		jitter:         opts.jitter,
+		now:            opts.now,
+		cmds:           make(chan protocol.Command, opts.CommandBuffer),
+		done:           make(chan struct{}),
+		machineID:      opts.MachineID,
+		session:        closedChan(),
+		waiters:        map[string]*waiter{},
+		sinks:          map[string]*sink{},
+		pending:        map[string][]protocol.Update{},
+		owedRing:       make(chan struct{}, 1),
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

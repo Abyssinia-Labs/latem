@@ -144,6 +144,13 @@ type Job struct {
 	// secrets it reads and the variables it sees (A50). Excluded from
 	// decoding: jobs.yaml has no environments.
 	Environment string `json:"-"`
+	// Permissions are a workflow job's token scopes, as its plan has them:
+	// the job's own permissions:, else its workflow's — through each caller,
+	// for a called workflow's job — else GitHub's restricted default (A52,
+	// A82). The run reads one: `id-token: write` is what lets a job ask for an
+	// identity token (A121), which the control plane checks again against its
+	// own record. Nil for a jobs.yaml job. Excluded from decoding.
+	Permissions map[string]string `json:"-"`
 	// Notes are things the compiler read and did not act on, for the run log
 	// (A50): a workflow's permissions and concurrency, until workflow runs
 	// can honour them. Excluded from decoding.
