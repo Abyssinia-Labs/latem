@@ -699,8 +699,7 @@ func (b *Broker) reply(ctx context.Context, id string, ack protocol.Ack) {
 // [Broker.keepalive]. This one catches what that cannot: a far side that still
 // sends but no longer reads, whose buffer this side fills until a write
 // blocks. A frame that cannot be written in that time ends the connection, as
-// silence does; when the caller's own context ends first the write is merely
-// abandoned, as it always was.
+// silence does.
 func (b *Broker) send(ctx context.Context, f frame) error {
 	return b.sendOnSession(ctx, nil, f)
 }
@@ -708,10 +707,40 @@ func (b *Broker) send(ctx context.Context, f frame) error {
 // sendOnSession is [Broker.send], held to one session when session is not
 // nil: if the connection that session belongs to has gone, the frame is not
 // sent on its successor, and the error is [ErrDisconnected].
+//
+// The caller's context decides whether the frame is written, never how the
+// write ends. coder/websocket closes the whole connection when the context of
+// a write ends while that write holds the connection, and its lock is a
+// select that can take the connection with a context that has already ended.
+// So a caller's context reached the library as this one's deadline, and any
+// caller with a short one could cut the link for every run on the machine:
+// the heartbeat loop gives each beat one interval and spends some of it
+// gathering the health, and on a loaded runner a beat now and then reached
+// the write with its deadline passing. The connection closed, the log said
+// only "use of closed network connection", and whatever was in flight was
+// replayed on the next one.
+//
+// Now a caller waits for [Broker.writer] for as long as its context allows,
+// and gives up there with nothing written. A frame that has the writer is
+// written to the end under the silence window alone, and its caller waits for
+// it: a frame is never abandoned halfway, and none goes out after its caller
+// was told it did not.
 func (b *Broker) sendOnSession(ctx context.Context, session <-chan struct{}, f frame) error {
 	data, err := encode(f)
 	if err != nil {
 		return err
+	}
+
+	select {
+	case b.writer <- struct{}{}:
+	case <-ctx.Done():
+		return fmt.Errorf("remote: writing %s frame: %w", f.Kind, ctx.Err())
+	}
+	defer func() { <-b.writer }()
+	// A select picks at random between cases that are both ready, so the
+	// writer may have been taken for a caller that had already given up.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("remote: writing %s frame: %w", f.Kind, err)
 	}
 
 	b.mu.Lock()
@@ -725,11 +754,10 @@ func (b *Broker) sendOnSession(ctx context.Context, session <-chan struct{}, f f
 		return ErrDisconnected
 	}
 
-	start := time.Now()
-	wctx, cancel := context.WithTimeout(ctx, b.silence)
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.silence)
 	defer cancel()
 	if err := conn.Write(wctx, websocket.MessageText, data); err != nil {
-		if ctx.Err() == nil && time.Since(start) >= b.silence {
+		if wctx.Err() != nil {
 			b.giveUp(conn, live,
 				fmt.Sprintf("could not write a frame to the control plane in %s, reconnecting", b.silence),
 				"kind", f.Kind)

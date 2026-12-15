@@ -284,6 +284,10 @@ type Broker struct {
 	conn      *websocket.Conn
 	// live is conn's liveness (A98), published and retired with it.
 	live *liveness
+	// writer holds a token while a frame is being written. A caller waits for
+	// it only as long as its own context allows; a frame that has it is
+	// written to the end. See [Broker.sendOnSession].
+	writer chan struct{}
 	// session is closed when the current connection ends. Waiters select on it
 	// so a partition unblocks them instead of holding them for RequestTimeout.
 	session chan struct{}
@@ -402,6 +406,7 @@ func Open(opts Options) (*Broker, error) {
 		sinks:          map[string]*sink{},
 		pending:        map[string][]protocol.Update{},
 		owedRing:       make(chan struct{}, 1),
+		writer:         make(chan struct{}, 1),
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
