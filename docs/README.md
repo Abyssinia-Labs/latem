@@ -16,6 +16,7 @@ visitor should not have to guess which one a file is addressing.
 | [`deploy.md`](deploy.md) | The ordered runbook for bringing up a Mac from scratch. Start here if you have hardware and want it building |
 | [`ios.md`](ios.md) | The iOS pipeline: signing, the keychain under launchd, App Store Connect, and the failure table for each |
 | [`android.md`](android.md) | The Android pipeline: the JDK, the SDK, and signing for Play |
+| [`oidc.md`](oidc.md) | Identity tokens: deploying with no stored key. The claims, Google Workload Identity Federation for Play, the allowlist, rotation and revocation, and a verifier for your own broker |
 
 The [README](../README.md) is the quickstart, from install to a first green
 run. [`examples/`](../examples/) has two projects that have been taken to a

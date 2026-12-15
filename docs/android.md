@@ -15,6 +15,11 @@
 > Console's API-access flow has been restructured and most instructions for it
 > are stale, and a service account key may be blocked by an organization policy
 > that has nothing to do with Play.
+>
+> **§2 now leads with a keyless setup (2026-12-14), which has not met Google
+> yet.** Uploading through Workload Identity Federation, with no service
+> account key, ran against local fakes of Google only; LAT-49 is the real run.
+> The keyed path beside it is the one verified on 2026-08-11.
 
 Android is the easier platform, and it is worth being clear about why: it runs
 in a **container** on the Linux runner (`runs_on: [linux, docker]`), so there is
@@ -89,7 +94,7 @@ Required by the job, per §18.2:
 | `ANDROID_KEYSTORE_PASSWORD` | keystore password |
 | `ANDROID_KEY_ALIAS` | key alias inside the keystore |
 | `ANDROID_KEY_PASSWORD` | password for that alias |
-| `PLAY_SERVICE_ACCOUNT_JSON` | Play Developer API service account key |
+| `PLAY_SERVICE_ACCOUNT_JSON` | Play Developer API service account key. **Keyed path only**: a keyless job has none, and `build.sh` refuses both (§2) |
 
 Verify the decode before spending 25 minutes on a build that cannot be signed —
 a base64 copy-paste that lost a trailing newline is the common case:
@@ -102,22 +107,87 @@ keytool -list -keystore release.jks -storepass "$PW" -alias upload
 
 ## 2. The Play service account
 
-Two-sided, and the second side is the one everyone forgets.
+Two-sided, and the second side is the one everyone forgets: a service account
+in Google Cloud, and the same address invited in Play Console. What differs is
+how a job proves it is that account.
 
-**Google Cloud side.** Create a service account, create a JSON key, download it.
-This part gives you a file and a feeling of completion.
+**Keyless is the default.** The job's identity token from latem-cloud is
+traded through Google's Workload Identity Federation for the service
+account's short-lived token, so no key exists to leak, to rotate, or to be
+blocked by policy. **A key is the fallback**, for a job that cannot have an
+identity token.
 
-**Play console side.** Users and permissions → invite the service account's
-email address → grant **Release manager** (or at minimum "Manage testing track
-releases") for the app. Without this, the key authenticates fine and every API
-call returns a permission error, which reads like a broken key and is not one.
+| | Keyless (default) | Key (fallback) |
+|---|---|---|
+| What is stored | Nothing. The auth step's file lives for the job, and holds no key | `PLAY_SERVICE_ACCOUNT_JSON`, until someone rotates it |
+| `iam.disableServiceAccountKeyCreation` | Stays on | Has to be overridden for the project |
+| Which jobs | A GitHub workflow job on a native runner, on a branch or tag ([`oidc.md` §3](oidc.md#3-what-is-not-supported)) | Any, including `.latem/jobs.yaml`, containers and `latem try` |
+| Run end to end | **Not yet against Google** (LAT-49) | Yes, 2026-08-11 |
+
+### Keyless
+
+[`oidc.md`](oidc.md) has every command; in order:
+
+1. **Google Cloud**: a workload identity pool, an OIDC provider whose issuer
+   is `https://token.latem.dev` and whose condition pins your tenant, the
+   repository's id, `refs/heads/main` and the environment; a service account
+   with **no key**; and a binding that lets the repository act as it
+   ([§5](oidc.md#5-google-workload-identity-federation)).
+2. **Play Console**: invite the service account, [below](#play-console-side).
+3. **latem-cloud**: put the provider's audience,
+   `https://iam.googleapis.com/projects/NUMBER/locations/global/workloadIdentityPools/latem/providers/latem`,
+   on the repository's Identity tokens list for the environment
+   ([§6](oidc.md#6-the-repositorys-allowlist)). The `https://` form, as the
+   auth action asks for it.
+4. **The workflow**: `id-token: write`, `environment: staging`, and
+   `google-github-actions/auth` before the build
+   ([§7](oidc.md#7-a-minimal-workflow);
+   [`examples/android-native/.github/workflows/play-internal.yml`](../examples/android-native/.github/workflows/play-internal.yml)).
+
+`ci/android/build.sh` uploads keyless when the auth step has set
+`GOOGLE_APPLICATION_CREDENTIALS`, handing that file to `fastlane supply
+--json_key` as it is: fastlane 2.237.0 reads an `external_account` file and
+makes the trade itself. It **refuses to run with `PLAY_SERVICE_ACCOUNT_JSON`
+set as well**, because with both nobody could say which identity uploaded, and
+a job that deploys keyless should not hold the key it is meant to retire.
+Once a keyless run has reached the track, delete the key in Google Cloud and
+the secret here.
+
+The keyless job is a GitHub workflow, not `.latem/jobs.yaml`: a registry job
+has no `permissions:` and nothing latem-cloud can vouch for, so the
+`android-release` job in the example's registry stays keyed.
+
+### With a key
+
+**Google Cloud side.** Create a service account, create a JSON key, download
+it. This part gives you a file and a feeling of completion.
 
 ```bash
 bundle exec fastlane run validate_play_store_json_key \
   json_key:~/keys/play-service-account.json
 ```
 
-Four things that will otherwise cost you a scheduling surprise, two of them
+The JSON key is multi-line. Same warning as the iOS `.p8`: §16 registers every
+individual line of a multi-line secret with the redactor, because registering
+only the whole value redacts nothing when the value never appears on one line.
+
+A key may be refused by policy, not by Play: `An Organization Policy that
+blocks service accounts key creation has been enforced` comes from Google
+Cloud's `iam.disableServiceAccountKeyCreation`, which is enforced by default
+on new organizations. Nothing about the message mentions Play, and it is the
+first wall a new org hits. Overriding it per project works; the keyless path
+does not need to.
+
+### Play Console side
+
+Users and permissions → invite the service account's email address → grant
+**Release manager** (or at minimum "Manage testing track releases") for the
+app. Without this, the credential authenticates fine and every API call
+returns a permission error, which reads like a broken key or a broken
+federation setup and is neither. It is the same step for both paths: Play
+knows the account by its address, and does not care how a job proved it.
+
+Three things that will otherwise cost you a scheduling surprise, two of them
 contradicting advice you will find repeated everywhere:
 
 - ~~**The first upload of an app must be manual.**~~ **Not observed.** The
@@ -130,37 +200,47 @@ contradicting advice you will find repeated everywhere:
   in `examples/android-native/.latem/jobs.yaml` deliberately offers only
   `internal`/`alpha`/`beta` as enum values. A production rollout is a human
   decision made in the console, not a CI input.
-- **A service account key may be refused by policy, not by Play.**
-  `An Organization Policy that blocks service accounts key creation has been
-  enforced` comes from Google Cloud's `iam.disableServiceAccountKeyCreation`,
-  which is enforced by default on new organizations. Override it per project,
-  create the key, then re-enable it. Nothing about the message mentions Play,
-  and it is the first wall a new org hits.
 - **Play Console's API-access flow has been restructured, so most instructions
   for it are stale** — including, for a while, this document's. There is no "API
   access" page and `/developers/<id>/api-access` redirects to the app list. The
   flow verified on **2026-08-11**: create any Cloud project, enable the Google
-  Play Android Developer API, create a service account, download a JSON key,
-  then **Play Console → Users and permissions → Invite new users** with that
-  service account's address. Anything here reproducing a vendor's web UI needs
-  the date it was checked beside it.
+  Play Android Developer API, create a service account (with a JSON key, on the
+  keyed path), then **Play Console → Users and permissions → Invite new users**
+  with that service account's address. Anything here reproducing a vendor's web
+  UI needs the date it was checked beside it.
 
-The JSON key is multi-line. Same warning as the iOS `.p8`: §16 registers every
-individual line of a multi-line secret with the redactor, because registering
-only the whole value redacts nothing when the value never appears on one line.
-
-To check both sides without spending a build:
+### Checking both sides
 
 ```console
 $ latem store check ~/src/myapp --platform android
 ```
 
-It reads the package from `app.json`, opens the keystore with keytool, trades the
-service account's key for a token, and reads the last release on the internal
-track (`--track` for another). A key Google refuses and an invite that has not
-landed fail differently, and each names its fix. It reads the track with
+It reads the package from `app.json`, opens the keystore with keytool, gets a
+token for the service account, and reads the last release on the internal
+track (`--track` for another). It reads the track with
 `applications.tracks.releases.list` and never opens an edit, because a new edit
 invalidates one a running `supply` upload holds, so it is safe beside a build.
+
+Which credential it uses follows the environment it runs in:
+
+- **`GOOGLE_APPLICATION_CREDENTIALS`** naming the auth step's
+  `external_account` file, as in a step after `google-github-actions/auth`: it
+  asks the agent for the job's identity token, trades it at Google's STS, and
+  acts as the service account the file names. Each link that can break fails
+  with its own fix: the agent's `E_ID_TOKEN_*` code, STS refusing the token
+  (the provider's issuer or condition), or a missing
+  `roles/iam.workloadIdentityUser` binding.
+- **`GOOGLE_OAUTH_ACCESS_TOKEN`**: an access token with the `androidpublisher`
+  scope, used as it is. It wins over the file.
+- Otherwise **`PLAY_SERVICE_ACCOUNT_JSON`**, traded for a token. A key Google
+  refuses and an invite that has not landed fail differently, and each names
+  its fix.
+
+A key and a keyless credential together fail the check, as they fail
+`build.sh`. A `GOOGLE_APPLICATION_CREDENTIALS` of another kind, a gcloud login
+or a key file, is not read: the key this command reads is
+`PLAY_SERVICE_ACCOUNT_JSON`. Nothing it prints contains a key, a token or the
+request secret.
 
 ---
 
@@ -261,6 +341,11 @@ occur.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `supply` fails: package not found | Play has never seen this package | Upload one `.aab` manually in the console first (§2) |
+| `build.sh`: `both PLAY_SERVICE_ACCOUNT_JSON and GOOGLE_APPLICATION_CREDENTIALS are set` | The job has the auth step and still holds the key | Keyless: drop the secret from the job. Keyed: drop the auth step (§2) |
+| The auth step, or `validate_play_store_json_key`, gets `403` with `E_ID_TOKEN_AUDIENCE` | The provider's audience is not on the repository's Identity tokens list for this environment, or is there in the `//iam.googleapis.com/…` form | Add the `https://iam.googleapis.com/…` form ([`oidc.md` §6](oidc.md#6-the-repositorys-allowlist)) |
+| STS refuses the token *(inferred)* | The provider's issuer is not `https://token.latem.dev`, or its attribute condition does not admit this tenant, repository id, ref or environment, or the job names no environment | [`oidc.md` §5](oidc.md#5-google-workload-identity-federation); `latem store check` in the job names the link |
+| `iam.serviceAccounts.getAccessToken` denied *(inferred)* | No `roles/iam.workloadIdentityUser` binding for this repository on the service account | [`oidc.md` §5](oidc.md#5-google-workload-identity-federation), the binding |
+| Play API: `Request had insufficient authentication scopes` | An access token from the auth step with its default scope, cloud-platform | `access_token_scopes: https://www.googleapis.com/auth/androidpublisher` ([`oidc.md` §7](oidc.md#7-a-minimal-workflow)) |
 | API auth succeeds, every call is `403` | Service account not granted access **in the Play console** | §2, Play console side |
 | Play rejects the `.aab`: wrong certificate fingerprint | Signed with a debug key, or the wrong keystore | `jarsigner -verify -verbose:summary app.aab` before uploading |
 | `keytool` fails on the decoded keystore | base64 lost a newline, or the wrong variable was set | Re-encode with `base64 -i … \| tr -d '\n'` |
@@ -281,6 +366,7 @@ occur.
 
 ## See also
 
+- [`oidc.md`](./oidc.md) — identity tokens, and the keyless Play setup
 - [`ios.md`](./ios.md) — the harder platform
 - [`testing.md`](./testing.md) — the manual matrix
 - `examples/expo-app/ci/android/build.sh` — the (unverified) script

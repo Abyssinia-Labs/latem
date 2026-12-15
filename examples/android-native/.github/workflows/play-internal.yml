@@ -1,0 +1,81 @@
+# Keyless upload to the Play internal track (LAT-48, docs/oidc.md).
+#
+# Written as if this example were its own repository, so paths are relative to
+# examples/android-native. GitHub does not run workflows below the repository
+# root, so in this repository it is an example to copy, not a live workflow.
+#
+# NOT YET RUN AGAINST GOOGLE (LAT-49). Each piece has been checked on its own:
+# the agent hands this job ACTIONS_ID_TOKEN_REQUEST_URL and _TOKEN (LAT-47),
+# fastlane 2.237.0's supply uploaded with the auth step's file against local
+# fakes of Google, and latem store check reads the track with it in tests.
+#
+# The machine needs, in config.toml (docs/oidc.md, "The machine"):
+#
+#   [actions]
+#   allowed = ["google-github-actions/auth"]
+#   allow_unisolated = true   # identity tokens reach native jobs only
+#
+# and latem-cloud needs the provider's audience on this repository's identity
+# token allowlist, for environment staging:
+#
+#   https://iam.googleapis.com/projects/NUMBER/locations/global/workloadIdentityPools/latem/providers/latem
+
+name: Play internal
+
+on: workflow_dispatch
+
+jobs:
+  play-internal:
+    runs-on: [self-hosted, macos]
+    # The trust condition in Google pins this environment, and the token only
+    # carries it when the job names it. Give staging an approval rule in
+    # latem-cloud: whoever can run this job can upload as the service account.
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Before the auth step: a checkout after it would delete the credentials
+      # file the auth step writes into the workspace.
+      - uses: actions/checkout@v4
+
+      # Pinned to a commit, as [actions] require_pinned asks; this is v2.1.13.
+      # It asks the agent for an identity token for
+      # https://iam.googleapis.com/<provider>, trades it once to prove the
+      # setup, and writes gha-creds-*.json into the workspace for the steps
+      # below. Its post step deletes that file at the end of the job.
+      - id: auth
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed
+        with:
+          workload_identity_provider: projects/NUMBER/locations/global/workloadIdentityPools/latem/providers/latem
+          service_account: play-uploader@PROJECT.iam.gserviceaccount.com
+
+      - name: Install
+        run: ./ci/install.sh
+
+      # GOOGLE_APPLICATION_CREDENTIALS comes from the auth step. No
+      # PLAY_SERVICE_ACCOUNT_JSON: build.sh refuses to run with both.
+      - name: Build and upload
+        run: ./ci/android/build.sh internal
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+      # Read the track back with the same keyless credential, without opening
+      # an edit. It fails the job when Google refuses the credential, or when a
+      # key is still stored for this repository; it prints the newest version
+      # code on the track, and warns if that release is not yet published.
+      - name: Verify the release
+        run: latem store check --app . --package com.abyssinialabs.latemexample --platform android --track internal --env staging
+
+      # Only the bundle. The workspace also holds gha-creds-*.json until the
+      # post step runs, so never upload the workspace, or a glob that could
+      # reach it; the agent refuses an artifact that contains the job's
+      # request secret or a token it was given.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-aab
+          path: build/app.aab
+          retention-days: 7

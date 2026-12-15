@@ -59,6 +59,19 @@ type fakeAppStores struct {
 	tokenBody   string
 	playStatus  int
 	playBody    string
+	// playRefusal replaces the body of a playStatus refusal.
+	playRefusal string
+	// playAuth is the Authorization the last Play request carried.
+	playAuth string
+
+	// The keyless trade (store_keyless_test.go): the agent's loopback
+	// endpoint, Google's STS and IAM Credentials. Zero status is a yes.
+	sourceStatus int
+	sourceBody   string
+	stsStatus    int
+	stsBody      string
+	iamStatus    int
+	iamBody      string
 }
 
 func healthyStores() *fakeAppStores {
@@ -149,6 +162,12 @@ func (f *fakeAppStores) apple(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeAppStores) google(w http.ResponseWriter, r *http.Request) {
 	f.note(r)
+	if f.keyless(w, r) {
+		return
+	}
+	f.mu.Lock()
+	f.playAuth = r.Header.Get("Authorization")
+	f.mu.Unlock()
 	if r.URL.Path == "/token" {
 		if f.tokenStatus != 0 {
 			w.WriteHeader(f.tokenStatus)
@@ -160,7 +179,11 @@ func (f *fakeAppStores) google(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.playStatus != 0 {
 		w.WriteHeader(f.playStatus)
-		_, _ = w.Write([]byte(`{"error":{"status":"PERMISSION_DENIED","message":"The caller does not have permission"}}`))
+		body := f.playRefusal
+		if body == "" {
+			body = `{"error":{"status":"PERMISSION_DENIED","message":"The caller does not have permission"}}`
+		}
+		_, _ = w.Write([]byte(body))
 		return
 	}
 	_, _ = w.Write([]byte(f.playBody))
@@ -211,6 +234,9 @@ type storeHarness struct {
 	stores *fakeAppStores
 	fake   *fakeSecrets
 	cmds   map[string]fakeCmd
+	// environ is the process environment the check sees, for a keyless Play
+	// credential; empty, it sees none.
+	environ map[string]string
 }
 
 func newStoreHarness(t *testing.T) *storeHarness {
@@ -232,6 +258,7 @@ func newStoreHarness(t *testing.T) *storeHarness {
 	t.Cleanup(apple.Close)
 	t.Cleanup(google.Close)
 	d.newAppStore = func() *appstore.Client { return &appstore.Client{BaseURL: apple.URL, HTTP: apple.Client()} }
+	env := map[string]string{}
 
 	return &storeHarness{
 		storeChecker: &storeChecker{
@@ -242,13 +269,19 @@ func newStoreHarness(t *testing.T) *storeHarness {
 			},
 			where: dir, repoKey: "app", track: "internal",
 			newPlay: func() *playstore.Client {
-				return &playstore.Client{BaseURL: google.URL, TokenURL: google.URL + "/token", HTTP: google.Client()}
+				return &playstore.Client{
+					BaseURL: google.URL, TokenURL: google.URL + "/token",
+					STSURL: google.URL + "/sts", IAMCredentialsURL: google.URL,
+					HTTP: google.Client(),
+				}
 			},
+			getenv:          func(name string) string { return env[name] },
+			readCredentials: playstore.ReadCredentialsFile,
 			readUploadKey: func(context.Context, []byte, []byte, string) (playstore.UploadKey, error) {
 				return playstore.UploadKey{Expires: storeTestNow.AddDate(20, 0, 0)}, nil
 			},
 		},
-		stores: stores, fake: fake, cmds: cmds,
+		stores: stores, fake: fake, cmds: cmds, environ: env,
 	}
 }
 

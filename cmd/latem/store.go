@@ -40,11 +40,12 @@ const (
 const storeMatchPassword = "MATCH_PASSWORD" //nolint:gosec // a secret's name, not a secret
 
 // The secrets a store job reads, by the names docs/android.md uses. A check
-// never prints a value, and resolves one only to use it.
+// never prints a value, and resolves one only to use it. The service account
+// key is one of them only when no keyless credential is in the environment
+// (docs/oidc.md).
 var (
 	storeAndroidSecrets = []string{
 		"ANDROID_KEYSTORE_B64", "ANDROID_KEYSTORE_PASSWORD", "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD",
-		playstore.SecretServiceAccount,
 	}
 	// A Keychain item holds about 1,950 bytes of value through `security -i`,
 	// and these two are usually more.
@@ -100,6 +101,14 @@ store. app.config.ts is code, which latem does not run: give --bundle-id and
   Android  the secrets by name; the upload key's password, alias and expiry,
            read with keytool; the service account; and the last release on
            the track
+
+Google is asked with PLAY_SERVICE_ACCOUNT_JSON, a service account key, unless
+the environment holds a keyless credential, as a workflow step after
+google-github-actions/auth does: GOOGLE_OAUTH_ACCESS_TOKEN, an access token
+with the androidpublisher scope, or GOOGLE_APPLICATION_CREDENTIALS naming an
+external_account file, whose identity token is traded at Google's STS for the
+service account it names. A key and a keyless credential together fail: say
+which identity the check is about by removing one (docs/oidc.md).
 
 A date warns inside 30 days and fails inside 7. Secrets are looked up as a run
 looks them up: the repository's and environment's, then the repository's, then
@@ -262,6 +271,10 @@ type storeChecker struct {
 	platform string
 
 	newPlay func() *playstore.Client
+	// getenv and readCredentials find a keyless Play credential: seams, as a
+	// test must not depend on the environment it runs in.
+	getenv          func(string) string
+	readCredentials func(path string) ([]byte, error)
 	// readUploadKey is a seam: keytool is not on a test machine, and a test
 	// must not depend on the host having a JDK.
 	readUploadKey func(ctx context.Context, keystoreB64, password []byte, alias string) (playstore.UploadKey, error)
@@ -275,7 +288,9 @@ func newStoreChecker(project storeProject, tree storeTree, f storeCheckFlags) *s
 	return &storeChecker{
 		doctor: d, project: project, where: tree.where, repoKey: tree.repoKey, slug: tree.slug,
 		env: f.env, track: f.track, platform: f.platform,
-		newPlay: func() *playstore.Client { return &playstore.Client{HTTP: httpClient} },
+		newPlay:         func() *playstore.Client { return &playstore.Client{HTTP: httpClient} },
+		getenv:          os.Getenv,
+		readCredentials: playstore.ReadCredentialsFile,
 		readUploadKey: func(ctx context.Context, keystoreB64, password []byte, alias string) (playstore.UploadKey, error) {
 			keytool := playstore.FindKeytool(d.sys.Getenv("JAVA_HOME"), playstore.DefaultKegRoots(), d.sys.LookPath)
 			return playstore.ReadUploadKey(ctx, keytool, keystoreB64, password, alias)
@@ -714,11 +729,175 @@ func appleRefused(id, title string, err error) check {
 // --------------------------------------------------------------- Android
 
 func (s *storeChecker) checkAndroid(ctx context.Context, chain secretResolver) []check {
+	keyless, broken := s.keylessPlay()
+	names := storeAndroidSecrets
+	if keyless == nil && broken == nil {
+		names = append(slices.Clip(names), playstore.SecretServiceAccount)
+	}
 	out := []check{
-		s.checkNames(ctx, chain, "store.android.secrets", storeAndroidSecrets),
+		s.checkNames(ctx, chain, "store.android.secrets", names),
 		s.checkUploadKey(ctx, chain),
 	}
+	switch {
+	case broken != nil:
+		return append(out, *broken)
+	case keyless != nil:
+		return append(out, s.askPlayKeyless(ctx, chain, keyless)...)
+	}
 	return append(out, s.askPlay(ctx, chain)...)
+}
+
+// playKeyless is a Play credential with no key behind it: what
+// google-github-actions/auth leaves a job (docs/oidc.md).
+type playKeyless struct {
+	// token is an access token from GOOGLE_OAUTH_ACCESS_TOKEN, or "".
+	token string
+	// account is the external_account file GOOGLE_APPLICATION_CREDENTIALS
+	// names, when there is no token.
+	account *playstore.ExternalAccount
+}
+
+// keylessPlay finds a keyless credential in the environment. A token wins
+// over a file: a step that was handed one meant it. A
+// GOOGLE_APPLICATION_CREDENTIALS that names no readable file, or a file of
+// another type (a gcloud login, a key), is not one and says nothing: the key
+// this command reads is PLAY_SERVICE_ACCOUNT_JSON. An external_account file it
+// cannot use fails, since the person meant it.
+func (s *storeChecker) keylessPlay() (*playKeyless, *check) {
+	const id, title = "store.android.account", "service account"
+	if value := s.getenv(playstore.EnvAccessToken); value != "" {
+		token, err := playstore.ParseAccessToken(value)
+		if err != nil {
+			c := fail(id, title, playstore.EnvAccessToken+": "+err.Error()).
+				withManual("Pass the auth step's access_token output alone: " +
+					playstore.EnvAccessToken + ": ${{ steps.auth.outputs.access_token }}")
+			return nil, &c
+		}
+		return &playKeyless{token: token}, nil
+	}
+	path := s.getenv(playstore.EnvCredentials)
+	if path == "" {
+		return nil, nil
+	}
+	data, err := s.readCredentials(path)
+	if err != nil || !playstore.IsExternalAccount(data) {
+		return nil, nil
+	}
+	account, err := playstore.ParseExternalAccount(data)
+	if err != nil {
+		c := fail(id, title, playstore.EnvCredentials+" ("+path+"): "+err.Error()).
+			withNotes("It should be the file google-github-actions/auth wrote, with workload_identity_provider " +
+				"and service_account set; docs/oidc.md has the step.")
+		return nil, &c
+	}
+	return &playKeyless{account: account}, nil
+}
+
+// askPlayKeyless is askPlay with no key: the credential is the auth step's.
+func (s *storeChecker) askPlayKeyless(ctx context.Context, chain secretResolver, k *playKeyless) []check {
+	const accountID, accountTitle = "store.android.account", "service account"
+	const trackID = "store.android.track"
+	trackTitle := "track " + s.track
+
+	from := playstore.EnvAccessToken
+	if k.token == "" {
+		from = playstore.EnvCredentials
+	}
+	// A key as well leaves it unclear which identity this check speaks for,
+	// and ci/android/build.sh refuses the same pair.
+	if value, err := chain.Resolve(ctx, playstore.SecretServiceAccount); err == nil {
+		value.Zero()
+		return []check{fail(accountID, accountTitle, fmt.Sprintf("both %s and %s are set, so which identity "+
+			"this would check is unclear", playstore.SecretServiceAccount, from)).
+			withManual("To check the keyless setup, remove " + playstore.SecretServiceAccount + " from the secrets " +
+				"this machine resolves for the repository; to check the key, run this where " + from + " is not set").
+			withNotes("A repository that deploys keyless should not also hold a key: the key outlives every " +
+				"job, and retiring it is what keyless deploys are for.")}
+	}
+
+	client := s.newPlay()
+	token, who := k.token, ""
+	var out []check
+	if k.account != nil {
+		who = k.account.ServiceAccount
+		var err error
+		token, err = client.FederatedToken(ctx, k.account)
+		if err != nil {
+			return []check{s.federationRefused(accountID, accountTitle, k.account, err)}
+		}
+		out = append(out, pass(accountID, accountTitle, fmt.Sprintf("%s, through workload identity provider %s, "+
+			"no key", who, k.account.Provider())))
+	} else {
+		out = append(out, pass(accountID, accountTitle, "an access token from "+playstore.EnvAccessToken+
+			", no key; Google answers for it below"))
+	}
+
+	releases, err := client.Releases(ctx, token, s.project.pkg, s.track)
+	if err != nil {
+		var refused *playstore.Error
+		if !errors.As(err, &refused) {
+			return append(out, skip(trackID, trackTitle, "could not reach Google: "+firstLineOf(err.Error())))
+		}
+		if refused.ScopeInsufficient() {
+			return append(out, fail(trackID, trackTitle, "Google refused: "+refused.Error()).
+				withManual("Ask the auth step for the Play scope: access_token_scopes: "+
+					"https://www.googleapis.com/auth/androidpublisher").
+				withNotes("google-github-actions/auth asks for cloud-platform by default, which the Play "+
+					"Developer API does not accept."))
+		}
+		if k.token != "" && refused.Status == http.StatusUnauthorized {
+			return append(out, fail(trackID, trackTitle, "Google refused the access token: "+refused.Error()).
+				withNotes("An access token from the auth step lives an hour (access_token_lifetime), and is "+
+					"meant for the job that asked for it."))
+		}
+		return append(out, s.playRefused(trackID, trackTitle, who, refused))
+	}
+	return append(out, s.lastRelease(trackID, trackTitle, releases))
+}
+
+// federationRefused says which link of the keyless chain broke: the job's
+// identity token, Google's trust in it, or the service account's binding.
+func (s *storeChecker) federationRefused(id, title string, a *playstore.ExternalAccount, err error) check {
+	var source *playstore.SourceError
+	if errors.As(err, &source) {
+		c := fail(id, title, fmt.Sprintf("the job's identity token was refused at %s: %s", a.SourceHost, source.Error()))
+		if source.Status == http.StatusUnauthorized {
+			return c.withNotes("The job's request secret is not known there: the job has ended, or this is " +
+				"not the job the auth step ran in. Run the check as a step of that job.")
+		}
+		return c.withNotes("An E_ID_TOKEN_* code names the check that refused; docs/oidc.md lists them. The " +
+			"usual one is E_ID_TOKEN_AUDIENCE: add https://iam.googleapis.com/" + a.Provider() +
+			" to the repository's identity token audiences in latem-cloud.")
+	}
+	var refused *playstore.Error
+	if !errors.As(err, &refused) {
+		return skip(id, title, "could not reach Google: "+firstLineOf(err.Error()))
+	}
+	if storeNotAnswering(refused.Status) {
+		return warn(id, title, "Google did not answer: "+refused.Error())
+	}
+	switch refused.Step {
+	case playstore.StepExchange:
+		return fail(id, title, "Google's STS refused the job's identity token: "+refused.Error()).
+			withManual("Check provider " + a.Provider() + ": its issuer is the Latem issuer, and its attribute " +
+				"condition admits this job's tenant, repository id, ref and environment").
+			withNotes("docs/oidc.md has the provider's setup and the claims a condition can read.")
+	case playstore.StepImpersonate:
+		return fail(id, title, fmt.Sprintf("Google would not let the federated identity act as %s: %s",
+			a.ServiceAccount, refused.Error())).
+			withManual("gcloud iam service-accounts add-iam-policy-binding " + a.ServiceAccount +
+				" --role=roles/iam.workloadIdentityUser --member=principalSet://iam.googleapis.com/" +
+				poolOf(a.Provider()) + "/attribute.repository_id/<repository id>")
+	}
+	return fail(id, title, "Google refused: "+refused.Error())
+}
+
+// poolOf is a provider's pool: projects/N/locations/global/workloadIdentityPools/P.
+func poolOf(provider string) string {
+	if i := strings.Index(provider, "/providers/"); i >= 0 {
+		return provider[:i]
+	}
+	return provider
 }
 
 func (s *storeChecker) checkUploadKey(ctx context.Context, chain secretResolver) check {
@@ -798,6 +977,9 @@ func (s *storeChecker) askPlay(ctx context.Context, chain secretResolver) []chec
 
 func (s *storeChecker) playRefused(id, title, email string, refused *playstore.Error) check {
 	pkg := s.project.pkg
+	if email == "" {
+		email = "the service account the token is for"
+	}
 	switch refused.Status {
 	case http.StatusForbidden, http.StatusUnauthorized, http.StatusNotFound:
 		return fail(id, title, "Google refused: "+refused.Error()).

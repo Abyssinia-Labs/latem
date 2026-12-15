@@ -8,7 +8,7 @@ a reference.
 | | What it is | What it produces |
 |---|---|---|
 | [`ios-native/`](ios-native/) | A plain Xcode application. No Expo, no hosted account, no framework in the critical path | `ios-smoke` builds a simulator `.app`; `ios-release` signs an `.ipa` and uploads it to TestFlight |
-| [`android-native/`](android-native/) | A plain Gradle application | `android-smoke` builds a debug APK; `android-release` signs an `.aab` for Play |
+| [`android-native/`](android-native/) | A plain Gradle application | `android-smoke` builds a debug APK; `android-release` signs an `.aab` for Play with a service account key. `.github/workflows/play-internal.yml` uploads the same bundle with no key, through an identity token ([`docs/oidc.md`](../docs/oidc.md); not yet run against Google) |
 | [`tart/`](tart/) | A script that builds a Tart base image | A VM image for the Tart executor, which is deferred to v2 |
 
 ## How to read one
