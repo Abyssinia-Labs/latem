@@ -1107,7 +1107,7 @@ why, and never receives them.
 | `E_ID_TOKEN_NOT_WORKFLOW` | The run is not a workflow job of its workflow run's current attempt. |
 | `E_ID_TOKEN_TENANT` | The installation is missing, or not the run's tenant's. |
 | `E_ID_TOKEN_PERMISSION` | The job does not have `id-token: write`. |
-| `E_ID_TOKEN_FORK` | The event is a pull request from a fork. |
+| `E_ID_TOKEN_FORK` | The event is a pull request, from a fork or not, or the ref is neither a branch nor a tag. |
 | `E_ID_TOKEN_ENVIRONMENT` | The job's environment no longer allows its ref, or lacks an approval it requires. |
 | `E_ID_TOKEN_LIMIT` | The job has been issued as many tokens as one job may have. |
 

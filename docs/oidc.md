@@ -1,16 +1,15 @@
 # Identity tokens: deploying with no stored key
 
-> **Status, 2026-12-14: built, not yet run against a real provider.** The
-> agent's side (A121, LAT-47), the issuer and its checks in latem-cloud
-> (LAT-45, LAT-46) and the Play path in `examples/android-native` (LAT-48) are
-> merged and tested offline. The issuer is not switched on in production
-> yet: `token.latem.dev` has to be attached and keys set
-> ([latem-cloud `docs/oidc-keys.md`][keys]). The Google side below is written
-> from Google's documentation and from the source of
-> `google-github-actions/auth@v2` and fastlane 2.237.0, and was run against
-> local fakes of Google, never against a Google project. LAT-49 is that run.
-> Steps nobody has run against Google are marked *(unverified)*. Correct them
-> from that run, not from here.
+> **Status, 2026-12-15: run against Google (LAT-49).** The agent's side
+> (A121, LAT-47), the issuer and its checks in latem-cloud (LAT-45, LAT-46)
+> and the Play path (LAT-48) are live at `token.latem.dev`. Tsedal's staging
+> Android build uploads to Play's internal track with no key, through this
+> page's §5 setup, and its `play-access.yml` opens and deletes a Play edit the
+> same way in a second, to check the trust after changing either side. That
+> run confirmed the refusals in §11's last table, `--no-disabled`, and the
+> laptop path in §7. Steps still marked *(unverified)* were not exercised:
+> the tsedal project already had its APIs on, it has no organization policy,
+> and Latem refuses a job with no environment before Google sees it.
 
 A workflow job that declares `id-token: write` can ask latem-cloud for a
 short-lived OIDC token that says which job it is. A provider that trusts the
@@ -373,8 +372,11 @@ GOOGLE_OAUTH_ACCESS_TOKEN="$(curl -sf -X POST \
 
 The request and its `accessToken` answer are as Google's reference for
 [`generateAccessToken`][gat] gives them; `gcloud auth print-access-token` has
-only `--lifetime` ([reference][pat]). *(unverified: run against a real
-project.)*
+only `--lifetime` ([reference][pat]). Run against Tsedal's project, the token
+opened an edit and read the internal track. Owning the project is not enough:
+without Token Creator on the service account itself, IAM Credentials answers
+`403 IAM_PERMISSION_DENIED` for `iam.serviceAccounts.getAccessToken`, and a
+new grant took about two minutes to apply.
 
 [gat]: https://cloud.google.com/iam/docs/reference/credentials/rest/v1/projects.serviceAccounts/generateAccessToken
 [pat]: https://cloud.google.com/sdk/gcloud/reference/auth/print-access-token
@@ -432,9 +434,8 @@ gcloud iam service-accounts remove-iam-policy-binding \
 There is no `providers disable` command: `--disabled` on
 [`update-oidc`][upd] is how, and Google's page says a disabled provider
 exchanges nothing while tokens it already gave out keep working. The same
-command with `--no-disabled` turns it back on *(unverified: the reference
-lists only `--disabled`. If gcloud refuses `--no-disabled`, the provider's REST
-`patch` with `updateMask=disabled` and `{"disabled": false}` should do it.)* A service account access token already issued lives
+command with `--no-disabled` turns it back on. Both took effect by the next
+job: a disabled provider's exchange fails at STS with `invalid_target`. A service account access token already issued lives
 until it expires, an hour at most; Play Console → Users and permissions can
 remove the service account outright.
 
@@ -543,6 +544,16 @@ reference.
 | `E_ID_TOKEN_ENVIRONMENT` | The environment's rules do not allow the ref, or approval is missing | Approve the job, or deploy from an allowed ref |
 | `E_ID_TOKEN_AUDIENCE` (not allowed) | The audience is not on the repository's allowlist for the job's environment | [§6](#6-the-repositorys-allowlist); the message says which |
 | `E_ID_TOKEN_LIMIT` | The job has had 20 tokens | Ask once per use, not in a loop |
+
+**Past Latem, at Google.** A token Latem gave out can still be refused. These
+are the answers seen in LAT-49's run; the auth step prints them.
+
+| What | Google's answer |
+|---|---|
+| The provider's condition is not met: another ref, environment or repository | STS `unauthorized_client`: the credential is rejected by the attribute condition |
+| The provider is disabled, deleted or misnamed | STS `invalid_target`: the target service indicated by the audience is invalid |
+| An access token with only `cloud-platform` (the action's default) | Play `403` on the first call. Ask for `androidpublisher` in `access_token_scopes` |
+| A person without Token Creator on the service account, from a laptop | IAM Credentials `403 IAM_PERMISSION_DENIED`, `iam.serviceAccounts.getAccessToken` |
 
 ---
 

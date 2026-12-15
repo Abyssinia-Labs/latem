@@ -90,7 +90,9 @@ const (
 	ErrIDTokenTenant ErrorCode = "E_ID_TOKEN_TENANT"
 	// ErrIDTokenPermission is a job without `id-token: write`.
 	ErrIDTokenPermission ErrorCode = "E_ID_TOKEN_PERMISSION"
-	// ErrIDTokenFork is an event that is a pull request from a fork.
+	// ErrIDTokenFork is a job of a pull request, a fork's or the repository's
+	// own, or at a ref that is neither a branch nor a tag. The name is older
+	// than the rule.
 	ErrIDTokenFork ErrorCode = "E_ID_TOKEN_FORK"
 	// ErrIDTokenEnvironment is a job whose environment's rules no longer
 	// allow its ref, or that lacks an approval its environment requires.
