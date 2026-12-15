@@ -503,7 +503,7 @@ func Advice(code protocol.ErrorCode) string {
 	case protocol.ErrIDTokenPermission:
 		return "the job does not have id-token: write; add `permissions: id-token: write` to the job or its workflow"
 	case protocol.ErrIDTokenFork:
-		return "a pull request from a fork cannot have an identity token"
+		return "a pull request's job cannot have an identity token (a fork's never, the repository's own not yet), nor a job at a ref that is neither a branch nor a tag; deploy from a push, a tag or a dispatch"
 	case protocol.ErrIDTokenEnvironment:
 		return "the job's environment no longer allows this ref, or is waiting for an approval it requires"
 	case protocol.ErrIDTokenLimit:
