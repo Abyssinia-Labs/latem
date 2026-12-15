@@ -95,6 +95,13 @@ type controlPlane struct {
 	stalls    int
 	// pings counts the pings this control plane answered.
 	pings int
+	// pauseNext makes the connection that reads the next frame stop reading
+	// until [controlPlane.ResumeReading]: a control plane that is slow rather
+	// than gone. Unlike a stall it reads again, so whatever the agent wrote
+	// meanwhile arrives.
+	pauseNext bool
+	pauses    int
+	resume    chan struct{}
 	// release ends every stalled connection, at cleanup.
 	release chan struct{}
 
@@ -181,6 +188,9 @@ func (cp *controlPlane) serve(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	// What a control plane takes, rather than the library's 32 KiB default:
+	// a log batch is up to a quarter of a megabyte.
+	conn.SetReadLimit(MaxFrameBytes)
 	cp.count(&cp.handshakes)
 	cp.addConn(conn)
 	defer cp.removeConn(conn)
@@ -216,7 +226,28 @@ func (cp *controlPlane) serve(w http.ResponseWriter, r *http.Request) {
 			cp.stall(conn, every)
 			return
 		}
+		if gate, ok := cp.takePause(); ok {
+			select {
+			case <-gate:
+			case <-cp.release:
+				return
+			}
+		}
 	}
+}
+
+// takePause reports whether this connection is the one
+// [controlPlane.PauseNext] asked for, and what ends the pause.
+func (cp *controlPlane) takePause() (<-chan struct{}, bool) {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	if !cp.pauseNext {
+		return nil, false
+	}
+	cp.pauseNext = false
+	cp.pauses++
+	cp.notifyLocked()
+	return cp.resume, true
 }
 
 // takeStall reports whether this connection is the one [controlPlane.BlackHoleNext]
@@ -464,6 +495,28 @@ func (cp *controlPlane) BlackHoleNext(chatter time.Duration) {
 }
 
 // Stalls is how many connections have gone silent.
+// PauseNext makes the connection that reads the next frame stop reading until
+// [controlPlane.ResumeReading].
+func (cp *controlPlane) PauseNext() {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	cp.pauseNext = true
+	cp.resume = make(chan struct{})
+}
+
+// ResumeReading ends the pause [controlPlane.PauseNext] began.
+func (cp *controlPlane) ResumeReading() {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	close(cp.resume)
+}
+
+func (cp *controlPlane) Pauses() int {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	return cp.pauses
+}
+
 func (cp *controlPlane) Stalls() int {
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
