@@ -1348,7 +1348,7 @@ latem secrets copy --to HOST [-i KEY] [--repo R] [--env E] NAME...   To another 
 latem vars set | list | rm --repo R [--env E] NAME [VALUE]   Edit [repos.*.vars] and reload (A54); list shows OpenVault's too, and which answers (A96)
 latem vault <args>...               The vault's own command, kist (else pinkvault, else latem-vault, else openvault), run with these arguments; says how to install it when it is missing (A110, A113, A115)
 latem workflows check [path] [--repo R] [--offline] [--json] [-v] [--fix]   Plan and compile a checkout's workflows, or with --repo and no path a repository's, read without a checkout, and say what each job needs (A54, A57, A59); --fix writes a label alias only on a person's yes at a terminal (A100)
-latem store check [path | --repo R] [--env E] [--app D] [--bundle-id B] [--package P] [--track T] [--platform ios|android] [--offline] [--json]   Whether a preview would reach testers from this machine, and the fix for what would stop it; read-only (A65)
+latem store check [path | --repo R] [--env E] [--app D] [--bundle-id B] [--package P] [--track T] [--platform ios|android] [--offline] [--json]   Whether a preview would reach testers from this machine, and the fix for what would stop it; read-only (A65); with no Play key when the auth step's credentials are in the environment (A122)
 latem doctor [--secrets] [--fix]     Preflight, diagnose, name the fix
 latem mcp                            This machine's builds to an agent over MCP, on stdin and stdout, started by ssh; never approves (A87). Its getReadiness tool reads what `setup --json` says and applies nothing (A95)
 latem cache ls | prune | rm <name>
@@ -5612,3 +5612,37 @@ replayed request answered late would hand the job a token it may no longer be wa
 would refuse the frame as an unknown field, and the job would wait for an answer that never comes.
 So the control plane is upgraded first, as for 2.2's fields, and the agent asks only one whose
 `hello` said 2.11 (`protocol.SupportsIDToken`).
+
+### Amendment from verifying a release with no stored key
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A122 | A65, A121, §16 | **`latem store check` reads the Play track with no service account key when the environment holds one of the credentials `google-github-actions/auth` leaves a job: `GOOGLE_APPLICATION_CREDENTIALS` naming an `external_account` file, whose identity token it asks for where the file says, on loopback only, and trades at Google's STS and IAM Credentials for the service account the file names, or `GOOGLE_OAUTH_ACCESS_TOKEN`, used as it is and preferred. Either one replaces `PLAY_SERVICE_ACCOUNT_JSON` among the secrets the check asks for. A key and a keyless credential together fail the check. The trade goes to Google's own endpoints, never to a `token_url` or impersonation host a file names, and nothing it reports quotes the file, its request secret or a token** | LAT-48: A121 lets a job deploy to Play through Workload Identity Federation with no key, and the example's `build.sh` uploads that way. A check that still needed the key would keep alive the one credential the keyless path exists to retire, and a release could not be verified from the job that made it |
+
+**What it reads.** A `GOOGLE_APPLICATION_CREDENTIALS` that names no readable file, or a file of
+another type (a gcloud login, a key), is not a keyless credential and changes nothing: the key the
+check reads is still `PLAY_SERVICE_ACCOUNT_JSON`. An `external_account` file it cannot use fails,
+naming the field, since whoever set it meant it. The file must name a service account to act as,
+because Play Console grants access to an address, and a federated principal has none. Its
+`credential_source` may be a file, or a URL on loopback, the agent's, over http or https; a URL on
+any other host is refused before anything is sent. The request carries the file's headers, and
+with them the job's request secret, so they never leave the machine. An `executable` source is
+refused and never run. Like a key file's `token_uri`
+(A65), the file's `token_url` and impersonation host are not followed; it decides only where the
+identity token comes from, the provider, and the service account.
+
+**What it sends.** One GET for the identity token, and two POSTs, to STS and to IAM Credentials'
+`generateAccessToken`, that change nothing anywhere; then the same GET on the track as with a key.
+It still never opens an edit. Each run of the check costs the job one of its 20 tokens: only the
+GET for the identity token counts, and with `GOOGLE_OAUTH_ACCESS_TOKEN` none is spent.
+
+**Why both fail.** With a key and a keyless credential in reach, a passing check would not say
+which identity it proved, and the key would look retired while it was still live. `build.sh`
+refuses the same pair for the same reason.
+
+**Why failures name the link.** A keyless chain breaks in three places that look alike from the
+outside: the agent refusing the identity token (an `E_ID_TOKEN_*` code, most often an audience not
+on the repository's list), STS refusing it (the provider's issuer or attribute condition), and IAM
+refusing to let the federated identity act as the service account (no
+`roles/iam.workloadIdentityUser` binding). The check reports which, with the fix for that one.
+`docs/oidc.md` has the setup.

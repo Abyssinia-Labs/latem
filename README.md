@@ -185,6 +185,7 @@ latem version
 | [Jobs](docs/jobs.md) | GitHub workflows (`workflows check`, `latem try`, the steps latem performs itself) and `.latem/jobs.yaml` |
 | [Configuration](docs/configuration.md) | `config.toml`, adding repositories, reloading the agent, metrics |
 | [Secrets](docs/secrets.md) | where values live, scopes, copying them between machines, reading them from the vault, the lookup order |
+| [Identity tokens](docs/oidc.md) | deploying with no stored key: a job's OIDC token, Google Workload Identity Federation for Play, rotation, revocation |
 | [`latem doctor`](docs/doctor.md) | what it checks, and running a Mac headless |
 | [Commands](docs/commands.md) | `latem list`, run states, exit codes, `latem run`'s output |
 | [Why latem](docs/why.md) | why it exists, the executors, caches, the five invariants, and what is built |

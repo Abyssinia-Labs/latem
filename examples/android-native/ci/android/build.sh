@@ -3,32 +3,49 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/env.sh"
 
 # ---------------------------------------------------------------------------
-# VERIFIED END TO END, 2026-08-11.
+# THE KEYED PATH IS VERIFIED END TO END, 2026-08-11.
 #
 # Signed .aab → Play internal track at 21:07:34, signed by
 # CN=Latem Upload Key, O=Abyssinia Labs. The first upload went through the API
 # with no manual bundle needed first, contradicting the widely-repeated advice
 # that a draft app must receive its first bundle through the Play Console UI.
 #
+# THE KEYLESS PATH IS NOT, YET (LAT-49). It was run on 2026-12-14 with this
+# Gemfile.lock's fastlane 2.237.0 against local fakes of the agent's identity
+# token endpoint, Google's STS, IAM Credentials and the Play API, with the
+# credentials file shaped exactly as google-github-actions/auth@v2 writes it:
+# supply traded the token and uploaded. It has not met a real Google project.
+#
+# Usage: build.sh [track]     (or RELEASE_TRACK; default internal)
 #
 # Requires in the environment:
 #   ANDROID_KEYSTORE_B64          upload keystore, base64 encoded
 #   ANDROID_KEYSTORE_PASSWORD     its store password
 #   ANDROID_KEY_ALIAS             key alias inside the keystore
 #   ANDROID_KEY_PASSWORD          that key's password
-#   PLAY_SERVICE_ACCOUNT_JSON     service account credentials, JSON contents
 #   RELEASE_TRACK                 internal|alpha|beta  (${input.track})
 #   RELEASE_NOTES                 changelog text       (${input.notes})
+#
+# and exactly one way to reach Play:
+#   GOOGLE_APPLICATION_CREDENTIALS  keyless: the file google-github-actions/auth
+#                                   wrote, from the job's identity token through
+#                                   workload identity federation (docs/oidc.md)
+#   PLAY_SERVICE_ACCOUNT_JSON       keyed: service account key, JSON contents
 # ---------------------------------------------------------------------------
 
 : "${ANDROID_KEYSTORE_B64:?not set}"
 : "${ANDROID_KEYSTORE_PASSWORD:?not set}"
 : "${ANDROID_KEY_ALIAS:?not set}"
 : "${ANDROID_KEY_PASSWORD:?not set}"
-: "${PLAY_SERVICE_ACCOUNT_JSON:?not set}"
 
-RELEASE_TRACK="${RELEASE_TRACK:-internal}"
+RELEASE_TRACK="${1:-${RELEASE_TRACK:-internal}}"
 RELEASE_NOTES="${RELEASE_NOTES:-}"
+
+# Which identity uploads, decided before a 25-minute build: ci/lib/play-auth.sh
+# says why it is never both.
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/play-auth.sh"
+choose_play_auth || exit 1
+echo "--- Play credentials: $PLAY_AUTH"
 
 # Play rejects a versionCode it has already accepted, so a pinned value uploads
 # exactly once and then fails forever — the same trap as CFBundleVersion on iOS
@@ -106,24 +123,54 @@ esac
 echo "    signed: yes  ($("$JAVA_HOME/bin/keytool" -printcert -jarfile build/app.aab 2>/dev/null | awk -F': ' '/Owner:/{print $2; exit}'))"
 
 echo "--- uploading to Play ($RELEASE_TRACK)"
-KEY_JSON="$SECRET_DIR/play.json"
-printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" > "$KEY_JSON"
+# fastlane's --json_key takes either kind of file: a service account key, or
+# the auth step's external_account file, which fastlane 2.237.0 hands to
+# googleauth's ExternalAccount::Credentials (supply/lib/supply/client.rb).
+# googleauth asks the agent for the job's identity token with the request
+# secret in the file, trades it at Google's STS, and impersonates the service
+# account for the androidpublisher scope. Naming the file, rather than leaving
+# fastlane to find it through Application Default Credentials, keeps the
+# Appfile's json_key_file out of the decision.
+if [ "$PLAY_AUTH" = keyless ]; then
+  KEY_JSON="$GOOGLE_APPLICATION_CREDENTIALS"
+else
+  KEY_JSON="$SECRET_DIR/play.json"
+  printf '%s' "$PLAY_SERVICE_ACCOUNT_JSON" > "$KEY_JSON"
+fi
 
 # fastlane ships a validator for exactly this credential. Use it before the
 # upload rather than after: `supply` reports an unusable service account as a
 # permissions error at the end of a 45-minute job, and this answers in seconds.
+# On the keyless path it makes the whole trade, so it is also the first proof
+# that the provider, the audience allowlist and the impersonation binding agree.
 #
 # It is the Play equivalent of examples/ios-native/ci/ios/check-credentials.sh,
 # except it already existed — worth knowing before writing another one.
 bundle exec fastlane run validate_play_store_json_key json_key:"$KEY_JSON" || {
-  echo "ERROR: the Play service account JSON was rejected." >&2
-  echo "       Common causes, in order:" >&2
-  echo "         1. the service account was created but never INVITED in Play" >&2
-  echo "            Console → Users and permissions (a Cloud key alone grants" >&2
-  echo "            nothing)" >&2
-  echo "         2. the Google Play Android Developer API is not enabled on the" >&2
-  echo "            linked Cloud project" >&2
-  echo "         3. permissions were granted minutes ago and have not propagated" >&2
+  if [ "$PLAY_AUTH" = keyless ]; then
+    echo "ERROR: the keyless Play credentials were rejected. Above, the first" >&2
+    echo "       error names the link that broke; in the order they are tried:" >&2
+    echo "         1. the agent refused the identity token: a 403 names an" >&2
+    echo "            E_ID_TOKEN_* code. E_ID_TOKEN_AUDIENCE means the audience" >&2
+    echo "            https://iam.googleapis.com/<provider> is not on this" >&2
+    echo "            repository's allowlist for this environment in latem-cloud" >&2
+    echo "         2. Google's STS refused the token: the provider's issuer URL, or" >&2
+    echo "            its attribute condition (tenant, repository id, ref," >&2
+    echo "            environment) does not admit this job" >&2
+    echo "         3. IAM refused to let the pool act as the service account: no" >&2
+    echo "            roles/iam.workloadIdentityUser binding for this repository" >&2
+    echo "         4. the service account was never INVITED in Play Console" >&2
+    echo "       docs/oidc.md has each step; latem store check names the broken one." >&2
+  else
+    echo "ERROR: the Play service account JSON was rejected." >&2
+    echo "       Common causes, in order:" >&2
+    echo "         1. the service account was created but never INVITED in Play" >&2
+    echo "            Console → Users and permissions (a Cloud key alone grants" >&2
+    echo "            nothing)" >&2
+    echo "         2. the Google Play Android Developer API is not enabled on the" >&2
+    echo "            linked Cloud project" >&2
+    echo "         3. permissions were granted minutes ago and have not propagated" >&2
+  fi
   exit 1
 }
 

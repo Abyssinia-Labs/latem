@@ -8,10 +8,19 @@
 // through applications.tracks.releases.list, which has no edit in its path, and
 // has no other call. It lists a track and changes nothing.
 //
-// Put key material in an error. As in internal/appstore, every diagnostic is
-// built from the service account's address, the key's id, or Google's own
-// words, and a service account key that does not parse says only that it does
-// not parse.
+// Put key or token material in an error. As in internal/appstore, every
+// diagnostic is built from the service account's address, the key's id, or
+// Google's own words, and a service account key that does not parse says only
+// that it does not parse. The same holds for the keyless credentials in
+// federated.go: an identity token, an access token, and the request secret in
+// the auth step's credentials file never reach an error.
+//
+// # Where its credentials come from
+//
+// A service account key, PLAY_SERVICE_ACCOUNT_JSON (ServiceAccount, Token); or
+// no key at all, from what google-github-actions/auth leaves a job that has an
+// identity token (ExternalAccount, FederatedToken, ParseAccessToken). Every
+// trade goes to Google's own endpoints, never to one a file names.
 package playstore
 
 import (
@@ -129,6 +138,20 @@ type Error struct {
 	// PERMISSION_DENIED from the API.
 	Code    string
 	Message string
+	// Reason is the first reason in the error's details, such as
+	// ACCESS_TOKEN_SCOPE_INSUFFICIENT, when Google gives one.
+	Reason string
+	// Step says which keyless trade failed: StepExchange or StepImpersonate.
+	// "" for the key's token endpoint and for the Play API.
+	Step string
+}
+
+// ScopeInsufficient reports a token that authenticates and does not carry the
+// androidpublisher scope: an access token asked for with the auth action's
+// default scope, cloud-platform, is one.
+func (e *Error) ScopeInsufficient() bool {
+	return e.Reason == "ACCESS_TOKEN_SCOPE_INSUFFICIENT" ||
+		strings.Contains(e.Message, "insufficient authentication scopes")
 }
 
 func (e *Error) Error() string {
@@ -152,12 +175,15 @@ type Release struct {
 // Published reports a release testers can have.
 func (r Release) Published() bool { return r.State == "RELEASE_LIFECYCLE_STATE_PUBLISHED" }
 
-// Client talks to the Play Developer API. Both URLs are injectable because
+// Client talks to the Play Developer API. Every URL is injectable because
 // every test here runs against a local server.
 type Client struct {
 	BaseURL  string
 	TokenURL string
-	HTTP     *http.Client
+	// STSURL and IAMCredentialsURL are for the keyless trade (federated.go).
+	STSURL            string
+	IAMCredentialsURL string
+	HTTP              *http.Client
 }
 
 func (c *Client) http() *http.Client {
@@ -236,14 +262,7 @@ func (c *Client) Releases(ctx context.Context, token, packageName, track string)
 
 	body := io.LimitReader(resp.Body, 1<<20)
 	if resp.StatusCode != http.StatusOK {
-		var doc struct {
-			Error struct {
-				Status  string `json:"status"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		_ = json.NewDecoder(body).Decode(&doc)
-		return nil, &Error{Status: resp.StatusCode, Code: doc.Error.Status, Message: doc.Error.Message}
+		return nil, googleError(resp.StatusCode, body)
 	}
 
 	var doc struct {
