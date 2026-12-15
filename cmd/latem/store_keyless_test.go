@@ -200,7 +200,7 @@ func TestStoreCheck_AnAccessTokenIsUsedAsItIs(t *testing.T) {
 		t.Errorf("Play was asked with %q", h.stores.playAuth)
 	}
 	for _, r := range h.stores.seen() {
-		if strings.HasPrefix(r, "POST") && !strings.Contains(r, "/v1/") {
+		if strings.HasPrefix(r, "POST") && (strings.Contains(r, "/sts") || strings.Contains(r, ":generateAccessToken")) {
 			t.Errorf("%s: a token needs no trade", r)
 		}
 	}
@@ -290,6 +290,20 @@ func TestStoreCheck_EachLinkOfTheKeylessChainSaysWhatBroke(t *testing.T) {
 			func(f *fakeAppStores) { f.stsStatus = http.StatusServiceUnavailable; f.stsBody = `{}` },
 			levelWarn, "did not answer", "",
 		},
+		// The agent's 503: it could not reach the control plane to ask.
+		"the control plane did not answer the agent": {
+			func(f *fakeAppStores) {
+				f.sourceStatus = http.StatusServiceUnavailable
+				f.sourceBody = `{"message":"the control plane did not answer"}`
+			},
+			levelWarn, "HTTP 503", "Retry the job",
+		},
+		// Not a refusal and not Google: a skip here would let the check pass
+		// with nothing read.
+		"the agent's answer has no token": {
+			func(f *fakeAppStores) { f.sourceStatus = http.StatusOK; f.sourceBody = `{"token":"elsewhere"}` },
+			levelFail, "no identity token from 127.0.0.1", "credential_source",
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -320,7 +334,11 @@ func TestStoreCheck_EachLinkOfTheKeylessChainSaysWhatBroke(t *testing.T) {
 func TestStoreCheck_AnotherKindOfCredentialsFileIsNotKeyless(t *testing.T) {
 	for name, content := range map[string]string{
 		"gcloud login": `{"type":"authorized_user","refresh_token":"x"}`,
-		"missing":      "",
+		"a service account key": `{"type":"service_account","project_id":"proj",` +
+			`"client_email":"other@proj.iam.gserviceaccount.com","private_key_id":"0",` +
+			`"private_key":"-----BEGIN PRIVATE KEY-----\nSENTINEL-KEY\n-----END PRIVATE KEY-----\n",` +
+			`"token_uri":"https://oauth2.googleapis.com/token"}`,
+		"missing": "",
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newStoreHarness(t)
@@ -337,6 +355,10 @@ func TestStoreCheck_AnotherKindOfCredentialsFileIsNotKeyless(t *testing.T) {
 			wantLevel(t, account, levelPass)
 			if !strings.Contains(account.Detail, "@") || strings.Contains(account.Detail, "no key") {
 				t.Errorf("the key's account should be checked: %q", account.Detail)
+			}
+			// The file's own key is not the Play key, and is neither used nor shown.
+			if text := reportText(t, h, rep); strings.Contains(text, "other@proj") || strings.Contains(text, "SENTINEL-KEY") {
+				t.Error("the report used or showed the key in GOOGLE_APPLICATION_CREDENTIALS")
 			}
 		})
 	}

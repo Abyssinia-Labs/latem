@@ -5617,21 +5617,24 @@ So the control plane is upgraded first, as for 2.2's fields, and the agent asks 
 
 | # | Section | Change | Why |
 |---|---|---|---|
-| A122 | A65, A121, §16 | **`latem store check` reads the Play track with no service account key when the environment holds one of the credentials `google-github-actions/auth` leaves a job: `GOOGLE_APPLICATION_CREDENTIALS` naming an `external_account` file, whose identity token it asks for where the file says and trades at Google's STS and IAM Credentials for the service account the file names, or `GOOGLE_OAUTH_ACCESS_TOKEN`, used as it is and preferred. Either one replaces `PLAY_SERVICE_ACCOUNT_JSON` among the secrets the check asks for. A key and a keyless credential together fail the check. The trade goes to Google's own endpoints, never to a `token_url` or impersonation host a file names, and nothing it reports quotes the file, its request secret or a token** | LAT-48: A121 lets a job deploy to Play through Workload Identity Federation with no key, and the example's `build.sh` uploads that way. A check that still needed the key would keep alive the one credential the keyless path exists to retire, and a release could not be verified from the job that made it |
+| A122 | A65, A121, §16 | **`latem store check` reads the Play track with no service account key when the environment holds one of the credentials `google-github-actions/auth` leaves a job: `GOOGLE_APPLICATION_CREDENTIALS` naming an `external_account` file, whose identity token it asks for where the file says, on loopback only, and trades at Google's STS and IAM Credentials for the service account the file names, or `GOOGLE_OAUTH_ACCESS_TOKEN`, used as it is and preferred. Either one replaces `PLAY_SERVICE_ACCOUNT_JSON` among the secrets the check asks for. A key and a keyless credential together fail the check. The trade goes to Google's own endpoints, never to a `token_url` or impersonation host a file names, and nothing it reports quotes the file, its request secret or a token** | LAT-48: A121 lets a job deploy to Play through Workload Identity Federation with no key, and the example's `build.sh` uploads that way. A check that still needed the key would keep alive the one credential the keyless path exists to retire, and a release could not be verified from the job that made it |
 
 **What it reads.** A `GOOGLE_APPLICATION_CREDENTIALS` that names no readable file, or a file of
 another type (a gcloud login, a key), is not a keyless credential and changes nothing: the key the
 check reads is still `PLAY_SERVICE_ACCOUNT_JSON`. An `external_account` file it cannot use fails,
 naming the field, since whoever set it meant it. The file must name a service account to act as,
 because Play Console grants access to an address, and a federated principal has none. Its
-`credential_source` may be a file, or a URL over https or over http on loopback, the agent's: the
-request carries the job's request secret, which goes nowhere else. Like a key file's `token_uri`
+`credential_source` may be a file, or a URL on loopback, the agent's, over http or https; a URL on
+any other host is refused before anything is sent. The request carries the file's headers, and
+with them the job's request secret, so they never leave the machine. An `executable` source is
+refused and never run. Like a key file's `token_uri`
 (A65), the file's `token_url` and impersonation host are not followed; it decides only where the
 identity token comes from, the provider, and the service account.
 
 **What it sends.** One GET for the identity token, and two POSTs, to STS and to IAM Credentials'
 `generateAccessToken`, that change nothing anywhere; then the same GET on the track as with a key.
-It still never opens an edit. Each request costs the job one of its 20 tokens.
+It still never opens an edit. Each run of the check costs the job one of its 20 tokens: only the
+GET for the identity token counts, and with `GOOGLE_OAUTH_ACCESS_TOKEN` none is spent.
 
 **Why both fail.** With a key and a keyless credential in reach, a passing check would not say
 which identity it proved, and the key would look retired while it was still live. `build.sh`

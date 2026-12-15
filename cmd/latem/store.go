@@ -860,6 +860,13 @@ func (s *storeChecker) askPlayKeyless(ctx context.Context, chain secretResolver,
 func (s *storeChecker) federationRefused(id, title string, a *playstore.ExternalAccount, err error) check {
 	var source *playstore.SourceError
 	if errors.As(err, &source) {
+		if source.Status >= http.StatusInternalServerError {
+			// The agent's 503: its control plane did not answer. Nothing about
+			// this repository's setup; the next run may well pass.
+			return warn(id, title, fmt.Sprintf("the job's identity token could not be had from %s: %s",
+				a.SourceHost, source.Error())).
+				withNotes("The agent could not reach the control plane to ask for the token. Retry the job.")
+		}
 		c := fail(id, title, fmt.Sprintf("the job's identity token was refused at %s: %s", a.SourceHost, source.Error()))
 		if source.Status == http.StatusUnauthorized {
 			return c.withNotes("The job's request secret is not known there: the job has ended, or this is " +
@@ -868,6 +875,16 @@ func (s *storeChecker) federationRefused(id, title string, a *playstore.External
 		return c.withNotes("An E_ID_TOKEN_* code names the check that refused; docs/oidc.md lists them. The " +
 			"usual one is E_ID_TOKEN_AUDIENCE: add https://iam.googleapis.com/" + a.Provider() +
 			" to the repository's identity token audiences in latem-cloud.")
+	}
+	var failed *playstore.SourceFailure
+	if errors.As(err, &failed) {
+		// Not Google: the token's own source, which in a Latem job is the agent
+		// running it. A check that skipped here would pass with nothing read.
+		return fail(id, title, fmt.Sprintf("no identity token from %s: %s", failed.Host,
+			firstLineOf(failed.Error()))).
+			withNotes("The credentials file's credential_source is where the token comes from: in a Latem " +
+				"job, the agent's loopback endpoint while the job runs. Run the check as a step of the job " +
+				"the auth step ran in, after it.")
 	}
 	var refused *playstore.Error
 	if !errors.As(err, &refused) {

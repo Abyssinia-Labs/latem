@@ -24,7 +24,10 @@
 Android is the easier platform, and it is worth being clear about why: it runs
 in a **container** on the Linux runner (`runs_on: [linux, docker]`), so there is
 no keychain, no user session, no auto-login, no FileVault, and no LaunchAgent.
-Everything that makes [`ios.md`](./ios.md) long is absent here.
+Everything that makes [`ios.md`](./ios.md) long is absent here. The one
+exception is the keyless upload in §2: identity tokens reach only native jobs,
+so that job cannot run in this container and needs a native runner
+([`oidc.md` §3](./oidc.md#3-what-is-not-supported)).
 
 What Android has instead is one credential you can permanently lose, and one
 capability the hosted services mostly do not offer.
@@ -145,11 +148,13 @@ identity token.
    [`examples/android-native/.github/workflows/play-internal.yml`](../examples/android-native/.github/workflows/play-internal.yml)).
 
 `ci/android/build.sh` uploads keyless when the auth step has set
-`GOOGLE_APPLICATION_CREDENTIALS`, handing that file to `fastlane supply
+`GOOGLE_APPLICATION_CREDENTIALS` to its `external_account` file, handing that file to `fastlane supply
 --json_key` as it is: fastlane 2.237.0 reads an `external_account` file and
 makes the trade itself. It **refuses to run with `PLAY_SERVICE_ACCOUNT_JSON`
 set as well**, because with both nobody could say which identity uploaded, and
 a job that deploys keyless should not hold the key it is meant to retire.
+Any other file there, such as a gcloud login the machine's own environment
+passes to native jobs, is not keyless and does not stop the keyed path.
 Once a keyless run has reached the track, delete the key in Google Cloud and
 the secret here.
 
@@ -341,7 +346,7 @@ occur.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `supply` fails: package not found | Play has never seen this package | Upload one `.aab` manually in the console first (§2) |
-| `build.sh`: `both PLAY_SERVICE_ACCOUNT_JSON and GOOGLE_APPLICATION_CREDENTIALS are set` | The job has the auth step and still holds the key | Keyless: drop the secret from the job. Keyed: drop the auth step (§2) |
+| `build.sh`: `both PLAY_SERVICE_ACCOUNT_JSON and the auth step's credentials (GOOGLE_APPLICATION_CREDENTIALS, external_account) are set` | The job has the auth step and still holds the key | Keyless: drop the secret from the job. Keyed: drop the auth step (§2) |
 | The auth step, or `validate_play_store_json_key`, gets `403` with `E_ID_TOKEN_AUDIENCE` | The provider's audience is not on the repository's Identity tokens list for this environment, or is there in the `//iam.googleapis.com/…` form | Add the `https://iam.googleapis.com/…` form ([`oidc.md` §6](oidc.md#6-the-repositorys-allowlist)) |
 | STS refuses the token *(inferred)* | The provider's issuer is not `https://token.latem.dev`, or its attribute condition does not admit this tenant, repository id, ref or environment, or the job names no environment | [`oidc.md` §5](oidc.md#5-google-workload-identity-federation); `latem store check` in the job names the link |
 | `iam.serviceAccounts.getAccessToken` denied *(inferred)* | No `roles/iam.workloadIdentityUser` binding for this repository on the service account | [`oidc.md` §5](oidc.md#5-google-workload-identity-federation), the binding |

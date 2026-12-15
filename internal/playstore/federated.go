@@ -17,7 +17,10 @@ package playstore
 // The trade goes to Google's own STS and IAM Credentials endpoints, never to a
 // token_url or an impersonation host a file names, as a key file's token_uri is
 // not read either. The file decides only where the identity token comes from,
-// the provider, and the service account.
+// the provider, and the service account. Where it comes from is a file, or a
+// URL on loopback, since the request carries the file's headers and a Latem
+// job's token comes from the agent on the same machine; an executable source
+// is refused and never run.
 //
 // What the file holds is a credential: its headers carry the job's request
 // secret. No error here quotes the file, a header, a token or an answer that
@@ -87,6 +90,8 @@ type ExternalAccount struct {
 	SourceHost string
 
 	source subjectSource
+	// subjectTokenType is the file's subject_token_type, given to STS as it is.
+	subjectTokenType string
 }
 
 // Provider is the workload identity provider's resource name, without the
@@ -126,10 +131,11 @@ func ParseExternalAccount(data []byte) (*ExternalAccount, error) {
 		SubjectTokenType string `json:"subject_token_type"`
 		Impersonation    string `json:"service_account_impersonation_url"`
 		CredentialSource *struct {
-			File    string            `json:"file"`
-			URL     string            `json:"url"`
-			Headers map[string]string `json:"headers"`
-			Format  struct {
+			File       string            `json:"file"`
+			URL        string            `json:"url"`
+			Executable json.RawMessage   `json:"executable"`
+			Headers    map[string]string `json:"headers"`
+			Format     struct {
 				Type  string `json:"type"`
 				Field string `json:"subject_token_field_name"`
 			} `json:"format"`
@@ -172,6 +178,10 @@ func ParseExternalAccount(data []byte) (*ExternalAccount, error) {
 	if cs == nil {
 		return nil, errors.New("it has no credential_source, so it does not say where the identity token comes from")
 	}
+	if len(cs.Executable) > 0 {
+		return nil, errors.New("its credential_source is an executable, which latem never runs: " +
+			"a Latem job's identity token comes from the agent's url")
+	}
 	src := subjectSource{file: cs.File, url: cs.URL, headers: cs.Headers}
 	switch {
 	case cs.File != "" && cs.URL != "":
@@ -196,15 +206,17 @@ func ParseExternalAccount(data []byte) (*ExternalAccount, error) {
 		if err != nil || u.Host == "" {
 			return nil, errors.New("its credential_source url is not a URL")
 		}
-		// The request carries the job's request secret. Plain HTTP is for the
-		// agent on this machine and nowhere else.
-		if u.Scheme != "https" && (u.Scheme != "http" || !loopback(u.Hostname())) {
+		// The request carries the file's headers, and with them the job's
+		// request secret. A Latem job's token comes from the agent on this
+		// machine, so they go to loopback and nowhere else.
+		if (u.Scheme != "http" && u.Scheme != "https") || !loopback(u.Hostname()) {
 			return nil, fmt.Errorf("its credential_source url is %s on %s: an identity token is asked for "+
-				"over https, or over http on this machine's loopback", u.Scheme, u.Host)
+				"from the agent on this machine's loopback only", u.Scheme, u.Host)
 		}
 		host = u.Host
 	}
-	return &ExternalAccount{Audience: file.Audience, ServiceAccount: m[1], SourceHost: host, source: src}, nil
+	return &ExternalAccount{Audience: file.Audience, ServiceAccount: m[1], SourceHost: host, source: src,
+		subjectTokenType: file.SubjectTokenType}, nil
 }
 
 func loopback(host string) bool {
@@ -247,6 +259,18 @@ func (e *SourceError) Error() string {
 	return fmt.Sprintf("HTTP %d: %s", e.Status, e.Message)
 }
 
+// SourceFailure is the identity token's source giving none without refusing:
+// it could not be reached or read, or its answer held no token. Host is where
+// the token was asked from, or the file it was read from. The message, like
+// every one here, quotes no header and no token.
+type SourceFailure struct {
+	Host string
+	Err  error
+}
+
+func (e *SourceFailure) Error() string { return e.Err.Error() }
+func (e *SourceFailure) Unwrap() error { return e.Err }
+
 // FederatedToken trades the job's identity token for an access token for the
 // file's service account, scoped to the Play Developer API: the identity
 // token from its source, then STS, then IAM Credentials.
@@ -255,9 +279,13 @@ func (e *SourceError) Error() string {
 func (c *Client) FederatedToken(ctx context.Context, a *ExternalAccount) (string, error) {
 	subject, err := c.subjectToken(ctx, a.source, a.SourceHost)
 	if err != nil {
-		return "", err
+		var refused *SourceError
+		if errors.As(err, &refused) {
+			return "", err
+		}
+		return "", &SourceFailure{Host: a.SourceHost, Err: err}
 	}
-	federated, err := c.exchange(ctx, a.Audience, subject)
+	federated, err := c.exchange(ctx, a.Audience, a.subjectTokenType, subject)
 	if err != nil {
 		return "", err
 	}
@@ -319,7 +347,7 @@ func (c *Client) subjectToken(ctx context.Context, src subjectSource, host strin
 }
 
 // exchange is RFC 8693 at Google's STS.
-func (c *Client) exchange(ctx context.Context, audience, subject string) (string, error) {
+func (c *Client) exchange(ctx context.Context, audience, subjectType, subject string) (string, error) {
 	endpoint := c.STSURL
 	if endpoint == "" {
 		endpoint = DefaultSTSURL
@@ -330,7 +358,7 @@ func (c *Client) exchange(ctx context.Context, audience, subject string) (string
 		"scope":                {cloudPlatformScope},
 		"requested_token_type": {"urn:ietf:params:oauth:token-type:access_token"},
 		"subject_token":        {subject},
-		"subject_token_type":   {"urn:ietf:params:oauth:token-type:jwt"},
+		"subject_token_type":   {subjectType},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -439,7 +467,9 @@ func readLimited(path string, limit int64) ([]byte, error) {
 }
 
 // ReadCredentialsFile reads the file GOOGLE_APPLICATION_CREDENTIALS names,
-// bounded, with an error that names only the path.
+// bounded. Its error says only what went wrong, such as not found, permission
+// denied or too large: never the file's contents, and not the path, which the
+// caller names.
 func ReadCredentialsFile(path string) ([]byte, error) {
 	data, err := readLimited(path, maxCredentialsFile)
 	if err != nil {
@@ -448,8 +478,8 @@ func ReadCredentialsFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-// pathError keeps what went wrong with a file and drops nothing else, since
-// an *os.PathError already says only the operation, the path and the cause.
+// pathError is an *os.PathError's cause alone, without its operation or
+// path, so the caller says which file in its own words.
 func pathError(err error) error {
 	var pe *os.PathError
 	if errors.As(err, &pe) {

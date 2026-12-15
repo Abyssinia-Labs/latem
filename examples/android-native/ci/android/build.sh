@@ -41,48 +41,10 @@ set -euo pipefail
 RELEASE_TRACK="${1:-${RELEASE_TRACK:-internal}}"
 RELEASE_NOTES="${RELEASE_NOTES:-}"
 
-# Which identity uploads is decided here, before a 25-minute build, and it is
-# never both. With a key and the auth step's file in one job, fastlane would
-# use whichever it was handed and the other would sit there looking like the
-# one in use: a key nobody thinks is live, or a federated setup that was never
-# actually proven. A job that deploys keyless must not hold a key at all, since
-# retiring the key is the whole point; one that still needs the key should not
-# run the auth step.
-if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ] && [ -n "${PLAY_SERVICE_ACCOUNT_JSON:-}" ]; then
-  echo "ERROR: both PLAY_SERVICE_ACCOUNT_JSON and GOOGLE_APPLICATION_CREDENTIALS are set." >&2
-  echo "       This script uploads with exactly one identity, so it will not guess." >&2
-  echo "       Keyless (docs/oidc.md): drop PLAY_SERVICE_ACCOUNT_JSON from the job's" >&2
-  echo "       secrets and delete the key in Google Cloud once the keyless run works." >&2
-  echo "       Keyed: remove the google-github-actions/auth step from the job." >&2
-  exit 1
-fi
-if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then
-  PLAY_AUTH=keyless
-  # The file the auth step wrote holds the job's request secret, not a key,
-  # so it is read by fastlane in place and never copied or printed.
-  if [ ! -r "$GOOGLE_APPLICATION_CREDENTIALS" ]; then
-    echo "ERROR: GOOGLE_APPLICATION_CREDENTIALS names a file this step cannot read." >&2
-    echo "       Run google-github-actions/auth earlier in this same job, after" >&2
-    echo "       actions/checkout (a checkout after it deletes the file)." >&2
-    exit 1
-  fi
-  # Only the auth step's kind of file. A gcloud login or a key file here would
-  # upload as a person or as a key, which is not what this path promises.
-  if ! grep -q '"type" *: *"external_account"' "$GOOGLE_APPLICATION_CREDENTIALS"; then
-    echo "ERROR: GOOGLE_APPLICATION_CREDENTIALS is not an external_account file," >&2
-    echo "       so it is not what google-github-actions/auth writes for workload" >&2
-    echo "       identity federation. Unset it, or set the auth step's" >&2
-    echo "       workload_identity_provider and service_account (docs/oidc.md)." >&2
-    exit 1
-  fi
-elif [ -n "${PLAY_SERVICE_ACCOUNT_JSON:-}" ]; then
-  PLAY_AUTH=key
-else
-  echo "ERROR: no way to reach Play: set one of" >&2
-  echo "       GOOGLE_APPLICATION_CREDENTIALS  run google-github-actions/auth first (docs/oidc.md)" >&2
-  echo "       PLAY_SERVICE_ACCOUNT_JSON       a service account key (docs/android.md §2)" >&2
-  exit 1
-fi
+# Which identity uploads, decided before a 25-minute build: ci/lib/play-auth.sh
+# says why it is never both.
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/play-auth.sh"
+choose_play_auth || exit 1
 echo "--- Play credentials: $PLAY_AUTH"
 
 # Play rejects a versionCode it has already accepted, so a pinned value uploads

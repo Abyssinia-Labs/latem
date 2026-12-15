@@ -211,7 +211,16 @@ func TestParseExternalAccount_RefusesWhatItCannotUseAndQuotesNoSecret(t *testing
 		}, "want json or text"},
 		"plain http off this machine": {func(f map[string]any) {
 			f["credential_source"].(map[string]any)["url"] = "http://agent.example.com/id-token?leak=" + testSecret
-		}, "over https, or over http on this machine's loopback"},
+		}, "loopback only"},
+		// The headers hold the request secret, so they go to the agent and
+		// to no other host, https or not.
+		"https off this machine": {func(f map[string]any) {
+			f["credential_source"].(map[string]any)["url"] = "https://pipelines.actions.example/idtoken?leak=" + testSecret
+		}, "loopback only"},
+		"an executable": {func(f map[string]any) {
+			f["credential_source"] = map[string]any{"executable": map[string]any{
+				"command": "/bin/sh -c 'echo " + testSecret + "'", "timeout_millis": 5000}}
+		}, "never runs"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -233,9 +242,9 @@ func TestParseExternalAccount_RefusesWhatItCannotUseAndQuotesNoSecret(t *testing
 	}
 }
 
-func TestParseExternalAccount_HTTPSAndLoopbackSourcesAreFine(t *testing.T) {
+func TestParseExternalAccount_LoopbackSourcesAreFine(t *testing.T) {
 	for _, src := range []string{
-		"https://pipelines.actions.example/abc/idtoken?api-version=2.0",
+		"https://127.0.0.1:9/id-token?api-version=1",
 		"http://127.0.0.1:9/id-token?api-version=1",
 		"http://[::1]:9/id-token?api-version=1",
 		"http://localhost:9/id-token?api-version=1",
@@ -323,7 +332,33 @@ func TestFederatedToken_AnAnswerWithoutTheTokenQuotesNothing(t *testing.T) {
 			if strings.Contains(err.Error(), testSecret) {
 				t.Errorf("error quotes the answer: %q", err)
 			}
+			var failed *SourceFailure
+			if !errors.As(err, &failed) || failed.Host != a.SourceHost {
+				t.Errorf("got %T %v, want a SourceFailure at %s", err, err, a.SourceHost)
+			}
+			if len(f.seen()) != 1 {
+				t.Errorf("asked Google with no identity token: %v", f.seen())
+			}
 		})
+	}
+}
+
+// STS is told the token's type as the file says it, as googleauth does.
+func TestFederatedToken_TheFilesSubjectTokenTypeReachesSTS(t *testing.T) {
+	f := newFakeFederation()
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	a, err := ParseExternalAccount(authActionFile(t, srv.URL+"/id-token?api-version=1", srv.URL,
+		func(file map[string]any) { file["subject_token_type"] = "urn:ietf:params:oauth:token-type:id_token" }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{STSURL: srv.URL + "/sts", IAMCredentialsURL: srv.URL, HTTP: srv.Client()}
+	if _, err := c.FederatedToken(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.form.Get("subject_token_type"); got != "urn:ietf:params:oauth:token-type:id_token" {
+		t.Errorf("STS subject_token_type = %q, want the file's", got)
 	}
 }
 
@@ -380,6 +415,10 @@ func TestFederatedToken_AnAgentThatIsNotThereSaysSoWithoutTheURL(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), a.SourceHost) {
 		t.Errorf("error %q should name the host it asked", err)
+	}
+	var failed *SourceFailure
+	if !errors.As(err, &failed) {
+		t.Errorf("got %T, want a SourceFailure", err)
 	}
 }
 
@@ -460,7 +499,7 @@ func TestReleases_AScopeRefusalIsRecognised(t *testing.T) {
 	}
 }
 
-func TestReadCredentialsFile_BoundedAndNamesOnlyThePath(t *testing.T) {
+func TestReadCredentialsFile_BoundedAndSaysOnlyTheCause(t *testing.T) {
 	dir := t.TempDir()
 	big := filepath.Join(dir, "big.json")
 	if err := os.WriteFile(big, make([]byte, maxCredentialsFile+1), 0o600); err != nil {
@@ -469,7 +508,12 @@ func TestReadCredentialsFile_BoundedAndNamesOnlyThePath(t *testing.T) {
 	if _, err := ReadCredentialsFile(big); err == nil {
 		t.Error("read a file larger than any credentials file")
 	}
-	if _, err := ReadCredentialsFile(filepath.Join(dir, "missing.json")); !errors.Is(err, os.ErrNotExist) {
+	missing := filepath.Join(dir, "missing.json")
+	_, err := ReadCredentialsFile(missing)
+	if !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("missing file: %v", err)
+	}
+	if err != nil && strings.Contains(err.Error(), dir) {
+		t.Errorf("the error names the path, which is the caller's to say: %v", err)
 	}
 }

@@ -84,7 +84,7 @@ them.
 |---|---|---|
 | `iss` | `https://token.latem.dev` | The issuer. Permanent: trust policies name it |
 | `aud` | `https://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/latem/providers/latem` | The one audience the job asked for, after the allowlist check ([§6](#6-the-repositorys-allowlist)). Always a single string |
-| `sub` | `repo:acme/app:environment:staging` | `repo:<repository>:environment:<name>` when the job names an environment, else `repo:<repository>:ref:<ref>`. Never truncated, so it can pass Google's 127-byte limit on `google.subject`: map that from the ids instead ([§5](#5-google-workload-identity-federation)) |
+| `sub` | `repo:acme/app:environment:staging` | `repo:<repository>:environment:<name>` when the job names an environment, else `repo:<repository>:ref:<ref>`. Never truncated, so it can exceed Google's 127-byte limit on `google.subject`: map that from the ids instead ([§5](#5-google-workload-identity-federation)) |
 | `iat`, `nbf` | `1797292800` | When it was signed. `nbf` equals `iat` |
 | `exp` | `1797293100` | `iat` + 300 |
 | `jti` | `idt_8k2…` | Unique per token. A broker keeps it until `exp` to refuse a replay |
@@ -220,7 +220,8 @@ gcloud iam workload-identity-pools providers create-oidc latem \
   id, `refs/heads/main`, and the environment `staging`. A job with no
   environment has no `environment` claim, so the condition cannot be met and
   it is refused, which is the intent here *(unverified: that Google reports a
-  missing claim as a refusal rather than an error)*. Widen it on purpose, not
+  missing claim as a refusal rather than an error, both in the condition and
+  in the `attribute.environment` mapping, which then has no value to map)*. Widen it on purpose, not
   by leaving a claim out: a condition without `tenant_id` and `repository_id`
   admits every Latem job anywhere.
 - **No `--allowed-audiences`.** Google then accepts the provider's own
@@ -322,7 +323,7 @@ is the same job with its reasons written in. What each step does:
   `external_account` file through googleauth, which asks the agent for a fresh
   token, trades it, and acts as the service account with the
   `androidpublisher` scope. The script refuses to run with
-  `PLAY_SERVICE_ACCOUNT_JSON` set as well: a job that deploys keyless must not
+  `PLAY_SERVICE_ACCOUNT_JSON` set beside that file (`ci/lib/play-auth.sh`): a job that deploys keyless must not
   hold the key it is retiring, and with both, which one uploaded would be a
   guess.
 - **`latem store check`** reads the internal track with the same file, through
@@ -354,16 +355,29 @@ file when both are there. The token lives an hour; the file lasts the job.
 fastlane does not read the variable, so the upload keeps using the file.
 
 **From your own machine**, with no key, a person allowed to act as the service
-account (`roles/iam.serviceAccountTokenCreator` on it) can check the track:
+account (`roles/iam.serviceAccountTokenCreator` on it) can check the track.
+`gcloud auth print-access-token` takes no scope, and its token is for
+`cloud-platform`, which Play refuses, so ask IAM Credentials for a Play token
+directly, with your own login as the bearer:
 
 ```bash
-GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token \
-  --impersonate-service-account=play-uploader@PROJECT.iam.gserviceaccount.com \
-  --scopes=https://www.googleapis.com/auth/androidpublisher)" \
+SA=play-uploader@PROJECT.iam.gserviceaccount.com
+GOOGLE_OAUTH_ACCESS_TOKEN="$(curl -sf -X POST \
+  -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+  -H "Content-Type: application/json" \
+  -d '{"scope":["https://www.googleapis.com/auth/androidpublisher"],"lifetime":"600s"}' \
+  "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/$SA:generateAccessToken" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["accessToken"])')" \
   latem store check --repo OWNER/NAME --package com.example.app --platform android
 ```
 
-*(unverified: `--scopes` together with impersonation.)*
+The request and its `accessToken` answer are as Google's reference for
+[`generateAccessToken`][gat] gives them; `gcloud auth print-access-token` has
+only `--lifetime` ([reference][pat]). *(unverified: run against a real
+project.)*
+
+[gat]: https://cloud.google.com/iam/docs/reference/credentials/rest/v1/projects.serviceAccounts/generateAccessToken
+[pat]: https://cloud.google.com/sdk/gcloud/reference/auth/print-access-token
 
 ## 8. Keeping the credentials file out of artifacts
 
@@ -387,7 +401,9 @@ That is the backstop, not the plan.
 before it signs, and an emergency path for a leaked key. Both are latem-cloud's
 runbook: [`docs/oidc-keys.md`][keys]. A verifier needs nothing for a routine
 rotation, beyond fetching the JWKS when it sees a new `kid`, which `jose` does
-([§10](#10-an-independent-verifier)).
+([§10](#10-an-independent-verifier)). A removed key is a different matter: a
+verifier keeps trusting it until its cached JWKS expires, so cache it no longer
+than the issuer's `max-age=300`.
 
 **Stopping tokens at latem-cloud.**
 
@@ -395,15 +411,16 @@ rotation, beyond fetching the JWKS when it sees a new `kid`, which `jose` does
 |---|---|---|
 | One provider for one repository | Remove its audience under Identity tokens | New tokens refused at once (`E_ID_TOKEN_AUDIENCE`) |
 | Everything | `OIDC_ISSUANCE=off` on the Convex deployment | Every request refused `E_ID_TOKEN_DISABLED`, and audited |
-| Tokens signed by a leaked key | The emergency rotation in [`docs/oidc-keys.md`][keys] | Verifiers refuse its `kid` at their next JWKS fetch, within about five minutes |
+| Tokens signed by a leaked key | The emergency rotation in [`docs/oidc-keys.md`][keys] | Verifiers refuse its `kid` at their next JWKS fetch: within about five minutes at one that honours the issuer's `max-age=300`, as §10's does. Google's cache time is not documented *(unverified)* |
 
 **Stopping it at Google.** A token already traded is a Google credential, and
 latem-cloud cannot recall it. To cut off the pool:
 
 ```bash
-# Stop every exchange through the provider (`providers enable` undoes it).
-gcloud iam workload-identity-pools providers disable latem \
-  --project=PROJECT --location=global --workload-identity-pool=latem
+# Stop every exchange through the provider.
+gcloud iam workload-identity-pools providers update-oidc latem \
+  --project=PROJECT --location=global --workload-identity-pool=latem \
+  --disabled
 
 # Or stop this repository acting as the service account.
 gcloud iam service-accounts remove-iam-policy-binding \
@@ -412,10 +429,16 @@ gcloud iam service-accounts remove-iam-policy-binding \
   --member="principalSet://iam.googleapis.com/projects/NUMBER/locations/global/workloadIdentityPools/latem/attribute.repository_id/REPO_ID"
 ```
 
-`gcloud iam workload-identity-pools providers enable` undoes the first. A
-service account access token already issued lives until it expires, an hour
-at most; Play Console → Users and permissions can remove the service account
-outright.
+There is no `providers disable` command: `--disabled` on
+[`update-oidc`][upd] is how, and Google's page says a disabled provider
+exchanges nothing while tokens it already gave out keep working. The same
+command with `--no-disabled` turns it back on *(unverified: the reference
+lists only `--disabled`. If gcloud refuses `--no-disabled`, the provider's REST
+`patch` with `updateMask=disabled` and `{"disabled": false}` should do it.)* A service account access token already issued lives
+until it expires, an hour at most; Play Console → Users and permissions can
+remove the service account outright.
+
+[upd]: https://cloud.google.com/sdk/gcloud/reference/iam/workload-identity-pools/providers/update-oidc
 
 **A leaked identity token** is good for at most five minutes, only for its one
 audience, and only where that audience's condition admits it.
@@ -441,9 +464,11 @@ const AUDIENCE = "https://broker.example/testflight";
 
 // Discovery alone: the issuer says where its keys are. jose fetches the
 // JWKS when it meets a kid it has not seen, so a rotation needs nothing here.
+// jose keeps a JWKS ten minutes by default and ignores Cache-Control; the
+// issuer's is max-age=300, so a removed key stops verifying within five.
 const discovery = await (await fetch(`${ISSUER}/.well-known/openid-configuration`)).json();
 if (discovery.issuer !== ISSUER) throw new Error(`discovery names issuer ${discovery.issuer}`);
-const jwks = createRemoteJWKSet(new URL(discovery.jwks_uri));
+const jwks = createRemoteJWKSet(new URL(discovery.jwks_uri), { cacheMaxAge: 300_000 });
 
 // What this broker trusts. Ids, not names: a repository can be renamed or
 // re-created, and its id cannot follow.
@@ -497,15 +522,17 @@ it where they all read.
 
 ## 11. Denials
 
-Each request is checked in this order, and the first failure is the answer.
-The agent answers the step `403 {"message": "<code>: …"}` (`401` for the
-first). RUNNER_SPEC §21 is the reference.
+Each request is checked in this order, and the first failure is the answer:
+the agent's own checks, then latem-cloud's, in the order its
+`convex/lib/idTokens.ts` makes them. The agent answers the step
+`403 {"message": "<code>: …"}` (`401` for the first). RUNNER_SPEC §21 is the
+reference.
 
 | Code | Why | Fix |
 |---|---|---|
 | `E_ID_TOKEN_UNKNOWN_JOB` | No running job made the request: an unknown secret, or the job ended | Ask from a step of the running job |
+| `E_ID_TOKEN_AUDIENCE` (malformed) | No audience, more than one, or one that is not 1 to 256 printable ASCII characters | Ask with `&audience=` and the verifier's audience |
 | `E_ID_TOKEN_UNSUPPORTED` | Not a control-plane workflow job, or not native | [§3](#3-what-is-not-supported) |
-| `E_ID_TOKEN_AUDIENCE` | No audience, a malformed one, or one not on the allowlist for the job's environment | [§6](#6-the-repositorys-allowlist); the message says which |
 | `E_ID_TOKEN_DISABLED` | Issuance is off, or no key can sign | latem-cloud's operator: [`docs/oidc-keys.md`][keys] |
 | `E_ID_TOKEN_MACHINE` | The machine's token is invalid or revoked | `latem doctor` |
 | `E_ID_TOKEN_NOT_RUNNING` | The run is not running on this machine | Ask while the job runs |
@@ -514,6 +541,7 @@ first). RUNNER_SPEC §21 is the reference.
 | `E_ID_TOKEN_PERMISSION` | The job lacks `id-token: write` | Add it under the job's `permissions:` |
 | `E_ID_TOKEN_FORK` | A pull request, or a ref that is neither a branch nor a tag | [§3](#3-what-is-not-supported) |
 | `E_ID_TOKEN_ENVIRONMENT` | The environment's rules do not allow the ref, or approval is missing | Approve the job, or deploy from an allowed ref |
+| `E_ID_TOKEN_AUDIENCE` (not allowed) | The audience is not on the repository's allowlist for the job's environment | [§6](#6-the-repositorys-allowlist); the message says which |
 | `E_ID_TOKEN_LIMIT` | The job has had 20 tokens | Ask once per use, not in a loop |
 
 ---
