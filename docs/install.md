@@ -299,7 +299,7 @@ leaving it to a daily line in a log nobody is reading.
 
 ## Build from source
 
-With Go 1.25 or newer:
+With Go 1.26 or newer:
 
 ```console
 $ git clone https://github.com/Abyssinia-Labs/latem && cd latem
