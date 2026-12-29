@@ -41,8 +41,11 @@ set -euo pipefail
 grep -q 'Bearer the-token' || exit 22   # the -K - config, on stdin
 for a in "$@"; do case "$a" in *the-token*) echo "token in argv" >&2; exit 1;; esac; done
 while [ $# -gt 0 ]; do [ "$1" = -d ] && body=$2; shift; done
+# A curl that exits 0 whatever it was told, as macOS 27's does with --retry.
+[ -z "${GITHUB_SAYS:-}" ] || { printf %s "$GITHUB_SAYS"; exit 0; }
 n=$(wc -l < "$CHECKS" | tr -d ' ')
 jq -c --argjson id "$n" '. + {id: $id, app: {id: 5520242}}' <<<"$body" >> "$CHECKS"
+printf 201
 `)
 	b.write("gh", `#!/usr/bin/env bash
 set -euo pipefail
@@ -78,7 +81,7 @@ func (b *releaseBench) run(script string, env []string, args ...string) (string,
 		"CHECKS=" + b.checks,
 		"GITHUB_REPOSITORY=Abyssinia-Labs/latem",
 		"GITHUB_OUTPUT=" + filepath.Join(b.dir, "output"),
-		"GH_TOKEN=the-token", "WAIT_SECONDS=0", "POLL_SECONDS=0",
+		"GH_TOKEN=the-token", "WAIT_SECONDS=0", "POLL_SECONDS=0", "RETRY_SECONDS=0",
 	}, env...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
@@ -140,6 +143,15 @@ func TestReleaseMac_WhatTheMacSaysDecidesTheSignature(t *testing.T) {
 	b.report("v1.0.0", binary, "success")
 	if got, _ := b.await("v1.0.0", binary); got != "passed" {
 		t.Errorf("a re-run that passed: result = %q, want passed", got)
+	}
+}
+
+func TestReleaseMac_APostGitHubRefusedIsNotPosted(t *testing.T) {
+	b := newReleaseBench(t)
+	out, err := b.run("report-mac.sh", []string{"GITHUB_SAYS=403"},
+		relCommit, "v1.0.0", b.write("latem", "the release"), "success")
+	if err == nil || strings.Contains(out, "posted") {
+		t.Errorf("a 403 passed for a post: err = %v\n%s", err, out)
 	}
 }
 

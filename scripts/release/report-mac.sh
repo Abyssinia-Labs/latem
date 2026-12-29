@@ -24,9 +24,21 @@ body=$(jq -n --arg name "release test $version" --arg sha "$commit" \
     name: $name, head_sha: $sha, status: "completed", conclusion: $conclusion,
     output: {title: $title, summary: ("The darwin/arm64 binary, built and run on " + $on + ".")}
   }')
-printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
-  curl -fsS --retry 5 --retry-all-errors --max-time 30 -K - \
-    -H 'Accept: application/vnd.github+json' \
-    -X POST "${GITHUB_API_URL:-https://api.github.com}/repos/$GITHUB_REPOSITORY/check-runs" \
-    -d "$body" -o /dev/null
-echo "posted \"release test $version\": $conclusion, $title"
+# Retried here and judged by the answer's status, not by curl's --retry and exit
+# code: macOS 27's curl 8.14.1 exits 0 on a 404 once --retry is given, and a
+# check that was never posted would read as posted.
+for attempt in 1 2 3 4 5; do
+  status=$(printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+    curl -sS --max-time 30 -K - -o /dev/null -w '%{http_code}' \
+      -H 'Accept: application/vnd.github+json' \
+      -X POST "${GITHUB_API_URL:-https://api.github.com}/repos/$GITHUB_REPOSITORY/check-runs" \
+      -d "$body") || true
+  if [ "$status" = 201 ]; then
+    echo "posted \"release test $version\": $conclusion, $title"
+    exit 0
+  fi
+  echo "GitHub answered ${status:-nothing} to attempt $attempt" >&2
+  sleep "${RETRY_SECONDS:-5}"
+done
+echo "::error::could not post what this Mac tested" >&2
+exit 1
