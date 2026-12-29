@@ -47,7 +47,7 @@ func TestParseKey_AcceptsWhatAppleIssues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseKey: %v", err)
 	}
-	if got.D.Cmp(key.D) != 0 {
+	if !got.Equal(key) {
 		t.Fatal("ParseKey returned a different key")
 	}
 }

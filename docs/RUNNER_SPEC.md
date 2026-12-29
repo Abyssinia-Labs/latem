@@ -85,7 +85,7 @@
 
 ## 3. Technology choices
 
-**Language: Go 1.25+.** Single static binary, trivial cross-compilation to `darwin/arm64` and `linux/amd64`, first-class process and signal handling, mature Docker SDK. No runtime to install on the target machine, which matters for G6. Pin the toolchain line in `go.mod`: Go supports only the two most recent releases, and shipping the security-critical paths in §5 on an unsupported toolchain is not defensible.
+**Language: Go 1.26+.** Single static binary, trivial cross-compilation to `darwin/arm64` and `linux/amd64`, first-class process and signal handling, mature Docker SDK. No runtime to install on the target machine, which matters for G6. Pin the toolchain line in `go.mod`: Go supports only the two most recent releases, and shipping the security-critical paths in §5 on an unsupported toolchain is not defensible.
 
 **One binary, subcommands.** `latem agent`, `latem run`, `latem register`, `latem doctor`, `latem cache`, `latem logs`. Ships as `latem`. Avoids a second artifact and keeps the CLI and daemon on identical config-parsing code.
 
