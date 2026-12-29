@@ -59,7 +59,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.inputs.ref || github.ref }}
+          # The commit, not the branch's name: a push during a rehearsal had
+          # this job test one commit and `build` build the next.
+          ref: ${{ github.event.inputs.ref || github.sha }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -90,7 +92,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event.inputs.ref || github.ref }}
+          ref: ${{ github.event.inputs.ref || github.sha }}
 
       - uses: actions/setup-go@v6
         with:
