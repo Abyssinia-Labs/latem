@@ -1,0 +1,63 @@
+# The Mac half of a release, on a Mac of ours.
+#
+# release.yml builds, signs and publishes on GitHub's Linux machines, which are
+# always there. Its Macs are not: a release waited fifteen minutes for one and
+# was cancelled, twice in one day (29 December 2026). So latem runs this file
+# instead. It builds the tag's commit as release.yml does, tests the result on
+# a real Mac, and posts a check with the sha256 of what it tested. release.yml
+# signs only when that is the sha256 of the file it built
+# (scripts/release/await-mac.sh), and asks GitHub for a Mac when no answer
+# comes.
+#
+# # Whose code this runs
+#
+# It runs natively, as the person whose Mac it is, so only what a maintainer
+# has already tagged may reach it. There is no pull_request trigger, and the
+# machine's own config admits this repository's main and v* tags and nothing
+# else (docs/release.md §3): a pull request is refused by the machine, whatever
+# this file is changed to say.
+#
+# GitHub skips the job: vars.LATEM is set on the machine and not here.
+
+name: release (Mac)
+
+on:
+  push:
+    tags: ["v*"]
+  # The rehearsal's half. Start it in latem on the ref release.yml rehearses.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # For the check that says what was tested.
+  checks: write
+
+jobs:
+  test:
+    name: test the Mac build
+    if: vars.LATEM == 'true'
+    runs-on: [macos, arm64]
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ github.event_name == 'push' && github.ref_name || 'v0.0.0-dryrun' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: build it as release.yml does
+        run: scripts/release/build.sh "$VERSION" darwin arm64 "$RUNNER_TEMP/latem"
+
+      - name: run it
+        run: scripts/release/smoke.sh "$VERSION" "$RUNNER_TEMP/latem"
+
+      - name: say what was tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release/report-mac.sh "$(git rev-parse HEAD)" "$VERSION" "$RUNNER_TEMP/latem" success
+
+      # Said too, or release.yml would take silence for no Mac being free and
+      # ask GitHub's instead.
+      - name: say that it did not pass
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release/report-mac.sh "$(git rev-parse HEAD)" "$VERSION" "$RUNNER_TEMP/latem" failure
