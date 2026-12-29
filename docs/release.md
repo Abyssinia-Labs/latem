@@ -132,17 +132,51 @@ gh workflow run bump.yml -R Abyssinia-Labs/homebrew-tap -f version=v0.1.0
 
 ## 3. Rehearsing, before there is anything to lose
 
-`workflow_dispatch` builds all four targets, writes the manifest, runs the
-smoke job on a real Mac and a real Linux box, and publishes and signs nothing.
+`workflow_dispatch` builds all four targets, writes the manifest, has the
+result run on a real Mac and a real Linux box, and publishes and signs nothing.
 It needs no secrets, so it works before §2 has been done.
 
 ```bash
 gh workflow run release.yml
 ```
 
-Watch it, and read the smoke job's output rather than only its colour: it is
+The Mac's half is a workflow of its own, and GitHub does not tell latem that
+you started this one by hand. Start `release-mac.yml` on `main` too, in latem.
+Without it, the rehearsal waits ten minutes and then asks GitHub for a Mac,
+which is how to rehearse that path.
+
+Watch it, and read the Mac test's output rather than only its colour: it is
 the only thing in the pipeline that proves a cross-compiled `darwin/arm64`
 binary executes on macOS at all.
+
+### The Mac that tests it
+
+GitHub's Linux machines are always there and its Macs are not: on 29 December
+2026 a release waited fifteen minutes for one and was cancelled, twice. So the
+Mac test runs on a Mac of ours, through latem, and GitHub's is the fallback.
+
+Two machines that never meet have to agree on one file. `release-mac.yml`
+builds the tag's commit with the script `release.yml` builds with, runs the
+result, and posts a check on the commit, `release test <version>`, whose title
+is the sha256 of what it ran. `release.yml`'s `mac` job compares that with the
+file about to be signed. A Mac that says no, or that built other bytes, stops
+the release. Silence for ten minutes does not: `mac-github` runs the same test
+on GitHub's Mac.
+
+It is set up once, on a Mac that runs latem:
+
+```bash
+latem repo add Abyssinia-Labs/latem --allowed-refs 'main,refs/tags/v*'
+latem vars set --repo latem LATEM true
+```
+
+Then turn on `release-mac.yml`, and only that one, for the repository in latem.
+
+**Give `--allowed-refs` as it is above.** Without it `latem repo add` also
+admits `refs/pull/*/merge`, and this is a public repository whose job runs
+natively, as you. With it the machine refuses a pull request's code itself,
+whatever a workflow is changed to say. A tag is something only a maintainer
+can push.
 
 ---
 
@@ -178,8 +212,10 @@ What then runs, in order, with each stage gating the next:
 | Job | What it is for |
 |---|---|
 | `gate` | `make check`'s four parts — build, vet, `test -race`, lint — against the exact tree being shipped. A tag can be pushed at any commit, including one that never passed `ci.yml` |
-| `build` | Four targets from one Linux runner, `-trimpath`, `-s -w`, `-X main.version=<tag>`; archives; the sha256 manifest, verified with `sha256sum -c` on the spot |
-| `smoke` | Unpacks the artefact on a real Mac and a real Linux box and runs `version --short`, `init` and `doctor`. It reads the platform off `uname` and prints which archive it opened. `version --short` is not a formality — self-update runs exactly that on a downloaded binary and refuses the release if the answer disagrees |
+| `build` | Four targets from one Linux runner, with `scripts/release/build.sh`: `-trimpath`, `-s -w`, `-X main.version=<tag>`, and go.mod's `toolchain`, so another machine gets the same bytes; archives; the sha256 manifest, verified with `sha256sum -c` on the spot |
+| `smoke` | Unpacks the artefact on a real Linux box and runs `version --short`, `init` and `doctor`. It reads the platform off `uname` and prints which archive it opened. `version --short` is not a formality — self-update runs exactly that on a downloaded binary and refuses the release if the answer disagrees |
+| `mac` | Waits up to ten minutes for a Mac of ours to have run the same test (§3), and compares the sha256 it tested with this release's `darwin/arm64` binary. A no, or another sha256, stops the release |
+| `mac-github` | Only when no Mac of ours answered: the smoke test on GitHub's Mac |
 | `sign` | minisign over the manifest, then **verification against the committed `trusted.pub`**. That check is what catches an Actions secret holding a key no binary in the release trusts, which is otherwise discovered by an agent, silently, a day later |
 | `publish` | `gh release create` with all six assets and notes |
 | `tap` | Starts the Homebrew tap's `bump.yml` for this release, so brew has it in minutes. Skipped for a prerelease, and a warning without `HOMEBREW_TAP_TOKEN` (§2) |
@@ -221,8 +257,8 @@ Stated rather than left to be discovered:
   Gatekeeper to approve a double-click. Notarizing a CLI needs a Developer ID
   certificate in CI and is worth doing the first time someone installs by
   double-clicking rather than by `curl | sh`.
-- **Two of the four archives are published untested.** The smoke job covers
-  whatever its two runners turn out to be — one macOS, one Linux, printed in
+- **Two of the four archives are published untested.** The tests cover
+  whatever their two machines turn out to be — one macOS, one Linux, printed in
   the log — which in practice is `darwin/arm64` and `linux/amd64`. Covering the
   other two means runners of those architectures, which this repository does
   not currently have.

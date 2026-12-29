@@ -97,7 +97,8 @@ jobs:
   # runners cost nothing, and a regression found after merging is found late.
   #
   # latem's own CI runs here and never on latem's machines: a public
-  # repository's pull requests are anyone's code.
+  # repository's pull requests are anyone's code. What a maintainer has tagged
+  # is another matter: release-mac.yml.
   integration:
     runs-on: ubuntu-24.04
     steps:
