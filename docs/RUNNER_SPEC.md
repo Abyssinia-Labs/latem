@@ -537,6 +537,8 @@ approval_ttl = "24h"
 
 # `tools` are exact versions this repository's jobs have on a native runner, in
 # front of the machine's own. `latem setup apply rust-1.100.1` writes it (A125).
+# What the commit itself asks for, in .bun-version, .nvmrc and the like, comes
+# before it (A127).
 # tools = ["rust-1.100.1"]
 
 [repos.api]
@@ -1083,7 +1085,7 @@ Being the default raises the stakes on everything below rather than lowering the
 - Every step runs `bash -lc` as a **new process**, so the login environment (Homebrew paths, rbenv, nvm) is present and, per §9, nothing else carries between steps.
 - **`LANG=en_US.UTF-8` is set in the step's environment** (§9, amendment A33), below the run environment so a job can override it. The hole this leaves is worth stating: `-lc` is a *login* shell, and a profile runs after execve, so an `export LC_ALL=C` in `~/.bash_profile` still wins. `latem doctor` therefore probes the locale by running this same shell the same way rather than by reading the executor's code — the only answer that accounts for the profile is the one the shell gives.
 - **The runner's `[runner.native]` `env` and `path_prepend`** (amendment A60) lie beneath the run environment, with `LANG`: `env` is set unless the job or step sets the name, and `path_prepend` goes in front of the PATH the step inherits from the agent — a job that sets PATH replaces both, and `$GITHUB_PATH` additions go in front of them. They say where a toolchain lives that launchd's PATH does not reach, which on a Mac is every keg-only Homebrew install.
-- **The exact versions in `[repos.<key>] tools`** (amendment A125) go in front of `path_prepend`, for that repository's runs only. A login shell's profile is followed by one assignment that puts them first again, because macOS's `path_helper` moves them behind the system's.
+- **The versions the run's commit asks for** (amendment A127), and where it asks for none the exact versions in `[repos.<key>] tools` (A125), go in front of `path_prepend`, for that run only. A login shell's profile is followed by one assignment that puts them first again, because macOS's `path_helper` moves them behind the system's.
 - **`[docker] host` is set as `DOCKER_HOST`** (amendment A111), beneath the runner's `env` and the job's: a native step that runs `docker` or `docker buildx` reaches the daemon the agent's docker runners use. With no `[docker] host`, the step inherits the agent's own `DOCKER_HOST`, if it has one, as before.
 - Workspace is the run's clone directly; no copy. Because §12 produces a self-contained repository, the workspace looks identical here and inside a container.
 - Disk floor defaults to 60 GB.
@@ -6136,7 +6138,10 @@ first. A machine that has no exact version has no such line.
 | asks for an exact version, `1.3.3` | latem's copy of exactly that, or the machine's own if it is exactly that |
 | asks for a line, `22` or `1.3` | the machine's own if it is in the line, otherwise latem's copy for the line |
 | asks for at least a version, `>=22.18` or a `go` line | the machine's own if it is new enough, otherwise latem's copy for the minimum's line |
-| asks for nothing | what `[repos.<key>] tools` names, otherwise the machine's own |
+| asks for nothing, or for something latem cannot read | what `[repos.<key>] tools` names, otherwise the machine's own |
+
+In the second to fourth rows, a version that `[repos.<key>] tools` names and that is itself what the commit
+asks for goes first: a person chose it among those that will do.
 
 Where the copy that a row wants is not there, the job gets what `[repos.<key>] tools` names, otherwise the
 machine's own, and its log says `asked for Bun 1.3.3 (.bun-version), used 1.4.5`, with the command that
@@ -6161,12 +6166,12 @@ project tolerates and not what it is built with, so it is asked after every file
 reads `package.json` and nothing else unless it is told, so a repository with 1.3.14 there and 1.3.3 in
 `.bun-version` gets 1.3.14 here too, and the run names both.
 
-The files are a stranger's. They are read from the pinned commit's checkout before the first step, as
+The files are a stranger's. They are read from the pinned commit itself and not from a workspace, before the first step, as
 regular files and never through a link, up to 1 MiB each, by parsers that run nothing. What comes out is
 three things at most, each of them numbers and dots: the line, the least and the version it has to stay
 below. Those are what everything after it sees. The file's text is in no command, path or address, and in no
 log. `lts/*`, `latest`, `stable`, `nightly`, `system`, a pre-release, `<=`, an alternative (`||`) and
-whatever else is not of this shape is not guessed at: the job gets the machine's own, and the log says that
+whatever else is not of this shape is not guessed at: the job gets what the last row says, and the log says that
 the file names no version latem can read.
 
 **A name for a line.** One or two numbers for Node (`node-22`, `node-22.18`), and two for Bun, Go and Rust
@@ -6247,10 +6252,10 @@ difference. rustup's `cargo` reads `rust-toolchain.toml` itself in the same way,
 (A51), and a repository that pins Node 16 says nothing about the actions it uses. So where a job has another
 Node in front, actions are started with the one that was there before. What a `run:` step starts gets the repository's.
 
-**What a run says.** One line in its log for each tool that the job uses, or that a file asks for: `Bun 1.3.3, latem's own copy, asked for by .bun-version`,
+**What a run says.** One line in its log for each tool that the job uses, or that latem put in front for it. A file
+that asks for a tool the job was read not to use is not worth one, and is said where something in the job could not be read: `Bun 1.3.3, latem's own copy, asked for by .bun-version`,
 `Node 26.4.0, the machine's own`, `asked for Ruby 3.4.2 (.ruby-version), used 4.1.0`. The same goes to the control
-plane in the `versions` of a `running` update, in the protocol version after LAT-54's or in the one before it,
-whichever is merged first: the tool, what was asked and by which file, what was used, whose it was, and the
+plane in the `versions` of a `running` update, protocol 2.13, sent only to a control plane whose `hello` said it: the tool, what was asked and by which file, what was used, whose it was, and the
 other file where two disagree. Names, numbers and one of the file names above, and never a path.
 It explains and decides nothing. The gap check, `latem doctor` and `latem workflows check` say "has another version" in the same words, with
 the command.
