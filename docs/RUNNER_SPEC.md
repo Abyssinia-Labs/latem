@@ -183,6 +183,8 @@ The inbound command set is **closed at five kinds**: `run`, `cancel`, `plan` (A5
 
 A `run` carries `{id, repo, job, ref, inputs, origin}`. It MUST NOT carry commands, scripts, images, environment definitions, file paths, executor selection, cache configuration, timeouts, or label overrides. `RunRequest` has no field capable of expressing any of those.
 
+A `run` may also carry `release`: a text that the owner signed with a passkey, and the signature (A129). It is no definition. It is looked at only for a ref in the repository's `release_refs`, on a machine where a person pinned that passkey at the terminal, and all it can do is let one job start, once, that the pinned commit defines. A field in it that the agent does not know changes nothing.
+
 A `cancel` carries `{id, actor, reason}` and nothing executable. `reason` is display-only: capped at 200 runes, never interpolated, never passed to a shell, redacted before it is logged or persisted. It exists so a build stopped from a phone says why.
 
 A `fetch` carries `{id, run_id, path}` and asks for one artifact the agent itself reported (A120). The agent matches `(run_id, path)` exactly against its own artifacts table and opens only a regular file it finds there, under `artifacts/<run-id>/`; the path is never joined to anything before that match. It runs nothing, carries no address, and the file goes back on a connection the agent dials (INV-1).
@@ -193,7 +195,7 @@ An `ack` may carry an identity token (A121). That is not a sixth kind: it answer
 
 The agent resolves `job` against the registry it read from disk. An unknown name is rejected with `E_UNKNOWN_JOB` before any process starts.
 
-*Test:* fuzz every field of every command kind with hostile values, a fetch's path with traversals, absolute paths and paths the run did not report, and a setup's names with options, paths, URLs and taps, among them; assert no execution occurs outside the registry-declared command set, and assert the JSON decoder rejects any `kind` outside the closed set rather than defaulting.
+*Test:* fuzz every field of every command kind with hostile values, a fetch's path with traversals, absolute paths and paths the run did not report, a setup's names with options, paths, URLs and taps, and both fields of a release, among them; assert no execution occurs outside the registry-declared command set, and assert the JSON decoder rejects any `kind` outside the closed set rather than defaulting.
 
 ### INV-3 — Broker-supplied values are never interpolated into a shell
 
@@ -256,13 +258,17 @@ Draft 01 said the glob was "matched after resolution," which is meaningless — 
 
 Draft 02 had steps 4 and 5 the other way round, and amendment A27 swapped them. Matching still happens against the name, so nothing about the policy answer changes; what changes is that the commit is known *before* the policy decision, which is what lets a run refused by step 5 be parked with the commit an operator is being asked to approve. Resolving first costs a `git rev-parse` against a mirror that has already been fetched — a local read, no clone, and nothing in the commit is looked at, let alone executed.
 
-Two consequences worth stating because they are the point of the rule. `refs/heads/main` and `main` are the same ref and get the same policy answer — a fully-qualified spelling cannot smuggle a branch past a short-form allowlist. And `refs/pull/*`, `refs/merge-requests/*`, and every other server-synthesised namespace fail step 3 by construction, so an untrusted pull request cannot execute without an explicit, deliberate config entry. A54's `latem repo add` writes that entry, `refs/pull/*/merge`, so that a pull request's checks run. Since A85, such a run still waits for approval of its commit when it asks for a secret or would run on a runner that does not isolate it.
+Two consequences worth stating because they are the point of the rule. `refs/heads/main` and `main` are the same ref and get the same policy answer — a fully-qualified spelling cannot smuggle a branch past a short-form allowlist. And `refs/pull/*`, `refs/merge-requests/*`, and every other server-synthesised namespace fail step 3 by construction, so an untrusted pull request cannot execute without an explicit, deliberate config entry. A54's `latem repo add` writes that entry, as `refs/pull/*/merge` and `refs/pull/*/head` (A129), so that a pull request's checks run. Since A85, such a run still waits for approval of its commit when it asks for a secret or would run on a runner that does not isolate it.
 
 #### Approval
 
 Runs on non-matching refs enter `awaiting_approval` and require a local `latem approve <run-id>`. Approval is a local action only; a broker cannot grant it, and no inbound command kind can express it (INV-2). It is a person's: `latem approve` refuses without a terminal on its stdin and stdout, and at one it shows the commit and approves only when the person types it (A89).
 
-`latem try` (A76) is the other local approval: the run it queues is a commit it has just made from the operator's working tree, and it is created approved for exactly that commit, in the row, where no broker can write.
+A release (A129) is the other approval, and the only one that is not typed at the machine. The owner's passkey signs one job of a ref in `release_refs`, a broker carries what was signed, and the machine checks it against a public key that a person pinned at its terminal. So a broker still cannot grant an approval. It can deliver one, for that job at that commit, once.
+
+A ref in `release_refs` is never trusted as one in `allowed_refs` is, also when it matches both. Its jobs run on an isolated runner when they ask for nothing, and wait for `latem approve` or a release otherwise.
+
+`latem try` (A76) approves locally too: the run it queues is a commit it has just made from the operator's working tree, and it is created approved for exactly that commit, in the row, where no broker can write.
 
 **Approval is bound to a commit, not to a ref.** `latem approve` records `approved_at` and `approved_sha` (§22), where `approved_sha` is the commit the run was parked at, and gate 8 admits an out-of-policy run only while the freshly resolved commit still equals it. This is the whole content of the mechanism rather than an implementation detail. The reason this invariant exists at all is that a `ref` can point at a branch a contributor controls — so an approval that granted the *ref* could be obtained for a benign commit and spent on a hostile one: push, ask, get approved, force-push, and the run builds what arrived last. That is a time-of-check-to-time-of-use hole wide enough to defeat the invariant completely, and an approval mechanism with it is decoration.
 
@@ -378,6 +384,16 @@ type RunRequest struct {
     Ref    string            `json:"ref"`              // validated, INV-3
     Inputs map[string]string `json:"inputs,omitempty"` // declared inputs only
     Origin Origin            `json:"origin"`           // for audit only
+    // Release lets one job of a ref in release_refs deploy (A129). Absent for
+    // every other run.
+    Release *Release         `json:"release,omitempty"`
+}
+
+// Release is what the owner's passkey signed, byte for byte and at most 64 KiB,
+// and its answer, at most 8 KiB. Verified here, against the pinned key.
+type Release struct {
+    Intent    string           `json:"intent"`
+    Assertion ReleaseAssertion `json:"assertion"` // authenticator_data, client_data, signature: base64url
 }
 
 // CancelRequest carries an identifier and nothing executable.
@@ -547,6 +563,12 @@ allowed_refs = ["main", "release/*"]   # expanded to refs/heads/* — INV-5
 require_approval_otherwise = true
 approval_ttl = "24h"
 
+# `release_refs` are branches an agent writes, such as a fix's (A129). Their jobs
+# are held as a pull request's are, also where allowed_refs matches them, and one
+# deploys only with its owner's signature. Off unless written:
+# `latem repo release-refs myapp '*-incident-fix-*'`, at this machine's terminal.
+# release_refs = ["*-incident-fix-*"]
+
 # `tools` are exact versions this repository's jobs have on a native runner, in
 # front of the machine's own. `latem setup apply rust-1.100.1` writes it (A125).
 # What the commit itself asks for, in .bun-version, .nvmrc and the like, comes
@@ -556,6 +578,12 @@ approval_ttl = "24h"
 [repos.api]
 url          = "ssh://git@forgejo.internal/me/api.git"
 allowed_refs = ["main", "refs/tags/v*"]
+
+# The passkey whose signature releases a deploy from release_refs (A129). Off
+# unless written: `latem release-key set`, at this machine's terminal.
+# [release_key]
+# public_key = "pQECAyYgASFYIA…"
+# origin     = "https://gatherd.dev"
 
 # --- runners: execution slots ---
 [[runner]]
@@ -634,6 +662,7 @@ Running two agents on one machine is possible and unsupported-by-default: pass `
 - Unknown keys are an error (strict decode). `schema_version` mismatch is fatal with a migration hint.
 - Every `[[runner]]` name is unique. Every `allowed_refs` glob compiles.
 - `executor = "tart"` requires `concurrency <= 2` (Apple's licence, §13.2). `executor = "native"` requires `concurrency == 1` (§13.3). Both are enforced here rather than discovered at runtime.
+- Every `release_refs` glob compiles and is of a branch or a tag; `refs/pull/…` has A85. `[release_key]` has both of its lines or neither: an ES256 key on P-256 in COSE's form as base64url, and an `https://` origin with no path (A129).
 - `token_file` is mode `0600`, and `~/.latem` itself is mode `0700`. A world-readable config directory holding `secrets.env` and a machine token is the whole threat model failing quietly.
 - `metrics_addr`, when non-empty, resolves to a loopback address. A non-loopback value is rejected at load — that is INV-1 enforced in the parser, which is the only place it can be enforced cheaply.
 - `remote_logs` is one of the two declared values; `derived_data` is one of `vm`|`shared`.
@@ -819,6 +848,8 @@ Gates 1–5 run **before** any network or filesystem activity, so a hostile requ
 Draft 02 had this gate park the run instead, and amendment A27 removed that. A run parked here carries no `sha` — nothing has been fetched, so the ref has not been resolved and cannot be — and `latem approve` binds an approval to a commit. The invariant's second half was therefore unreachable from its first: the runs the cheap gate parked were precisely the ones no approval could release. The cost of deferring is one incremental mirror fetch and one `rev-parse` for an out-of-policy ref on a repo that permits approval. That is bounded by the runner pool and is strictly less than what the same repo already spends on a ref that *is* in policy, which is a full clone and a build.
 
 If *any* expansion could match, proceed and let gate 8 decide for real against the one that actually exists. The check is sound in the direction that matters: it never lets something through that gate 8 would admit on its own.
+
+**`release_refs` at the gates** (A129). At gates 4 and 8 a ref in it is as admissible as one in `allowed_refs`. A `run` with a `release` for such a ref is checked in three places, and refused with `E_RELEASE` at the first check that fails: at gate 8 the signature, that it is a release, its times, and that it names this machine, repository, ref, commit, file, job, event, attempt and inputs; where the file is compiled, its digest, and then the job's environment and what the job reads; at gate 15 that the runner isolates it and that the release was never used. Gate 13 gives a released job the first runner with its labels *that isolates it*. Gate 15 holds a job without a release that asks for a secret, an environment, a token that can write or a native runner. Gate 18 mounts no cache for either.
 
 **Gate 5 vs gate 17.** The runner is not selected until gate 13, so gate 5 can only enforce the weakest floor across enabled runners. Gate 17 re-checks the selected runner's own `min_free_gb` — the Tart runner's 150 GB is not a sensible bar for admitting a Docker job. Checking twice costs one `statfs` and prevents both a false rejection and a build that dies at 80% with a full disk.
 
@@ -1122,6 +1153,8 @@ latem-cache-<runner-name>-<cache-name>
 
 Scoping by runner rather than by repo is deliberate: package stores are content-addressed and benefit from sharing across repos, while per-runner scoping avoids the concurrency hazard below without a lock in the hot path.
 
+A job on a ref in `release_refs` mounts none of them, no tool cache of the runner's and no warm workspace, released or not (A129). What it needs it fetches, and what it leaves goes with the run.
+
 ### 14.2 Tart / native caches
 
 Host directories, shared into the VM with `--dir`, or used in place for native:
@@ -1188,6 +1221,7 @@ Rules:
 - A declared secret that resolves empty is `E_MISSING_SECRET` at admission, not a runtime surprise 40 minutes in.
 - `latem doctor --secrets` reports resolvable/unresolvable **names only**, never values.
 - A pull request's job resolves no secret from any link of the chain until its commit is approved on the machine with `latem approve`. Until then it waits in `awaiting_approval`, and no store is asked anything (A85).
+- A job that its owner released (A129) gets the secrets of the environment it was signed for and no others: in every link of the chain only the name scoped `R/E` is asked, never `R/NAME` or a bare `NAME`. A name that is only there reads as empty, and the log says so. The release is written down as used before the first is read.
 - `latem secrets set [--repo R] [--env E] NAME` writes a value where links 2 and 3 read it, under the scoped name the run's lookup builds (A50, A54); the value arrives on stdin or at a prompt that does not echo, never in argv. `latem secrets list` prints names and scopes and reads no value. A value with a control character in it other than tab and a line ending is refused, and so is a variable's (A73).
 - A workflow job's variables are read from the vault too, with `[secrets] vault = true` (A104): a variable entry, never a secret's, in each scope before config.toml's (A96).
 - `latem secrets copy --to HOST [--repo R] [--env E] NAME...` reads each value from secrets.env or the Keychain here, under exactly that scope, and hands it to `latem secrets set` on HOST over ssh, on its stdin (A73).
@@ -1369,6 +1403,8 @@ latem approve <run-id>               Local-only, at a terminal: shows the commit
 latem register [--url U] [--token-file F] [--code XXXX-XXXX]   Write config + machine token, verify connectivity; no token: approve in the browser (A54), or on the web app page that minted --code (A118)
 latem service reload                 Apply config.toml to the running agent (SIGHUP, A54)
 latem repo add <owner/name> | list | remove <key>   Edit [repos.*] and reload (A54)
+latem repo release-refs <key> <pattern>… | --off   Branches an agent writes: their jobs are held, and one deploys only with a release; asks at a terminal, and off one exits 4 (A129)
+latem release-key set [--origin O] | show | remove   Pin the passkey that releases them: at a terminal, once its fingerprint is compared and typed; off one exits 4. remove needs none (A129)
 latem secrets set | list | rm [--repo R] [--env E] NAME   Values from stdin or a hidden prompt (A54)
 latem secrets copy --to HOST [-i KEY] [--repo R] [--env E] NAME...   To another machine's `secrets set`, on ssh's stdin (A73)
 latem vars set | list | rm --repo R [--env E] NAME [VALUE]   Edit [repos.*.vars] and reload (A54); list shows OpenVault's too, and which answers (A96)
@@ -1396,6 +1432,7 @@ latem version
 - Tart base image exists, and its actual on-disk size versus `min_free_gb`
 - **Mirrors and `work_dir` are on the same filesystem** — if not, §12's clones silently stop hardlinking and every run gets slower for no visible reason
 - Every configured repo reachable with current credentials. One this machine's login cannot read is a warning rather than a failure when it is an https GitHub repository and a control plane is configured, because jobs bring a token for it (A72)
+- For each repository with `release_refs`: the refs, the pinned passkey's fingerprint, and what is missing before a release can run: a pinned passkey, the repository's name on GitHub, a runner that isolates. A pattern that takes in a plain name in `allowed_refs` is a warning, since that branch is then held too (A129)
 - **A GitHub login the agent cannot reach at boot**, on Linux (A72): `gh` keeps its login in a desktop keyring, which stays locked until someone logs in, and the agent starts before that. doctor runs in the session with the keyring open, so the repo check above passes on the machine this is about
 - Every declared secret resolvable (names only), with a warning for any resolving shorter than 6 characters (§16)
 - **App Store Connect credential *agreement*, not presence** (amendment A35). Under `--secrets`, and only when all three of `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID` and `APP_STORE_CONNECT_KEY_P8` resolve: the key id's shape, the issuer id being a UUID rather than a key id pasted into the wrong field, the `.p8` parsing as EC P-256, whether the key material fingerprints to an `AuthKey_*.p8` on this machine whose name *disagrees* with the key id, and finally a read-only `GET /v1/apps` with both token forms so Apple can say which kind of key this is. Every one of those failures is the same 401 from `fastlane pilot upload`, two minutes into an upload, after a full build. Diagnostics print key ids, fingerprints and bundle ids and never key material (INV-4)
@@ -1446,6 +1483,7 @@ Stable codes; the web app maps them to human copy, and they appear in `Update.Er
 | `E_AMBIGUOUS_REF` | rejected | no | Both `refs/heads/<ref>` and `refs/tags/<ref>` exist; the agent will not guess |
 | `E_UNKNOWN_JOB` | rejected | no | Job absent from the registry at that commit |
 | `E_NO_RUNNER` | rejected | no | No runner carries all `runs_on` labels |
+| `E_RELEASE` | rejected | no | The job came with a release that may not be used here: not signed by the pinned passkey, for another job, too late, on a runner that does not isolate it, or used already. The message says which, and it cannot be approved: the owner starts the job again and releases that one (A129) |
 | `E_BAD_INPUT` | rejected | no | Undeclared input, or a type/bound violation |
 | `E_MISSING_SECRET` | rejected | no | Declared secret did not resolve |
 | `E_SETUP_OFF` | rejected | no | A `setup` on a machine whose `[agent] install_tools` is not on, as config.toml is on disk now (A124) |
@@ -1492,7 +1530,7 @@ Twelve codes answer a request rather than end a run, and never appear in `Update
 | `E_ID_TOKEN_ENVIRONMENT` | control plane | The job's environment no longer allows its ref, or lacks a required approval |
 | `E_ID_TOKEN_LIMIT` | control plane | The job has had as many tokens as one job may |
 
-One code never appears in `Update.ErrorCode` because it never belongs to a run: `E_AGENT_DOWN` is what a `latem run` that follows or waits exits with (exit 3) when no agent is listening (§7.3, A81). It is a CLI condition, not a run outcome. So is exit 4, `latem approve` with no terminal on stdin or stdout (A89), and `latem setup apply` naming an item that is a person's to do (A94).
+One code never appears in `Update.ErrorCode` because it never belongs to a run: `E_AGENT_DOWN` is what a `latem run` that follows or waits exits with (exit 3) when no agent is listening (§7.3, A81). It is a CLI condition, not a run outcome. So is exit 4, `latem approve`, `latem release-key set` or `latem repo release-refs` with no terminal on stdin or stdout (A89, A129), and `latem setup apply` naming an item that is a person's to do (A94).
 
 ---
 
@@ -1568,7 +1606,20 @@ CREATE TABLE cache_meta (
   size_bytes    INTEGER,
   last_used_at  INTEGER
 );
+
+-- The owner's releases that a run here has used (A129). One row for each, and
+-- none is ever removed.
+CREATE TABLE releases (
+  approval_id TEXT PRIMARY KEY,   -- the owner's, from what they signed
+  run_id      TEXT NOT NULL,
+  repo        TEXT NOT NULL,
+  sha         TEXT NOT NULL,
+  environment TEXT NOT NULL,
+  spent_at    INTEGER NOT NULL
+);
 ```
+
+A row of `releases` is written before the job's first secret is read, and is on disk when the write returns: the database's own commits survive the agent and not a power cut (`synchronous = NORMAL`), so this one asks for a checkpoint.
 
 `broker_state` is keyed by `(run_id, broker)`, and the key is the whole point (amendment A28). Draft 02 put `reported_state` and `last_acked_seq` on `runs`, one of each for the machine, which is correct for a machine with one broker and wrong for a machine with two — and §7 defines two.
 
@@ -2638,8 +2689,8 @@ doctor` warns about it and names the fix.
 
 **`latem repo add <owner/name>`** writes `[repos.<key>]` — the key is the repository's name,
 lowercased into §8's key characters, or `--key` — with `url = "https://github.com/<owner>/<name>.git"`
-and `allowed_refs` set to the repository's default branch (as `git ls-remote --symref` names it)
-and `refs/pull/*/merge`. It first runs that `ls-remote` in the agent's git environment: prompting
+and `allowed_refs` set to the repository's default branch (as `git ls-remote --symref` names it),
+`refs/pull/*/merge` and, since A129, `refs/pull/*/head`. It first runs that `ls-remote` in the agent's git environment: prompting
 off, the git state variables dropped as `internal/source` drops them, and no `SSH_AUTH_SOCK`,
 since a service does not inherit one. A repository that answers only with the operator's ssh
 agent is refused with that diagnosis, as `doctor`'s repo check gives it; `--no-verify` skips the
@@ -6390,12 +6441,9 @@ read. It does not choose a machine: a job that needs Go still goes where its lab
 
 ### Amendment from a branch that an agent wrote
 
-> **Proposed, not adopted.** Drafted 2026-12-30 for LAT-63. Nothing below is implemented, and the body of this
-> document still says what ships. "What it changes in the body" lists the edits that adopting it makes.
-
 | # | Section | Change | Why |
 |---|---|---|---|
-| A129 | §5 INV-2 and INV-5, §7.1, §8, §10 gates 4, 8, 13, 15 and 18, §15, §19, §21, §22, A27, A53, A85, A89, A91, A123, A124, PROTOCOL.md §2.4, §3.2, §4.5 | **A second list for a repository, `release_refs`, empty unless written. A ref in it is never trusted as one in `allowed_refs` is, also when it is in both. Its jobs are held as a pull request's are (A85), and in two more cases, and they share no cache with any other job. The one exception is a job that arrives with the owner's own passkey signature over exactly that job. The machine checks the signature itself, against a public key that a person pinned at its terminal, and then runs that job once, on an isolated runner, with the secrets of the environment it names and no others. Protocol 2.16 adds `release` to a `run`: what was signed, and the signature. No inbound command is added** | A fix ships from its own branch, which an agent wrote, its workflow files included. To deploy it, the machine has to admit the branch, and `allowed_refs` is the only way: from then on every job of the branch is trusted like `main`'s, on a native runner beside `secrets.env` and the Keychain, before the owner has seen anything. All three machines have a native runner, so none can be set up for this |
+| A129 | §5 INV-2 and INV-5, §7.1, §8, §10 gates 4, 8, 13, 15 and 18, §15, §19, §21, §22, A27, A53, A85, A89, A91, A123, A124, PROTOCOL.md §2.4, §3.2, §4.5 | **A second list for a repository, `release_refs`, empty unless written. A ref in it is never trusted as one in `allowed_refs` is, also when it is in both. Its jobs are held as a pull request's are (A85), and in two more cases, and they share no cache with any other job. The one exception is a job that arrives with the owner's own passkey signature over exactly that job. The machine checks the signature itself, against a public key that a person pinned at its terminal, and then runs that job once, on an isolated runner, with the secrets of the environment it names and no others. Protocol 2.16 adds `release` to a `run`: what was signed, and the signature. No inbound command is added. `latem repo add` admits a pull request's head beside its merge** | A fix ships from its own branch, which an agent wrote, its workflow files included. To deploy it, the machine has to admit the branch, and `allowed_refs` is the only way: from then on every job of the branch is trusted like `main`'s, on a native runner beside `secrets.env` and the Keychain, before the owner has seen anything. All three machines have a native runner, so none can be set up for this (LAT-63) |
 
 **The answer in short.** Latem Cloud already holds such a deploy until the owner's passkey signed it (LC-115). What
 is signed names the commit, the workflow file's digest, the job, the environment, the inputs and the machine. So the
@@ -6423,12 +6471,13 @@ stricter than A85:
   wrote the branch may not. The machine reads the permissions from the job it compiled.
 - *Caches.* No job on such a ref mounts a cache volume (§14) or the runner's tool cache (A51), released or not. Both
   are shared by every job of the runner, whatever its repository or ref. An unreleased job could leave a changed
-  package or a changed `bun` there, and a deploy would run it beside production's secrets. The price is a cold
-  install for each job on such a ref.
+  package or a changed `bun` there, and a deploy would run it beside production's secrets. A warm workspace (A90) is
+  shared in the same way, so none is used either. The price is a cold install for each job on such a ref. A `setup-*`
+  action fails without a tool cache, so the job has an empty one of its own, which goes with the run.
 
 Such a ref vouches for nothing else either. It lets no `checkout` of another ref through (A53), is no base for an
 agent's changes (A91), and nothing is installed for its jobs (A124). One function answers "is this ref trusted",
-`allowed_refs` and not `release_refs`, and all five places ask it.
+`allowed_refs` and not `release_refs`, and every place asks it.
 
 **2. How the machine knows that this job was released.** `run.release` has two fields:
 
@@ -6442,24 +6491,39 @@ the first that fails ends the run as `rejected` with `E_RELEASE` and the reason:
 
 1. **The signature.** The client data says `webauthn.get`, the pinned origin and no other page around it. Its
    challenge is `SHA-256("latem.release.v1" || 0x00 || intent)`. The authenticator data has the hash of the origin's
-   host and says that the user was present *and verified*. The signature over both is the pinned key's.
+   host and says that the user was present *and verified*. The signature over both is the pinned key's. The sign count
+   is not looked at: a passkey that is kept in sync between devices always answers 0, and one that counts would only have
+   this machine refuse a release because another machine had seen a later one. Check 7 is what stops a second use.
 2. **What it is.** `v`, `aud` and `action` are the ones of a release. No object in it names a field twice. A field
    the machine does not know is ignored, so one that narrows what may run needs a new `v`.
-3. **When.** This machine's clock is at most an hour past `expiresAt`. That hour is for a runner that is busy.
+3. **When.** This machine's clock is at most an hour past `expiresAt`. That hour is for a runner that is busy. The two
+   times signed are at most an hour apart, and `shownAt` is at most five minutes ahead of this clock. Latem Cloud
+   writes both, so without these two limits it could have one signed that is good for a year.
 4. **Which job, as the run says it.** `machineId` is this machine. `repository`, `ref`, `sha`, `workflowPath`,
    `jobKey`, `event`, `attempt` and `inputs` equal the run's, the inputs all and no more. The commit is on the ref, as
-   for any job (A52).
+   for any job (A52). `run.repo` is this machine's own key for the repository and is never what was signed, so
+   `repository` is compared with the name on GitHub that this machine's config has, in any capitals: `github`, or the one
+   in a github.com `url`. A name in the event is the control plane's word and is not asked. Without one in the config
+   the release is refused, with the line to add.
 5. **Which job, as the commit says it.** The SHA-256 of the workflow file about to be compiled is `workflowSha256`. The
    compiled job's environment is `environment`. The job has no matrix, calls no workflow and is in no called one,
    and downloads no other job's files. Each job it needs succeeded and gave no output.
-6. **Where.** The runner isolates it.
+6. **Where.** The runner isolates it. A released job is given the first runner with its labels that does, whichever the
+   config names first, and is refused when none does. Without a release the choice is as ever, and the table above
+   decides.
 7. **Once.** `approvalId` is new here. It is written with the run's id in the transaction before the first secret is
-   read, and never removed.
+   read, and never removed. So it stays used when the job is refused or fails after that, and the job's error says what
+   the owner does then: start the job again, and release that one.
+
+Sizes are checked before anything is decoded, and a release over them never becomes a run. Every encoding has one form:
+base64url without padding or line breaks, five entries of the key's map in canonical CBOR, a point that is on P-256, whole
+numbers in the JSON, and no name twice.
 
 The job then gets secrets from one place: `R/E`, its repository's environment. `R/NAME` and the machine-wide `NAME` are
 not asked, so a name that is only there reads as empty, and the log says so. `github.event` is written by the machine
 from the signed ref, commit and inputs, and what came in `run.event` is dropped. A checkout step may only take the
-run's own commit, not one that another ref vouches for: `main` may have moved since the owner looked.
+run's own commit, not one that another ref vouches for: `main` may have moved since the owner looked. What a released
+job still reads that nobody signed: `github.run_id`, `github.run_number`, and its GitHub token.
 
 A second job of the same run gets nothing by it. It has another `jobKey`, and the `approvalId` is spent.
 
@@ -6481,9 +6545,10 @@ that is open today. It opens the new one no wider than the owner's signature. Wh
 check for an environment whatever the ref: "nothing gets `production`'s secrets here without a signature". It is a
 small step from this one and not part of it.
 
-*What the check costs.* About 300 lines with the standard library alone: P-256, SHA-256, and a reader for the one
-CBOR map a passkey's key is. A minute of the owner's at each machine that deploys, and again when the passkey is replaced.
-On the far side, Latem Cloud has to keep the signature until the run has ended. Nothing per run that has no release.
+*What the check costs.* About 650 lines, half of them comments, with the standard library alone: P-256, SHA-256, a strict
+reader for JSON, and one for the CBOR map that a passkey's key is. A minute of the owner's at each machine that deploys, and again when the passkey is replaced.
+On the far side, Latem Cloud has to keep the signature until the run has ended. One row and one sync to disk per
+released run, and nothing per run that has no release.
 
 *It should be in the first version.* Without it a release is one bit from outside, and that bit is all that stands
 between an agent's code and production. A mistake in Latem Cloud would be enough, not only a break-in. And INV-5's
@@ -6499,7 +6564,8 @@ repository").
 
 *What is left.* An agent with a shell on the machine can edit `config.toml`, as A89 says. So can a native job of
 `main`. A released commit's own scripts have production's secrets: the owner released that commit. A step of an
-unreleased job that breaks out of its container has everything, as a pull request's would.
+unreleased job that breaks out of its container has everything, as a pull request's would. Somebody who deletes
+`state.db` lets a release be used again until it is too late for it, two hours at most.
 
 **4. The cases.**
 
@@ -6511,17 +6577,20 @@ unreleased job that breaks out of its container has everything, as a pull reques
 | A run started again | A new attempt, so the old release does not match it, and is spent. Latem Cloud holds it for a new signature |
 | The same run sent again after a lost connection | The same run id is the same run, as today. It was kept with its release, which is no secret, so an agent that restarted while it was queued still has it |
 | Back in the queue for its concurrency group | The same run id may use its own `approvalId` again. No other can |
+| The machine's clock is wrong | Behind by more than five minutes, or ahead by more than the hour or two that are left: every release is refused, and the message has this machine's time beside the times that were signed, and says to set the clock if that is wrong. `latem doctor` compares the clock with the control plane's |
 | The agent died after the release was spent | The run is `interrupted`. Nothing starts it again. The owner looks, and signs again |
 | Pushed to since | The signed commit still builds if it is on the branch. After a force-push it is not, and the run is refused |
 | A branch that is gone | Refused, as today. So a fix's branch stays until another version is live |
-| A machine with an older latem | It has no `release_refs`, so nobody can have set one, and the ref is outside its policy as before. It would refuse a `run` with `release` as an unknown field: Latem Cloud sends none below 2.16. An older latem put back over a config that has the new keys does not start, and says which key |
+| A machine with an older latem | It has no `release_refs`, so nobody can have set one, and the ref is outside its policy as before. It would refuse a `run` with `release` as an unknown field: Latem Cloud sends none below 2.16. An older latem put back over a config that has the new keys does not start, and says which key: `latem release-key remove` and `latem repo release-refs <key> --off` first |
+| A control plane that says less than 2.16 | It is sent none of the heartbeat's three new fields, which it would refuse the whole heartbeat for. Nothing else of the machine's changes |
 | Latem Cloud does not send releases yet | The deploy is held, as any job that names an environment. Safe, and useless until it does |
 | No key pinned | A release is refused, and the reason says what to type |
 | A release for a ref in `allowed_refs` alone | It runs as it does today. The log says that the release was not looked at |
 | `latem approve` for a held one | Unchanged. A person at the terminal who types the commit gives that run what it asks for, a native runner included, as for a pull request. It is wider than a release, and the message says so. A run refused with `E_RELEASE` cannot be approved |
+| A released job on the same labels as a native and a docker runner | It runs on the docker one, in either order in the config (check 6) |
 | A deploy that needs a Mac, a file from the vault (A88) or an identity token (A121) | Each needs a native runner today, so it cannot be released this way. It is approved at the terminal, or deployed from `main` |
 | `latem run` and a `.latem/jobs.yaml` job on such a ref | The same table. No release can name one |
-| Going back to an earlier version without a signature | To one that was released from `main`: as today. To one that was itself released from a `release_refs` ref: held, because the signature in hand is over another job. Latem Cloud must not promise it ("Outside this repository"). `wayBack` signs enough to allow it later |
+| Going back to an earlier version without a signature | To one that was released from `main`: as today. To one that was itself released from a `release_refs` ref: held, because the signature in hand is over another job. Latem Cloud must not promise it ("Outside this repository"). It is not in this version. `wayBack` in the intent signs enough to allow it later, and it is wanted: the release right after every fix is the one that has none |
 
 **LAT-62 is not needed for this.** A release is checked against the digest of the file in the folder, the very bytes
 that are compiled. A checkout that wrote others than the commit holds is refused. For a job without a release the machine
@@ -6538,7 +6607,7 @@ public_key = "pQECAyYgASFYIA…"      # the passkey's, as Gatherd shows it
 origin     = "https://gatherd.dev"
 
 [repos.gatherd]
-allowed_refs = ["main", "refs/pull/*/merge"]
+allowed_refs = ["main", "refs/pull/*/merge", "refs/pull/*/head"]
 release_refs = ["*-incident-fix-*"]
 ```
 
@@ -6549,13 +6618,27 @@ release_refs = ["*-incident-fix-*"]
   is taken, which is what Apple's and Google's passkeys use. `show` prints it, and `remove` needs no terminal:
   taking trust away never does.
 - `latem repo release-refs <key> <pattern>…` writes the list, and `--off` empties it. `--off` asks as well: a ref that is
-  in both lists would be trusted again. Both reload (A54), as `[release_key]` does.
+  in both lists would be trusted again. Both reload (A54), as `[release_key]` does. Afterwards it says what a release
+  still needs here, as `doctor` does.
 - `latem repo add` never writes it. It ends with one line that says a fix's branch belongs there and not in
   `--allowed-refs`. `repo list` has a column for it.
 - `latem setup` and `doctor` say, for a repository that has the list: the refs, the key's fingerprint, and what is
-  missing: a key, an isolated runner. Setup never asks about it, and never offers it.
-- **The heartbeat** (2.16) has `repos[].release_refs`, the patterns, and `release_key`, the fingerprint. They explain and
-  decide nothing here. With them Latem Cloud can say before the owner signs that this machine would refuse.
+  missing: a key, the repository's name on GitHub, an isolated runner. Setup never asks about it, and never offers it.
+- **The heartbeat** (2.16) has `repos[].release_refs`, the patterns; `release_key`, the fingerprint; and
+  `release_origin`, the page. They explain and decide nothing here. With them Latem Cloud can say before the owner signs
+  that this machine would refuse.
+
+**The fix's checks run at `refs/pull/N/head`.** Gatherd starts them there and not on the branch (its ADR-0073), and A85
+holds that ref exactly as it holds the merge: both are under `refs/pull/`, and no gate asks which of the two it is. A test
+runs each case of A85 at both and compares. So `latem repo add` writes `refs/pull/*/head` beside `refs/pull/*/merge` for a
+repository added from now on. What it adds is that the head of a pull request that is closed, or that conflicts with
+its base, can be built as well. The secrets, the native runner and an install stay held as before. In a repository that is
+there already, the owner adds `"refs/pull/*/head"` to `allowed_refs` under `[repos.X]` in `config.toml`, and types
+`latem service reload`.
+
+One thing to know about both of them: a ref under `refs/pull/` in `allowed_refs` vouches for a checkout of its commits
+(A53) and can be the base of an agent's changes (A91), and a fix's commit is on its pull request's ref too. It was so
+before A129, for every pull request. Neither gives a job a secret.
 
 **A smaller way.** Three were looked at.
 
@@ -6563,12 +6646,12 @@ release_refs = ["*-incident-fix-*"]
   job of a fix then waits, and `latem approve` over ssh lets one go. It is safe today, with no code. It is also a
   second approval at a terminal for each fix, which is what the phone was to replace, and it gives the job every
   secret and the native runner.
-- *Only the released job, everything else held.* It would drop the first row of the table. But the fix's checks run on
-  its branch, because those of its pull request run on a merge with `main` and count only while `main` is what is live.
-  The row is A85's code as it is, so dropping it saves nothing.
-- *The mark without the signature.* It saves most of the 300 lines that question 3 names, and costs what it says.
+- *Only the released job, everything else held.* It would drop the first row of the table. The fix's checks do not need
+  the row, since they run at its pull request's head. But the row is A85's code as it is, so dropping it saves nothing,
+  and with it a workflow that starts on every push goes on working on such a branch.
+- *The mark without the signature.* It saves most of the lines that question 3 names, and costs what it says.
 
-**Outside this repository.** Each is a small change after LC-115, not one to it.
+**Outside this repository.** Each is a small change after LC-115, not one to it, and none is made by this amendment.
 
 Latem Cloud:
 
@@ -6576,11 +6659,12 @@ Latem Cloud:
    ended. It keeps none of the last three today. They let nobody do anything a second time.
 2. Send them as `run.release`, only for the job that was released, only to a machine whose frames say 2.16, and again
    when the run is told again.
-3. Take the heartbeat's two fields, before any machine sends them, since it decodes one strictly. Show both, and refuse
-   to snapshot a job whose machine is too old, has another key, or has a native runner for it.
+3. Take the heartbeat's three fields, before any machine sends them, since it decodes one strictly. Show both, and refuse
+   to snapshot a job whose machine is too old, has another key or origin, or has a native runner alone for it.
 4. Read `E_RELEASE` as `failed`: the machine never started it, and nothing changed. The reason goes to the owner.
 5. Offer no way back by itself to a release whose ref is one of its machine's `release_refs`: "you are asked".
-6. The jobs' own checks must not be held, or `EVIDENCE_INVALID` follows: a held one is unfinished. The page says which.
+6. The fix's checks, which run at `refs/pull/N/head`, must not be held, or `EVIDENCE_INVALID` follows: a held one is
+   unfinished. A85 holds one that asks for a secret or has only a native runner. The page says which.
 7. Sign a pairing as `SHA-256("latem.pairing.v1" || 0x00 || challenge)`. Today `/pairing` returns a challenge that the
    passkey signs as it is. Whoever controls Latem Cloud could send a release's there, and the owner would sign it by
    pairing.
@@ -6589,30 +6673,15 @@ Gatherd: show the passkey's public key to copy; work out the challenge from the 
 the commit, repository and environment it asked for; the other half of 7. And the checks workflow asks for no secret
 and no write scope, and for a docker runner's label.
 
-**What it changes in the body.**
-
-- §5 INV-2: a paragraph after `run`'s. A `run` may carry `release`: something the owner signed, and never a
-  definition. It can only let a job start that the pinned commit defines, once, and only on a machine whose owner
-  pinned the key. Its test fuzzes both fields.
-- §5 INV-5, "Approval": "a broker cannot grant it" stays. After it: "A release (A129) is the other approval that is not
-  typed here. The owner's passkey signs it, a broker carries it, and the machine checks it."
-- §7.1 `RunRequest.Release`; §8 the two keys; §10 gate 4 counts `release_refs` as a possible match, gate 8 checks 1 to 4,
-  gate 15 checks 5 to 7, gate 18 mounts nothing; §15 the one scope; §19 the commands; §21 `E_RELEASE`, rejected, not
-  retryable; §22 `releases (approval_id PRIMARY KEY, run_id, repo, sha, environment, spent_at)`.
-
-**Tests it needs.** Without these it does not hold:
-
-- Each row of the first table, with the event named `push` and with one named as a pull request's.
-- A ref in both lists: held, vouches for no checkout, no base for changes, nothing installed.
-- A good release runs with `R/E`'s secret, and not with one that only `R` or the machine has.
-- LC-115's test vector, and signatures by a key made in the test. Then one change at a time, each refused: every
-  signed field, the origin, the host's hash, each flag, `crossOrigin`, a field twice, another key, a cut-off signature.
-- The same release for a second run, for another job of its run, after a restart, and an hour and a minute too late.
-- LAT-62's `working-tree-encoding` and `ident` repositories, with a release for what the commit says: refused.
-- No cache and no tool cache is mounted, and a file that one job left in either is not in the next.
-- No frame, `--like`, `latem mcp` or `setup apply` changes a byte of either setting. Without a terminal, exit 4.
-- 2.15 on either side: no `release` sent, no new heartbeat field sent.
+**The tests that hold it up.** Each row of the first table, with the event named `push` and with one named as a pull
+request's; a ref in both lists; LC-115's own test vector for the text and the challenge, and signatures by a key made in the
+test; then one thing changed at a time, in the signature, the encodings and every signed field; the same release for a
+second run, for another job and after a restart; a native and a docker runner on the same labels in both orders; a file
+that git wrote other than the commit has it (LAT-62); no cache, tool cache or install; exit 4 without a terminal, and
+neither setting in reach of a frame, `--like`, `latem mcp` or `setup apply`; and a control plane that says nothing, 2.12,
+2.14 or 2.15, which is sent no new field. The invariants' own suite has a control plane with a genuine release in hand,
+against a real agent and a real repository.
 
 **Found on the way, and not part of this.** The shared caches are a way in for a pull request's job too. One that asks
 for no secret runs without approval (A85), and can write to the tool cache and to every package cache that `main`'s
-deploys mount next on that runner. A85 left it open in half a sentence. It wants a ticket of its own.
+deploys mount next on that runner. A warm workspace that a docker job keeps is the same. A85 left it open in half a sentence. It has a ticket of its own, and so has the last row of question 3's table.

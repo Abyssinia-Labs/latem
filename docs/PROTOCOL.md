@@ -255,7 +255,7 @@ flight at once.
 ### 2.2 `protocol_version`
 
 `encode` sets `f.Version = protocol.Version` unconditionally, so **every frame
-in both directions carries it**. The current value is `"2.15"`.
+in both directions carries it**. The current value is `"2.16"`.
 
 **2.0 (amendment A52)** added the `plan` command and the `plan` frame that
 answers it, the workflow-run fields of `run` (§3.2), `update.outputs` (§4.2),
@@ -390,6 +390,15 @@ step. It explains and decides nothing. The agent sends it only to a control plan
 machine installs for its jobs when its frames say 2.15 or later **and** its last
 heartbeat said `install_tools: true`: a 2.14 agent has the setting and installs
 only for a `setup`.
+
+**2.16 (amendment A129)** added `release` to a `run` (§3.2): what the owner signed for
+that one job, and the signature. It also added a heartbeat's `release_key`, `release_origin` and
+`repos[].release_refs` (§4.5), and the code `E_RELEASE`. **The control plane is
+upgraded first**: it decodes a heartbeat strictly, so the agent sends the three
+fields only to one whose `hello` said 2.16 or later. A control plane sends `release`
+only to an agent whose frames say 2.16 or later: an older one refuses the whole `run` as
+malformed, and answers nothing. A 2.16 agent goes on as before with a control plane
+that says less.
 
 The agent's own test control plane fails a test if an inbound frame arrives
 without it, so a server that omits it is non-conformant against the suite that
@@ -528,7 +537,7 @@ dot**. Our negative control confirms the frozen decoder refuses it — but a
 control plane that relays an id from a webhook body has made itself the delivery
 mechanism regardless, which is why ids here are minted, never accepted.
 
-**There is no other field.** No command, script, image, environment, file path,
+**There is no other field**, but for a workflow run's below. No command, script, image, environment, file path,
 executor, cache configuration, timeout, or label override — the agent resolves
 all of that from a registry on its own disk at the resolved commit (INV-5).
 Adding a field is a security review. Our negative control confirms that a
@@ -553,6 +562,7 @@ the one above, so no inbound field names the called file.
 | Token | `token` | string | A GitHub installation token for this job alone, scoped by its `permissions`. One printable word, at most 1024 bytes. **Held in memory only**: stripped before the run is made durable, registered with the redactor before the first step, dropped when the run is terminal. An agent that restarts with the job queued builds it without one. |
 | FetchToken | `fetch_token` | string | 2.6, A72. A read-only GitHub token for this repository, for the agent's own fetches, and never given to a step. `token` is no use for that: it is cut down to the job's `permissions`, which may not include reading the code. One printable word, at most 1024 bytes. **Held in memory only**, as `token` is. Optional: without it the agent fetches with the machine's credential. |
 | Matrix | `matrix` | object | 2.1, A55. A matrix leg's values, exactly as the plan's `jobs[].matrix` gave them; absent for a job without a matrix. At most 16 KB. The agent expands the job's matrix itself from the pinned commit and builds the leg **only if these values are exactly one of its legs** — `14` is not `"14"`, and a key too many is a different leg — else the run fails `E_BAD_REGISTRY`. A matrix job run without one fails the same way. |
+| Release | `release` | object | 2.16, A129. `{intent, assertion}`. `intent` is the canonical JSON the owner's passkey signed, as a string and byte for byte, at most 64 KiB; `assertion` is `{authenticator_data, client_data, signature}`, each base64url without padding, 8 KiB together. The challenge in `client_data` is `SHA-256("latem.release.v1" \|\| 0x00 \|\| intent)`. Only with `workflow`, and only for the job that was released. The agent looks at it for a ref in the repository's `release_refs` and nowhere else, checks all of it against the job it is about to run and the passkey pinned on the machine, and uses it once: a release that does not hold ends the run as `rejected` with `E_RELEASE`, and the reason in `error_message`. One that is too large or not of this shape is a malformed frame. It is no secret, so it is kept with the run, and sent again when the run is. |
 
 #### `plan` — `protocol.PlanRequest` (2.0, A52)
 
@@ -1033,6 +1043,16 @@ send it a `setup`, as config.toml says at this beat. `false` is said, so absent 
 an agent from before 2.14 or, briefly, one that has not heard this control plane's
 `hello`. No frame changes it: `latem setup apply install-tools`, typed at the
 machine's terminal, does. Sent only to a control plane that said 2.14.
+
+`release_key` and `release_origin` (2.16, A129) are the passkey this machine takes a
+`release` from: its fingerprint, the first 8 bytes of the SHA-256 of its COSE key as
+`2DA4-5F2C-D1F9-C8E6`, and the page it signs on. Both are absent when none is pinned, and then
+every release is refused. A `repos[].release_refs` is the list of patterns of the refs that this machine
+deploys only with one, as its config has them; an entry without `refs/` is a branch.
+With the three a control plane can say, before the owner signs, that this machine
+would refuse. A fingerprint is for comparing and explaining, and nothing here is looked
+up by it. No frame changes any of them: a person at the machine's terminal does. Sent only to
+a control plane that said 2.16.
 
 `capacity` (2.3, A63) is the machine's size and what each runner's `concurrency`
 should be: `cpus`, `memory_gb`, `docker` (`cpus`, `memory_gb`: what the Docker

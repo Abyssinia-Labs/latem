@@ -108,6 +108,14 @@ event says about the pull request. A fork and a branch of the repository are
 treated alike: the payload that tells them apart is relayed by the control
 plane, and nothing on the machine can check it.
 
+A branch in a repository's `release_refs`, such as a fix's, is held in the same way, and for
+two more things: an `environment:`, and a GitHub token that can write (A129). There is a second
+way out of it. When you sign one job of it with your passkey, that job gets the secrets of
+the environment you signed for, once, and no other: a name that is only stored for the
+repository, or for the whole machine, is not even looked up, and the log names it. So
+store what a deploy needs with `--env`. See
+[Branches an agent writes](configuration.md#branches-an-agent-writes).
+
 ## From the vault
 
 Kist, which was [OpenVault](https://github.com/Abyssinia-Labs/openvault),
