@@ -107,6 +107,11 @@ type machineOptions struct {
 	files map[string]string
 	// executorKind is "docker" or "native".
 	executorKind string
+	// runner is the docker runner's name, "it" when empty. Its caches are
+	// volumes with that name in them, and outlive the test.
+	runner string
+	// allowedRefs is the repository's, main and every tag when empty.
+	allowedRefs []string
 	// concurrency is the runner's slot count.
 	concurrency int
 	// grace is agent.shutdown_grace.
@@ -126,6 +131,12 @@ func newMachine(t *testing.T, opts machineOptions) *machine {
 	if opts.concurrency == 0 {
 		opts.concurrency = 1
 	}
+	if opts.runner == "" {
+		opts.runner = "it"
+	}
+	if opts.allowedRefs == nil {
+		opts.allowedRefs = []string{"main", "refs/tags/*"}
+	}
 	if opts.grace == "" {
 		opts.grace = "10s"
 	}
@@ -144,7 +155,7 @@ func newMachine(t *testing.T, opts machineOptions) *machine {
 	case "docker":
 		runnerBlock = fmt.Sprintf(`
 [[runner]]
-name        = "it"
+name        = %q
 executor    = "docker"
 labels      = ["test", "linux"]
 concurrency = %d
@@ -152,7 +163,7 @@ concurrency = %d
   [runner.docker]
   default_image = %q
   min_free_gb   = 0.001
-`, opts.concurrency, testImage)
+`, opts.runner, opts.concurrency, testImage)
 	case "native":
 		runnerBlock = `
 [[runner]]
@@ -183,8 +194,8 @@ enabled = true
 
 [repos.app]
 url          = %q
-allowed_refs = ["main", "refs/tags/*"]
-%s`, opts.grace, repo, runnerBlock)
+allowed_refs = ["%s"]
+%s`, opts.grace, repo, strings.Join(opts.allowedRefs, `", "`), runnerBlock)
 
 	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)

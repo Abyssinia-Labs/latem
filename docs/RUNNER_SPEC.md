@@ -6769,6 +6769,20 @@ against a real agent and a real repository.
 |---|---|---|---|
 | A130 | §13.1, §13.3, §14, §19, A51, A85, A90, A91, A109 | **Pull requests get caches of their own. On a Docker runner, what a job leaves for the next one, which is its package caches, its tool cache and its warm workspace, is shared inside one of three groups: the jobs of branches and tags, across repositories; one repository's pull requests; one repository's changes runs. A pull request's job approved on the machine shares with none, and neither does a job on any other ref. All three have new names, and nothing mounts the old ones. `latem cache rm --old` deletes those. On a native runner the caches stay where they are, and an approved pull request's job uses them as a branch's does: what protects there is the approval. It gets no warm workspace and a tool cache of its own, and a changes run has a warm workspace of its own** | LAT-64. All of a runner's jobs shared one of each, and jobs of different trust should not |
 
+**Why.** What a job finds on the machine is part of what it builds, as its commit is, and nobody reads it. A cache
+holds programs and packages that a later job runs, a tool cache is on its `PATH`, and a warm workspace keeps what a build
+made in the paths a repository ignores. A pull request's job runs on a Docker runner before anybody has looked at its
+commit (A85), and so does a changes run's (A91). A branch's job makes what is shipped, and may have secrets. So there,
+what the first kind leaves is never where the second one starts. The container already keeps a job's files to itself while it
+runs, and these groups keep them to its own sort afterwards. That a job asks for no secret is no reason to share: a
+branch's build asks for none either, and a deploy ships what it made.
+
+An approval is a person's word for one commit. It says nothing of what other pull requests left, so the approved job
+starts without that, and leaves nothing behind either.
+
+`test/integration` `TestIntegration_ABranchFindsNothingOfAPullRequests` holds it on a real daemon, for each of the
+three, and `internal/run` `TestShares_WhoSharesWithWhom` for every sort of ref.
+
 **Decided by the ref, on the machine.** A job on a ref in `release_refs` shares with none, whoever released or
 approved it (A129): a fix's branch is not one of the branches below. Only on a native runner does an approved one use
 the package caches, as a pull request's does there. For every other job the group follows from the ref this machine
