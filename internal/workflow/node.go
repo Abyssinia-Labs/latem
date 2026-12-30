@@ -17,13 +17,22 @@ import (
 // become command text (INV-3). GITHUB_ACTION_PATH is made absolute here
 // because a local action's directory is relative to the workspace, which is
 // where the step starts. Exported so the executors' tests can run it for real.
-const NodeRun = `if ! command -v node >/dev/null 2>&1; then
+//
+// LATEM_ACTION_NODE is the machine's own node, where the job's repository has
+// another one first on its PATH (A127): a project that pins an old Node says
+// nothing about the actions it uses.
+const NodeRun = `node="${LATEM_ACTION_NODE:-node}"
+if ! command -v "$node" >/dev/null 2>&1; then
   echo "latem: ${GITHUB_ACTION_REPOSITORY:-this action} is a JavaScript action, and there is no node on this step's PATH" >&2
   exit 127
 fi
 GITHUB_ACTION_PATH="$(cd "$GHA_ACTION_DIR" && pwd)"
 export GITHUB_ACTION_PATH
-exec node "$GITHUB_ACTION_PATH/$GHA_ACTION_ENTRY"`
+exec "$node" "$GITHUB_ACTION_PATH/$GHA_ACTION_ENTRY"`
+
+// ActionNodeVar names the node that actions run with, when it is not the one a
+// step finds (A127).
+const ActionNodeVar = "LATEM_ACTION_NODE"
 
 // Environment keys of a JavaScript action's step that are latem's rather than
 // the action's.

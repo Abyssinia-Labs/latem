@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -85,7 +86,7 @@ func TestApplyTools_RefusesWhatIsNotOnTheList(t *testing.T) {
 	}{
 		{[]string{"go", "cobol"}, "The tools are node, bun, python, go, rust, ruby, jdk-17, android-sdk"},
 		{[]string{"go", "jdk"}, "say which JDK: jdk-17"},
-		{[]string{"go", "node-24"}, "node-24.9.0"},
+		{[]string{"go", "node-lts"}, "node-24.9.0"},
 		{[]string{"xcode"}, "latem never installs Xcode"},
 		{[]string{"go", "--repo", "app"}, "--repo says which repository an exact version is for"},
 		{[]string{"go-1.27.5", "--repo", "nope"}, `no repo "nope"`},
@@ -237,6 +238,8 @@ func goRelease(t *testing.T, version string) toolstore.Store {
 	name := "/go/go" + version + ".darwin-arm64.tar.gz"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/dl/":
+			_, _ = fmt.Fprintf(w, `[{"version":"go%s","stable":true,"files":[{"os":"darwin","arch":"arm64","kind":"archive"}]}]`, version)
 		case name:
 			_, _ = w.Write(buf.Bytes())
 		case name + ".sha256":
@@ -247,7 +250,7 @@ func goRelease(t *testing.T, version string) toolstore.Store {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	return toolstore.Store{Client: srv.Client(), Sources: map[string]string{"dl.google.com": srv.URL}, GOOS: "darwin", GOARCH: "arm64"}
+	return toolstore.Store{Client: srv.Client(), Sources: map[string]string{"dl.google.com": srv.URL, "go.dev": srv.URL}, GOOS: "darwin", GOARCH: "arm64"}
 }
 
 // An exact version is for the repositories that pin it, or the one said, and
@@ -279,7 +282,7 @@ func TestApplyTools_ExactVersions(t *testing.T) {
 	if exitCode(err) != ExitFailure || readConfigFile(t, dir) != body {
 		t.Errorf("exit %d\n%s", exitCode(err), stderr)
 	}
-	lacks(t, stderr, "no repository on this machine pins Go 1.25.1 (app has 1.26.3 in go.mod)", "--repo <key>")
+	lacks(t, stderr, "no repository on this machine pins Go 1.25.1 (app has >=1.26.3 in go.mod)", "--repo <key>")
 	if _, stderr, err = applyIn(t, dir, "go-1.25.1", "--repo", "me/app"); err != nil {
 		t.Fatalf("%v\n%s", err, stderr)
 	}
@@ -291,6 +294,32 @@ func TestApplyTools_ExactVersions(t *testing.T) {
 		t.Errorf("exit %d", exitCode(err))
 	}
 	lacks(t, stderr, "no such version")
+}
+
+// A line is the newest exact version its maker has. It is written nowhere:
+// the jobs whose commits ask for it get it (A127).
+func TestApplyTools_ALine(t *testing.T) {
+	dir, m := bareMac(t, fstest.MapFS{"go.mod": {Data: []byte("module x\n\ngo 1.26\n")}})
+	m.versions["go"], m.store = "1.26.3", goRelease(t, "1.26.3")
+	body := readConfigFile(t, dir)
+	_, stderr, err := applyIn(t, dir, "go-1.26")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, stderr)
+	}
+	lacks(t, stderr, "go-1.26 is 1.26.3 today, says dl.google.com/go",
+		"1.26.3 at "+filepath.Join(dir, "tools", "go-1.26.3", "bin", "go"), "the jobs of app get it, and of any other repository that asks")
+	if got := readConfigFile(t, dir); got != body {
+		t.Errorf("config.toml was written:\n%s", got)
+	}
+	// Another step finds another version than the one that was put here.
+	m.versions["go"] = "1.26.9"
+	if _, stderr, err = applyIn(t, dir, "go-1.26"); exitCode(err) != ExitFailure {
+		t.Errorf("exit %d\n%s", exitCode(err), stderr)
+	}
+	lacks(t, stderr, "a job's step runs 1.26.9, and not 1.26.3")
+	if _, _, err := applyIn(t, dir, "go-1.26", "--repo", "app"); exitCode(err) != ExitUsage {
+		t.Errorf("--repo with a line: exit %d", exitCode(err))
+	}
 }
 
 // The real check, with programs of its own: a step's environment and nothing

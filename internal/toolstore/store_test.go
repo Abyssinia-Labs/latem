@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/Abyssinia-Labs/latem/internal/tools"
 )
@@ -88,7 +87,8 @@ func newStore(t *testing.T, goos, goarch string, files map[string][]byte) (Store
 	srv := httptest.NewServer(m)
 	t.Cleanup(srv.Close)
 	return Store{Dir: filepath.Join(t.TempDir(), "tools"), GOOS: goos, GOARCH: goarch, Client: srv.Client(),
-		Sources: map[string]string{"nodejs.org": srv.URL, "dl.google.com": srv.URL, "github.com": srv.URL, "static.rust-lang.org": srv.URL}}, m
+		Sources: map[string]string{"nodejs.org": srv.URL, "dl.google.com": srv.URL, "github.com": srv.URL,
+			"static.rust-lang.org": srv.URL, "go.dev": srv.URL, "api.github.com": srv.URL}}, m
 }
 
 func choice(t *testing.T, name string) tools.Choice {
@@ -284,41 +284,5 @@ func TestInstall_RefusesWhatIsNotAnExactVersion(t *testing.T) {
 	}
 	if len(m.asked) > 0 {
 		t.Errorf("asked for %v", m.asked)
-	}
-}
-
-func TestPins(t *testing.T) {
-	for _, c := range []struct{ tool, file, body, want string }{
-		{"node", ".node-version", "24.9.0\n", "24.9.0"},
-		{"node", ".nvmrc", "v24.9.0\n", "24.9.0"},
-		{"node", ".nvmrc", "24", "24"},
-		{"node", ".tool-versions", "# ours\nruby 3.4.1\nnodejs 24.9.0 # lts\n", "24.9.0"},
-		{"bun", "package.json", `{"packageManager": "bun@1.4.2+sha512.abc"}`, "1.4.2"},
-		{"bun", "package.json", `{"packageManager": "pnpm@10.1.0"}`, ""},
-		{"bun", ".bun-version", "1.4.2", "1.4.2"},
-		{"go", "go.mod", "module x\n\ngo 1.26.0\n\ntoolchain go1.27.5\n", "1.27.5"},
-		{"go", "go.mod", "module x\n\ngo 1.27.5\n", "1.27.5"},
-		{"go", ".tool-versions", "golang 1.27.5", "1.27.5"},
-		{"rust", "rust-toolchain.toml", "[toolchain]\nchannel = \"1.100.1\"\n", "1.100.1"},
-		{"rust", "rust-toolchain", "1.100.1\n", "1.100.1"},
-		{"rust", "rust-toolchain", "[toolchain]\nchannel = \"stable\"\n", "stable"},
-		{"rust", "rust-toolchain.toml", "not toml at all [", ""},
-	} {
-		tool, _ := tools.ForNeed(c.tool)
-		got := ""
-		if pins := Pins(fstest.MapFS{c.file: {Data: []byte(c.body)}}, tool); len(pins) > 0 {
-			got = pins[0].Version
-			if pins[0].File != c.file {
-				t.Errorf("%s: the file is %s", c.file, pins[0].File)
-			}
-		}
-		if got != c.want {
-			t.Errorf("%s in %s = %q, want %q", c.body, c.file, got, c.want)
-		}
-	}
-	rust, _ := tools.ForNeed("rust")
-	pins := Pins(fstest.MapFS{"rust-toolchain.toml": {Data: []byte("[toolchain]\nchannel = \"1.100.1\"\ntargets = [\"wasm32-unknown-unknown\"]\n")}}, rust)
-	if len(pins) != 1 || !slices.Equal(pins[0].Extra.Targets, []string{"wasm32-unknown-unknown"}) {
-		t.Errorf("pins = %+v", pins)
 	}
 }

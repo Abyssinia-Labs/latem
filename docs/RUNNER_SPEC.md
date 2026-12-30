@@ -537,6 +537,8 @@ approval_ttl = "24h"
 
 # `tools` are exact versions this repository's jobs have on a native runner, in
 # front of the machine's own. `latem setup apply rust-1.100.1` writes it (A125).
+# What the commit itself asks for, in .bun-version, .nvmrc and the like, comes
+# before it (A127).
 # tools = ["rust-1.100.1"]
 
 [repos.api]
@@ -1083,7 +1085,7 @@ Being the default raises the stakes on everything below rather than lowering the
 - Every step runs `bash -lc` as a **new process**, so the login environment (Homebrew paths, rbenv, nvm) is present and, per §9, nothing else carries between steps.
 - **`LANG=en_US.UTF-8` is set in the step's environment** (§9, amendment A33), below the run environment so a job can override it. The hole this leaves is worth stating: `-lc` is a *login* shell, and a profile runs after execve, so an `export LC_ALL=C` in `~/.bash_profile` still wins. `latem doctor` therefore probes the locale by running this same shell the same way rather than by reading the executor's code — the only answer that accounts for the profile is the one the shell gives.
 - **The runner's `[runner.native]` `env` and `path_prepend`** (amendment A60) lie beneath the run environment, with `LANG`: `env` is set unless the job or step sets the name, and `path_prepend` goes in front of the PATH the step inherits from the agent — a job that sets PATH replaces both, and `$GITHUB_PATH` additions go in front of them. They say where a toolchain lives that launchd's PATH does not reach, which on a Mac is every keg-only Homebrew install.
-- **The exact versions in `[repos.<key>] tools`** (amendment A125) go in front of `path_prepend`, for that repository's runs only. A login shell's profile is followed by one assignment that puts them first again, because macOS's `path_helper` moves them behind the system's.
+- **The versions the run's commit asks for** (amendment A127), and where it asks for none the exact versions in `[repos.<key>] tools` (A125), go in front of `path_prepend`, for that run only. A login shell's profile is followed by one assignment that puts them first again, because macOS's `path_helper` moves them behind the system's.
 - **`[docker] host` is set as `DOCKER_HOST`** (amendment A111), beneath the runner's `env` and the job's: a native step that runs `docker` or `docker buildx` reaches the daemon the agent's docker runners use. With no `[docker] host`, the step inherits the agent's own `DOCKER_HOST`, if it has one, as before.
 - Workspace is the run's clone directly; no copy. Because §12 produces a self-contained repository, the workspace looks identical here and inside a container.
 - Disk floor defaults to 60 GB.
@@ -6121,3 +6123,144 @@ latem.dev start an install.** Whether it may is A124's question.
 **Older latem.** One from before this amendment refuses a config.toml with `tools` under a
 repository, as it refuses any key it does not know (§8). Going back means taking those lines out
 first. A machine that has no exact version has no such line.
+
+### Amendment from giving each job the version its repository asks for
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A127 | §4, §8, §13.3, §18, §19, §20, A59, A60, A124, A125, PROTOCOL.md §2.2, §4.2 | **When a job starts on a native runner, the agent reads which versions its pinned commit asks for, compares them with what the machine has at that moment, and puts the right one first on that job's PATH and no other's. A name for a line, `node-22`, joins the exact versions of A125: the machine looks up the newest exact version of that line at the tool's maker and installs that. "At least" a version is met by the machine's own when it is new enough, and otherwise by the line the minimum is in. The commit wins over `[repos.<key>] tools`. Where the right version is not there, the job runs with the machine's own and says so: a version never refuses a job. A run reports what each tool was, and which file asked** | LAT-58: Homebrew has one version of a tool and moves it for every project at once. A repository that pins Bun 1.3.3 was built with 1.4.5 without a word, and `brew upgrade` between two jobs changed what both were built with. A125 can keep an exact version, but only where a person wrote it into config.toml, and most files say `22` or `>=22.18` and not three numbers |
+
+**What decides.** The first row that applies, for each tool on its own:
+
+| The repository | The job gets |
+|---|---|
+| sets the tool up itself in the job (`setup-bun`, `setup-node`, …) | what that action puts there, as before |
+| asks for an exact version, `1.3.3` | latem's copy of exactly that, or the machine's own if it is exactly that |
+| asks for a line, `22` or `1.3` | the machine's own if it is in the line, otherwise latem's copy for the line |
+| asks for at least a version, `>=22.18` or a `go` line | the machine's own if it is new enough, otherwise latem's copy for the minimum's line |
+| asks for nothing, or for something latem cannot read | what `[repos.<key>] tools` names, otherwise the machine's own |
+
+In the second to fourth rows, a version that `[repos.<key>] tools` names and that is itself what the commit
+asks for goes first: a person chose it among those that will do.
+
+Where the copy that a row wants is not there, the job gets what `[repos.<key>] tools` names, otherwise the
+machine's own, and its log says `asked for Bun 1.3.3 (.bun-version), used 1.4.5`, with the command that
+closes it. Nothing is installed by this amendment before a job: that is LAT-55's, under A124's rules, and it
+asks the same function which name would close it.
+
+**What a commit asks for.** Each tool has its files at the repository's root, in order, and the first that
+names a version decides. A second file that names another one is said in the run, with both.
+
+| Tool | Files, in order |
+|---|---|
+| Node | `.node-version`, `.nvmrc`, `.tool-versions`, then `package.json` (`volta.node`, `devEngines.runtime`, `engines.node`) |
+| Bun | `package.json` (`packageManager`), `.bun-version`, `.tool-versions`, then `package.json` (`engines.bun`) |
+| Go | `.go-version`, `go.mod` (its `toolchain` line, then its `go` line; both mean at least), `.tool-versions` |
+| Rust | `rust-toolchain.toml`, `rust-toolchain`, `.tool-versions` |
+| Python | `.python-version`, `.tool-versions` |
+| Ruby | `.ruby-version`, `.tool-versions` |
+| JDK | `.java-version`, `.tool-versions` |
+
+That is the order the common setup actions use, with one difference: a range in `engines` says what a
+project tolerates and not what it is built with, so it is asked after every file that pins. `setup-bun`
+reads `package.json` and nothing else unless it is told, so a repository with 1.3.14 there and 1.3.3 in
+`.bun-version` gets 1.3.14 here too, and the run names both.
+
+The files are a stranger's. They are read from the pinned commit itself and not from a workspace, before the first step, as
+regular files and never through a link, up to 1 MiB each, by parsers that run nothing. What comes out is
+three things at most, each of them numbers and dots: the line, the least and the version it has to stay
+below. Those are what everything after it sees. The file's text is in no command, path or address, and in no
+log. `lts/*`, `latest`, `stable`, `nightly`, `system`, a pre-release, `<=`, an alternative (`||`) and
+whatever else is not of this shape is not guessed at: the job gets what the last row says, and the log says that
+the file names no version latem can read.
+
+**A name for a line.** One or two numbers for Node (`node-22`, `node-22.18`), and two for Bun, Go and Rust
+(`bun-1.3`, `go-1.27`, `rust-1.100`). Those three have been at 1 for years and change what builds at the second number, so
+`bun-1` would be "the newest there is" under another name, and it is refused. So are `latest`, `lts`,
+`24.x` and a range, as before. A line is a name wherever an exact version is one: in `latem setup apply`, in
+`latem setup --tools`, and in A124's `setup`. `[repos.<key>] tools` keeps to exact versions. `python`, `ruby`
+and `jdk-17` are as they were: the makers of the first two publish nothing latem could unpack without running
+it, so a version of those is compared and said, and never fetched. For a JDK, the job whose repository asks
+for 21 gets the machine's JDK 21, its `bin` and `JAVA_HOME`, where neither the job nor the runner set one.
+
+Three things here are wider than A124 and A125 allow, and this is what each adds.
+
+**1. The maker chooses the exact version.** For `node-22` the machine asks the maker's own list, at an
+address compiled in: `nodejs.org/dist/index.json`, `go.dev/dl`, `static.rust-lang.org/dist/channel-rust-1.90.toml`
+and the tags of `oven-sh/bun` at GitHub. It takes the newest entry that is a whole A125 version, is in the
+line, is no pre-release and exists for this machine. The answer is bounded in size, goes through A125's
+grammar before it is part of an address, and is then an exact version like any other: the same download, the
+same checksum, the same place. The log names it: `node-22 is 22.21.0 today, says nodejs.org`.
+
+- *What this adds.* With `node-24.9.0` a person or a commit had chosen the release. With `node-22` whoever
+  controls the maker's list chooses it, on the day of the install, and a bad release that is an hour old
+  is what a machine gets that asks in that hour. The checksum does not help: it is from the same maker.
+  They could already have replaced the archive and the checksum of an exact version, so it is the same party that is
+  trusted, for one thing more.
+- *What it does not add.* latem.dev, a repository and a pull request choose the line and nothing in it. A
+  list that is unreachable, too large or malformed, or that has nothing in the line, is a failed install with nothing
+  changed. A list that names an older release than the copy that is there does not move it back.
+
+**2. At least.** `>=22.18` is met by the machine's own Node 26, since that is what the words say. If the machine's own is
+older, the version to have is the newest in the minimum's own line, `node-22`, and never the newest there
+is: a project that wrote 22.18 was tried with 22. The copy has to reach the minimum too. An upper bound
+(`<23`, `^22.18`, `~22.18.1`) is kept, for the machine's own as for the copy.
+
+- *What this adds.* A124's question 3 let only an exact version or one number be a reason to install, and
+  now a range is one. What it can ask for is still one of the lines above, at most one for each tool and
+  commit, so a file cannot reach more of the list than by writing the line itself.
+
+**3. A line's copy, the limit of five and the 30 days.** The copy for a line is an exact version like the
+others, at `~/.latem/tools/node-22.21.0`, and a link beside it, `node-22`, says that it is the line's. Only
+the version that link names serves a line or a minimum. A thief who has `node-22.3.0` installed has still given it to
+nobody whose commit does not say 22.3.0, which is A124's rule that only a commit selects a version.
+A link is used only if it is the name of an exact version of that tool, in that line, in that folder.
+
+- *When it moves on.* Never by itself, and never because a newer one is out: two builds a week apart use
+  the same Node. It moves when somebody asks for the name again (`latem setup apply node-22`), and when a
+  minimum asks for more than it has. The new version is whole and in place before the link is replaced, in
+  one rename. The log of the install says from what to what.
+- *The five.* A line's copy is one of the five. A move needs a sixth place only for as long as the old
+  copy stays, and with five there it is refused and says so: the line keeps the copy it had, and the jobs with it.
+- *The 30 days.* A copy that a line has moved away from is an exact version that nobody asked for by name, and the daily
+  pass removes it after 30 days without a job, like the rest. A line's own copy goes the same way when no job used it for 30 days,
+  and its link with it. The next one that asks is told what to type, or installs what is newest then.
+- *A job keeps what it started with.* A job works out the exact folder once, before its first step, and
+  has that on its PATH and never the link, so a line that moves on meanwhile changes nothing for it. It
+  holds a shared lock on the copy until its last step is over, and the lock's file has the time of the last use, which is
+  what the 30 days count from. Whoever removes a copy takes that lock for itself first, and leaves the copy if it
+  cannot. The lock is the kernel's, so an agent that dies holds nothing.
+- *What this adds.* Bounded disk, as before: five for each tool, whatever they were asked for as. What is new is that a copy's age is
+  no longer written in any file of the repository. It is in every run instead.
+
+**The commit and config.toml.** The commit wins. `[repos.<key>] tools` was written for the version a file
+pinned on the day somebody typed `setup apply`, and a commit that has moved on knows better, also on a branch that is behind. Where the
+commit names no version, the line in config.toml decides, and where the commit's version is not on the
+machine, it stands in before the machine's own does. So every config.toml that works today
+goes on working, and gives another version than before only to a job whose own commit asks for that one and where the
+machine has it. `latem setup apply rust-1.100.1` still writes the line, which is also what keeps the version from the
+daily pass. A line's name writes nothing: which jobs get it is in their commits.
+
+**Asked at every start.** The machine's own version is what the tool itself answers (`bun --version`), found as a step of that job would find
+it, when the job is about to start, and never what a probe said earlier: a `brew upgrade` between two jobs
+is seen by the second. A tool that does not answer in ten seconds has no version, and is used as it is.
+Go is mostly left alone. Since 1.21 the `go` command reads `go.mod` and fetches a newer toolchain itself, so where the machine's
+own is at least that and `GOTOOLCHAIN` is not turned to `local`, an older one than `go.mod` asks for is no
+difference. rustup's `cargo` reads `rust-toolchain.toml` itself in the same way, and is left alone too.
+
+**The actions of a job keep the machine's Node.** A JavaScript action runs with the `node` a step finds
+(A51), and a repository that pins Node 16 says nothing about the actions it uses. So where a job has another
+Node in front, actions are started with the one that was there before. What a `run:` step starts gets the repository's.
+
+**What a run says.** One line in its log for each tool that the job uses, or that latem put in front for it. A file
+that asks for a tool the job was read not to use is not worth one, and is said where something in the job could not be read: `Bun 1.3.3, latem's own copy, asked for by .bun-version`,
+`Node 26.4.0, the machine's own`, `asked for Ruby 3.4.2 (.ruby-version), used 4.1.0`. The same goes to the control
+plane in the `versions` of a `running` update, protocol 2.13, sent only to a control plane whose `hello` said it: the tool, what was asked and by which file, what was used, whose it was, and the
+other file where two disagree. Names, numbers and one of the file names above, and never a path.
+It explains and decides nothing. The gap check, `latem doctor` and `latem workflows check` say "has another version" in the same words, with
+the command.
+
+**What it does not do.** No run is refused, held or sent elsewhere for a version. A docker job has what its
+image has, and nothing here reads or changes that. A job's own `PATH`, `$GITHUB_PATH` and setup actions
+still come before all of it (§13.3). Nothing is installed, upgraded or removed by Homebrew for a version. INV-5 is unchanged: the files are
+the pinned commit's, like the workflow is.

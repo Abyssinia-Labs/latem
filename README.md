@@ -137,7 +137,7 @@ $ latem update                                     # the latest release (Homebre
 ```
 latem setup [--repo owner/name] [--like HOST|FILE] [--code XXXX-XXXX] [--tools a,b] [--url U] [--no-register] [--no-service] [--plain]   config, repositories, toolchains, registration, service and doctor; safe to run again. --like copies another machine's actions allowlist, and asks for its label aliases and two settings. --code is the web app's: approve on that page
 latem setup --json                   what this machine builds and what is in the way; changes nothing
-latem setup apply <tool>...          install tools by name (go, jdk-17, xcodegen) and check that a job's step finds each; rust-1.100.1 is only for the repositories that pin it
+latem setup apply <tool>...          install tools by name (go, jdk-17, xcodegen) and check that a job's step finds each; rust-1.100.1 is only for the repositories that pin it, and node-22 is the newest 22 for those that ask for it
 latem setup apply <id>... [--kind K] [--json]   close what is in the way, as the setup screen would; a person's item exits 4
 latem setup android-sdk              Google's Android command-line tools in $ANDROID_HOME or ~/Android/Sdk, on Linux
 latem init --repo <name>=<url>       write a starting config.toml for this machine

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/Abyssinia-Labs/latem/internal/artifact"
@@ -70,6 +71,8 @@ type fakeSource struct {
 	warm *fakeWarm
 	// changed is what Changed answers: the paths a changes run changed (A91).
 	changed []string
+	// rootFiles are the files at the root of every commit, by name (A127).
+	rootFiles map[string]string
 }
 
 // setSHA moves the ref, as a force-push does.
@@ -185,6 +188,17 @@ func (m *fakeMirror) PackSince(_ context.Context, sha, have string) ([]byte, err
 	}
 	m.src.packed = append(m.src.packed, sha+"^"+have)
 	return []byte("PACK " + sha), nil
+}
+
+// RootFiles are the files the commit has at its root.
+func (m *fakeMirror) RootFiles(_ context.Context, _ string, _ []string, _ int) (fs.FS, error) {
+	m.src.mu.Lock()
+	defer m.src.mu.Unlock()
+	out := fstest.MapFS{}
+	for name, data := range m.src.rootFiles {
+		out[name] = &fstest.MapFile{Data: []byte(data)}
+	}
+	return out, nil
 }
 
 // Resolve is gate 9. It answers with whatever the ref points at *now*, which

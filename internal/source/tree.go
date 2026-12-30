@@ -31,12 +31,31 @@ import (
 // but cannot be read, so the plan reports that workflow rather than this
 // reading a blob of any size into memory.
 func (mi *Mirror) ReadDir(ctx context.Context, sha, dir string, maxFiles, maxBytes int) (fs.FS, error) {
-	if err := validateSHA(sha); err != nil {
-		return nil, err
-	}
 	dir = path.Clean(dir)
 	if !fs.ValidPath(dir) || dir == "." {
 		return nil, codeErr(protocol.ErrSource, "%q is not a directory in a repository", dir)
+	}
+	return mi.readFiles(ctx, sha, dir, []string{dir + "/"}, maxFiles, maxBytes)
+}
+
+// RootFiles reads the named files at a commit's root as ReadDir reads a
+// directory's: from the commit and not from a checkout, whose files a job
+// that kept its workspace may have left there (A90). One that is not there, or
+// is no regular file, is left out.
+func (mi *Mirror) RootFiles(ctx context.Context, sha string, names []string, maxBytes int) (fs.FS, error) {
+	for _, name := range names {
+		if !fs.ValidPath(name) || name == "." || path.Dir(name) != "." {
+			return nil, codeErr(protocol.ErrSource, "%q is not a file at a repository's root", name)
+		}
+	}
+	return mi.readFiles(ctx, sha, ".", names, len(names), maxBytes)
+}
+
+// readFiles is the regular files in dir among those paths names, which git
+// takes as a listing's pathspecs.
+func (mi *Mirror) readFiles(ctx context.Context, sha, dir string, paths []string, maxFiles, maxBytes int) (fs.FS, error) {
+	if err := validateSHA(sha); err != nil {
+		return nil, err
 	}
 	if ok, err := mi.HasCommit(ctx, sha); err != nil {
 		return nil, err
@@ -44,7 +63,8 @@ func (mi *Mirror) ReadDir(ctx context.Context, sha, dir string, maxFiles, maxByt
 		return nil, codeErr(protocol.ErrInvalidRef, "commit %s is not in the mirror of %s", sha, mi.repo.Key)
 	}
 
-	out, err := mi.mgr.runRaw(ctx, mi.path, 1<<20, "ls-tree", "-l", "-z", "--end-of-options", sha, "--", dir+"/")
+	args := append([]string{"ls-tree", "-l", "-z", "--end-of-options", sha, "--"}, paths...)
+	out, err := mi.mgr.runRaw(ctx, mi.path, 1<<20, args...)
 	if err != nil {
 		return nil, gitErr(err, "listing %s at %s in %s", dir, sha, mi.repo.Key)
 	}

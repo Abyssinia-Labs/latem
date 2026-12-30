@@ -20,6 +20,10 @@
 // taken through two opens in one process exclude each other as two processes'
 // would. The lock goes when the file is closed, which a crash does too: a
 // killed agent cannot leave a mirror locked.
+//
+// latem's own copies of tools under ~/.latem/tools are held the same way
+// (A127): shared by each job that has one on its PATH, exclusive for whoever
+// removes it.
 package mirrorlock
 
 import (

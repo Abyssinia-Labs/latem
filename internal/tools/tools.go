@@ -67,12 +67,25 @@ type Version struct {
 	Required bool
 	// Example is a version, for a person to see its form.
 	Example string
-	// Pins are the files at a repository's root that name an exact version.
-	// Only an Exact one has them: it is for the jobs of the repositories
-	// that pin it, and never the machine's own.
+	// Line is the fewest numbers that name a line of the tool, 0 where it has
+	// none. Node moves with its first. Bun, Go and Rust have been at 1 for
+	// years and move with their second, so bun-1 would be "the newest there
+	// is" by another name (A127).
+	Line int
+	// Pins are the files at a repository's root that say which version its
+	// jobs get, in the order they are asked. A tool can have them and no Form:
+	// its version is then compared and never installed.
 	Pins []string
 	// From is where an exact version is downloaded from: its maker's.
 	From string
+}
+
+// LinePattern is the regular expression a line of the tool matches, or "".
+func (v Version) LinePattern() string {
+	if v.Line == 0 {
+		return ""
+	}
+	return lines[v.Line].String()
 }
 
 // Step is one thing an install takes. Exactly one of Argv, Line and Words is
@@ -172,29 +185,33 @@ func startDocker(install Step) []Step {
 var licence = Step{Person: true, Argv: []string{"sdkmanager", "platform-tools"},
 	Words: "the first package asks you to accept the Android SDK's licence"}
 
-func exact(example, from string, pins ...string) Version {
-	return Version{Form: Exact, Example: example, Pins: pins, From: from}
+func exact(example string, line int, from string, pins ...string) Version {
+	return Version{Form: Exact, Example: example, Line: line, Pins: pins, From: from}
 }
+
+func compared(pins ...string) Version { return Version{Pins: pins} }
 
 var list = []Tool{
 	{Name: Node, Title: "Node", Need: "node", Command: "node",
-		Version: exact("24.9.0", "nodejs.org", ".node-version", ".nvmrc", ".tool-versions"),
+		Version: exact("24.9.0", 1, "nodejs.org", ".node-version", ".nvmrc", ".tool-versions", "package.json"),
 		mac:     brew("node"), linux: packaged("Node", "nodejs npm", "nodejs npm", "nodejs")},
 	{Name: Bun, Title: "Bun", Need: "bun", Command: "bun",
-		Version: exact("1.4.2", "github.com/oven-sh/bun", ".bun-version", "package.json", ".tool-versions"),
+		Version: exact("1.4.2", 2, "github.com/oven-sh/bun", "package.json", ".bun-version", ".tool-versions"),
 		mac:     brew("bun"), linux: recipe{steps: []Step{{Person: true, Line: "curl -fsSL https://bun.sh/install | bash"}}}},
 	{Name: Python, Title: "Python", Need: "python", Command: "python3",
-		mac: brew("python"), linux: packaged("Python", "python", "python3", "python3")},
+		Version: compared(".python-version", ".tool-versions"),
+		mac:     brew("python"), linux: packaged("Python", "python", "python3", "python3")},
 	{Name: Go, Title: "Go", Need: "go", Command: "go",
-		Version: exact("1.27.5", "dl.google.com/go", ".go-version", "go.mod", ".tool-versions"),
+		Version: exact("1.27.5", 2, "dl.google.com/go", ".go-version", "go.mod", ".tool-versions"),
 		mac:     brew("go"), linux: packaged("Go", "go", "golang-go", "golang")},
 	{Name: Rust, Title: "Rust", Need: "rust", Command: "cargo",
-		Version: exact("1.100.1", "static.rust-lang.org", "rust-toolchain.toml", "rust-toolchain", ".tool-versions"),
+		Version: exact("1.100.1", 2, "static.rust-lang.org", "rust-toolchain.toml", "rust-toolchain", ".tool-versions"),
 		mac:     brew("rust"), linux: packaged("Rust", "rust", "cargo", "cargo")},
 	{Name: Ruby, Title: "Ruby", Need: "ruby", Command: "ruby",
-		mac: brew("ruby"), linux: packaged("Ruby", "ruby", "ruby-full", "ruby")},
+		Version: compared(".ruby-version", ".tool-versions"),
+		mac:     brew("ruby"), linux: packaged("Ruby", "ruby", "ruby-full", "ruby")},
 	{Name: JDK, Title: "JDK", Need: "jdk",
-		Version: Version{Form: Major, Required: true, Example: "17"},
+		Version: Version{Form: Major, Required: true, Example: "17", Pins: []string{".java-version", ".tool-versions"}},
 		mac:     brew("openjdk@{version}"),
 		linux:   packaged("JDK {version}", "jdk{version}-openjdk", "openjdk-{version}-jdk", "java-{version}-openjdk-devel")},
 	{Name: AndroidSDK, Title: "Android SDK", Need: "android-sdk",
@@ -290,19 +307,27 @@ func (c Choice) Title() string {
 	return c.Tool.Title + " " + c.Version
 }
 
-// ForProject reports a version that is only for the jobs of the repositories
-// that pin it. Any other choice is the machine's, for every job.
-func (c Choice) ForProject() bool { return c.Version != "" && c.Tool.Version.Form == Exact }
+// ForProject reports an exact version, which is only for the jobs of the
+// repositories that ask for it.
+func (c Choice) ForProject() bool { return c.kept() && forms[Exact].MatchString(c.Version) }
+
+// Line reports a line: the newest exact version that begins with it, for the
+// jobs of the repositories that ask for one in it (A127).
+func (c Choice) Line() bool { return c.kept() && !c.ForProject() }
+
+// kept is a version latem keeps a copy of. Any other choice is the
+// machine's, for every job.
+func (c Choice) kept() bool { return c.Version != "" && c.Tool.Version.Form == Exact }
 
 // Steps are what installing the choice takes on host, and false where the
-// tool is for another system. An exact version has none, on any system: latem
-// downloads it from Version.From.
+// tool is for another system. An exact version and a line have none, on any
+// system: latem downloads them from Version.From.
 func (c Choice) Steps(host system.Host) ([]Step, bool) {
 	r := c.Tool.recipe(host)
 	if len(r.steps) == 0 {
 		return nil, false
 	}
-	if c.ForProject() {
+	if c.kept() {
 		return nil, true
 	}
 	steps := r.steps
@@ -337,7 +362,7 @@ func (t Tool) StandIn(host system.Host, path string, lineTools func() bool) bool
 // Needs are what has to be there before the choice is installed on host: the
 // names of other tools, Homebrew or Xcode.
 func (c Choice) Needs(host system.Host) []string {
-	if c.ForProject() {
+	if c.kept() {
 		return nil
 	}
 	return slices.Clone(c.Tool.recipe(host).needs)
@@ -357,6 +382,12 @@ const number = `(0|[1-9][0-9]{0,3})`
 var forms = map[Form]*regexp.Regexp{
 	Major: regexp.MustCompile(`^[1-9][0-9]?$`),
 	Exact: regexp.MustCompile(`^` + number + `\.` + number + `\.` + number + `$`),
+}
+
+// lines are a line's numbers, by the fewest a tool takes.
+var lines = map[int]*regexp.Regexp{
+	1: regexp.MustCompile(`^` + number + `(\.` + number + `)?$`),
+	2: regexp.MustCompile(`^` + number + `\.` + number + `$`),
 }
 
 // Pattern is the regular expression a version of form matches, or "".
@@ -395,9 +426,10 @@ func Parse(name string) (Choice, error) {
 		return Choice{}, &NameError{Name: name, Why: fmt.Sprintf("latem installs no version of %s by number: %s", tool.Title, tool.Name)}
 	case !forms[v.Form].MatchString(version) && v.Form == Major:
 		return Choice{}, &NameError{Name: name, Why: fmt.Sprintf("%s takes one number: %s-%s", tool.Title, tool.Name, v.Example)}
-	case !forms[v.Form].MatchString(version):
-		return Choice{}, &NameError{Name: name, Why: fmt.Sprintf("%s takes the whole version a project pins, %s-%s, or none: %s",
-			tool.Title, tool.Name, v.Example, tool.Name)}
+	case !forms[v.Form].MatchString(version) && !lines[v.Line].MatchString(version):
+		line := strings.Join(strings.SplitN(v.Example, ".", 3)[:v.Line], ".")
+		return Choice{}, &NameError{Name: name, Why: fmt.Sprintf("%s takes the whole version a project pins, %s-%s, a line, %s-%s, or none: %s",
+			tool.Title, tool.Name, v.Example, tool.Name, line, tool.Name)}
 	}
 	return Choice{Tool: tool, Version: version}, nil
 }

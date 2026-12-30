@@ -116,6 +116,15 @@ type Requirement struct {
 	Evidence   Evidence `json:"evidence"`
 }
 
+const pnpmAction = "pnpm/action-setup"
+
+// ByAction reports a requirement that a setup action of the job meets with a
+// version of its own choosing, setup-node or setup-bun: which one it is, is
+// decided there and not by the machine (A127).
+func (q Requirement) ByAction() bool {
+	return strings.Contains(q.ProvidedBy, "/") && q.ProvidedBy != pnpmAction
+}
+
 // Report is what one job needs.
 type Report struct {
 	// Platform is runner.os as the job's labels settle it: "macOS", "Linux",
@@ -166,7 +175,9 @@ func (c *collector) add(q Requirement) {
 	if q.Version != "" && q.VersionStrength > old.VersionStrength {
 		old.Version, old.VersionStrength = q.Version, q.VersionStrength
 	}
-	if old.ProvidedBy == "" {
+	// pnpm's action sets up no Node, whatever it stands for here: the
+	// setup-node after it does.
+	if old.ProvidedBy == "" || old.ProvidedBy == pnpmAction && q.ByAction() {
 		old.ProvidedBy = q.ProvidedBy
 	}
 	c.reqs[q.Key] = old

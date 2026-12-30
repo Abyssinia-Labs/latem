@@ -505,7 +505,7 @@ func (b *Broker) redeliverEnds(ctx context.Context) {
 // refusal is an answer (A119) and comes back wrapping [errRefused]; anything
 // else that fails is no answer, and the transition is still owed.
 func (b *Broker) reportOnce(ctx context.Context, runID string, u protocol.Update) error {
-	ack, err := b.request(ctx, frame{Kind: kindUpdate, Update: &updateFrame{RunID: runID, Update: u}})
+	ack, err := b.request(ctx, frame{Kind: kindUpdate, Update: &updateFrame{RunID: runID, Update: b.updateForPeer(u)}})
 	if err != nil {
 		return err
 	}
