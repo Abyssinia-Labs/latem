@@ -82,11 +82,11 @@ func TestSetup_OneIDOnce(t *testing.T) {
 	}
 }
 
-// What 2.13 added goes to no control plane from before it: that one refuses a
+// What 2.14 added goes to no control plane from before it: that one refuses a
 // field it does not know, and the whole frame with it.
 func TestSetup_FieldsOnlyToAControlPlaneThatSays213(t *testing.T) {
 	on := true
-	for version, want := range map[string]bool{"2.12": false, "2.13": true, "2.14": true, "": false} {
+	for version, want := range map[string]bool{"2.12": false, "2.13": false, "2.14": true, "2.15": true, "": false} {
 		h := newHarness(t, func(o *harnessOptions) { o.hello = &helloFrame{MachineID: "mch_test", Version: version} })
 		h.AwaitConnected(t)
 		h.AwaitResumes(t, 1)

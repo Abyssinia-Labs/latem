@@ -60,8 +60,8 @@ type Update struct {
 	Outputs map[string]string `json:"outputs,omitempty"`
 
 	// Tools are what came of each tool a setup asked for, in the order it was
-	// asked, on its terminal update only (2.13, A124). Sent only to a control
-	// plane that says 2.13.
+	// asked, on its terminal update only (2.14, A124). Sent only to a control
+	// plane that says 2.14.
 	Tools []ToolResult `json:"tools,omitempty"`
 }
 

@@ -51,7 +51,7 @@ const (
 	// (amendment A16).
 	ErrSecretBackend ErrorCode = "E_SECRET_BACKEND"
 
-	// Refusals of a setup (2.13, A124): nothing was installed. The last two
+	// Refusals of a setup (2.14, A124): nothing was installed. The last two
 	// clear by themselves, so only they are retryable.
 
 	// ErrSetupOff is a machine whose [agent] install_tools is off, not

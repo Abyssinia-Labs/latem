@@ -98,7 +98,7 @@ func (w *wire) say(t *testing.T, id, command string) (protocol.Ack, bool) {
 	t.Helper()
 	var conn *websocket.Conn
 	w.until(t, "the agent to connect", func() bool { conn = w.conn; return conn != nil })
-	w.send(conn, `{"kind":"command","id":"`+id+`","protocol_version":"2.13","command":`+command+`}`)
+	w.send(conn, `{"kind":"command","id":"`+id+`","protocol_version":"2.14","command":`+command+`}`)
 	// The connection is read in order, so once this is answered so was that.
 	w.send(conn, `{"kind":"command","id":"`+id+`-after","command":{"kind":"cancel","cancel":{"id":"r_nobody"}}}`)
 	var (

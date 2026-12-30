@@ -931,16 +931,16 @@ func (b *Broker) speaksTools() bool {
 	return versionAtLeast(b.peerVersion, 2, 12)
 }
 
-// speaksSetup reports whether the control plane said 2.13, so takes a
+// speaksSetup reports whether the control plane said 2.14, so takes a
 // heartbeat's install_tools and an update's tools (A124).
 func (b *Broker) speaksSetup() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return versionAtLeast(b.peerVersion, 2, 13)
+	return versionAtLeast(b.peerVersion, 2, 14)
 }
 
-// updateForPeer is u without 2.13's tools, for a control plane that has not
-// said 2.13.
+// updateForPeer is u without 2.14's tools, for a control plane that has not
+// said 2.14.
 func (b *Broker) updateForPeer(u protocol.Update) protocol.Update {
 	if len(u.Tools) > 0 && !b.speaksSetup() {
 		u.Tools = nil

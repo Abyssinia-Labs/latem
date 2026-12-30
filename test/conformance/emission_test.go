@@ -356,7 +356,7 @@ func TestConformance_AgentEmissions(t *testing.T) {
 	}
 	rec.waitForKind(t, "ack", 20*time.Second)
 	// And one that is a refusal with its code (A124).
-	rec.push(t, []byte(`{"kind":"command","id":"s57abc","protocol_version":"2.13","command":{`+
+	rec.push(t, []byte(`{"kind":"command","id":"s57abc","protocol_version":"2.14","command":{`+
 		`"kind":"setup","setup":{"id":"s-off","tools":["go"],"origin":{"kind":"manual","requested_at":"2026-12-29T10:15:00Z"}}}}`))
 	waitFor(t, "the refusal's ack", 20*time.Second, func() bool { return ackCode(rec, "s57abc") == string(protocol.ErrSetupOff) })
 

@@ -37,7 +37,7 @@ type MachineHealth struct {
 	// only to a control plane that says 2.12. It explains, as Toolchains does.
 	Tools *Tools `json:"tools,omitempty"`
 	// InstallTools is [agent] install_tools as config.toml has it now (A124,
-	// 2.13), sent only to a control plane that says 2.13: whether a setup
+	// 2.14), sent only to a control plane that says 2.14: whether a setup
 	// would be obeyed. False is said and absent is an older agent. No frame
 	// changes it; a person at the machine does.
 	InstallTools *bool `json:"install_tools,omitempty"`

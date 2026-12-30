@@ -5986,7 +5986,7 @@ makes `needs` a gate: A59's reading explains, and an `inferred` need stops no jo
 | LC-110 | One constructor names every field, with no spread. The schema test fails when a field is added. No mutation writes `install_tools` except from a heartbeat |
 | LC-110 | What a pull request's branch asks for never reaches the page's names |
 
-**As built** (LAT-54, protocol 2.13). What the design left open, or was found while building it:
+**As built** (LAT-54, protocol 2.14). What the design left open, or was found while building it:
 
 - **The proof.** A Homebrew 7.0 of the test's own, copied from the machine's into a temporary prefix with
   tiny packages made for it, installs, refuses and upgrades for real. A protected package that is

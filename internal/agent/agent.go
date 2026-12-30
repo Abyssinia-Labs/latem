@@ -794,7 +794,7 @@ func (a *Agent) health(ctx context.Context) protocol.MachineHealth {
 	// Sent only to a control plane that says 2.5.
 	h.Readiness = a.readiness.Load()
 	// A124: whether a `setup` would be obeyed now. Sent only to a control
-	// plane that says 2.13.
+	// plane that says 2.14.
 	allowed := a.installToolsNow()
 	h.InstallTools = &allowed
 	if a.caches != nil {
