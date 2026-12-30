@@ -1,11 +1,15 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/Abyssinia-Labs/latem/internal/config"
+	"github.com/Abyssinia-Labs/latem/internal/tools"
 )
 
 func TestParseHeader(t *testing.T) {
@@ -172,5 +176,68 @@ func TestTomlString_RoundTripsThroughTheLoader(t *testing.T) {
 		if got := cfg.Repos["app"].Vars["V"]; got != v {
 			t.Errorf("round trip: got %q, want %q", got, v)
 		}
+	}
+}
+
+// Two commands at once are two that each read the file, change it and write
+// it. A name that one of them wrote is there for the next.
+func TestEditConfig_EditsTakeTurnsAndNoneIsLost(t *testing.T) {
+	dir := configDirWith(t, baseConfig)
+	paths := loadConfigIn(t, dir).Paths
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Go(func() {
+			if _, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
+				time.Sleep(time.Millisecond) // for the others to read it too, if they could
+				return setTableKey(body, []string{"actions"}, []string{"actions"}, "allowed",
+					tomlStringList(append(slices.Clone(now.Actions.Allowed), fmt.Sprintf("acme/a%d@*", i))))
+			}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if got := loadConfigIn(t, dir).Actions.Allowed; len(got) != 12 {
+		t.Errorf("%d of 12 are there: %q", len(got), got)
+	}
+}
+
+// What a setup step or --fix adds goes onto the list that the file has then,
+// not onto the one that was read before a person answered or a tool installed.
+func TestEditConfig_ListsAreTheFilesOwn(t *testing.T) {
+	dir := configDirWith(t, baseConfig)
+	old := loadConfigIn(t, dir)
+	add := func(table []string, key, literal string) {
+		t.Helper()
+		if _, err := editConfig(old.Paths, func(body string) (string, error) {
+			return setTableKey(body, table, table[:1], key, literal)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add([]string{"repos", "app"}, "tools", `["rust-1.100.1"]`)
+	add([]string{"actions"}, "allowed", `["acme/one@*"]`)
+	add([]string{"label_aliases"}, "mine", `["linux"]`)
+
+	bun, err := tools.Parse("bun-1.2.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := giveRepoTool(old, "app", bun); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyWorkflowFixes(old.Paths, checkReport{allowed: []string{"acme/two@*"},
+		aliases: map[string][]string{"mine": {"other"}}}); err != nil {
+		t.Fatal(err)
+	}
+	now := loadConfigIn(t, dir)
+	if got := now.Repos["app"].Tools; !slices.Equal(got, []string{"bun-1.2.0", "rust-1.100.1"}) {
+		t.Errorf("tools = %q", got)
+	}
+	if got := now.Actions.Allowed; !slices.Equal(got, []string{"acme/one@*", "acme/two@*"}) {
+		t.Errorf("allowed = %q", got)
+	}
+	if got := now.LabelAliases["mine"]; !slices.Equal(got, []string{"linux"}) {
+		t.Errorf("the alias = %q", got)
 	}
 }

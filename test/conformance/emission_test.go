@@ -318,7 +318,7 @@ func TestConformance_AgentEmissions(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := db.Begin(ctx, r.id); err != nil {
+			if err := db.Begin(ctx, r.id, "abyssinia-labs/myapp"); err != nil {
 				t.Fatal(err)
 			}
 		}

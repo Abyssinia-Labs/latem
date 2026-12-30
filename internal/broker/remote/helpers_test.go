@@ -55,6 +55,8 @@ type controlPlane struct {
 	handshakes  int
 	refusals    int
 
+	// kinds is every frame that came, in order.
+	kinds      []frameKind
 	resumes    []protocol.Resume
 	updates    []recordedUpdate
 	heartbeats []protocol.MachineHealth
@@ -309,6 +311,10 @@ func (cp *controlPlane) handle(conn *websocket.Conn, data []byte) {
 	if f.Version != protocol.Version {
 		cp.t.Errorf("frame %s carried protocol version %q, want %q", f.Kind, f.Version, protocol.Version)
 	}
+
+	cp.mu.Lock()
+	cp.kinds = append(cp.kinds, f.Kind)
+	cp.mu.Unlock()
 
 	switch f.Kind {
 	case kindResume:
@@ -651,6 +657,13 @@ func (cp *controlPlane) Duplicates(runID string) int {
 	return cp.duplicates[runID]
 }
 
+// Kinds is every frame that came, in order.
+func (cp *controlPlane) Kinds() []frameKind {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	return slices.Clone(cp.kinds)
+}
+
 func (cp *controlPlane) Resumes() []protocol.Resume {
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
@@ -920,6 +933,9 @@ type harnessOptions struct {
 	// hello is what the control plane says first, set before the broker
 	// dials it.
 	hello *helloFrame
+	// noBeat leaves out the heartbeat that an agent sends as it starts, which
+	// a control plane that says 2.17 gets before anything else (A132).
+	noBeat bool
 	// wrap puts a test's own store in front of the database.
 	wrap func(Store) Store
 	// helloWait overrides [DefaultHelloWait]. Without it a control plane that
@@ -992,6 +1008,11 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = b.Close() })
+	if ho.hello != nil && versionAtLeast(ho.hello.Version, 2, 17) && !ho.noBeat {
+		if err := b.Heartbeat(t.Context(), protocol.MachineHealth{MachineID: "mch_test"}); err != nil {
+			t.Fatalf("the first heartbeat: %v", err)
+		}
+	}
 
 	return &harness{Broker: b, CP: cp, DB: db, Clock: clock, Token: ho.token, Narration: narration, connects: connects}
 }

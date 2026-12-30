@@ -65,7 +65,7 @@ func (x *execution) driveSetup(ctx context.Context) Result {
 		return x.raced(err)
 	}
 	// As before a job's first step: its row says no less than what it did.
-	if err := x.o.store.Begin(ctx, x.run.ID); err != nil {
+	if err := x.o.store.Begin(ctx, x.run.ID, ""); err != nil {
 		return x.endSetup(ctx, fail(err, protocol.ErrExecutor))
 	}
 

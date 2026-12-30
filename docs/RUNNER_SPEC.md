@@ -1587,6 +1587,7 @@ CREATE TABLE runs (
   approved_sha      TEXT,           -- the commit that approval pinned
   number            INTEGER NOT NULL DEFAULT 0,  -- this machine's run counter (amendment A36)
   began             INTEGER,        -- 0: no step was let through; 1: one may have run; NULL: not known (A132)
+  github            TEXT NOT NULL DEFAULT '',  -- the repository that was for, as GitHub names it, in lower case; '': not known (A132)
   UNIQUE(id)
 );
 CREATE INDEX runs_state_idx ON runs(state) WHERE state NOT IN
@@ -6925,7 +6926,11 @@ of its repository isn't ready either.
   look at a store and change it.
 - In secrets.env the name changes on its line, and the file is replaced once. In the Keychain an item is added, which
   fails if there is one, then read back, and only then the old one is deleted.
-- The new name has to be free in every store that was chosen, and in `[secrets.commands]`. Otherwise nothing changes.
+- The new name has to be free in every store that was chosen, and in `[secrets.commands]`. Every store that has the old
+  one is then asked whether it can take the new one: a name that secrets.env has twice, a file that would be too large or
+  can't be replaced, a value that can't be read or doesn't fit. Nothing changes until all of them can.
+- When a write fails after that, the message says for each store which of the two names it has, and gives the commands that
+  finish it, with `--store`.
 - No command writes a secrets.env over the 1 MiB that is read of one. The one that was there stays.
 
 It prints names and never the value. A name whose exact form is over 128 bytes has none, and every message says that it
@@ -6954,7 +6959,7 @@ environment's. `run`, `secrets`, `agent`, `repovars` are packages under `interna
 | `latem run NAME`, and the control plane's run of a job by its name | as the job of `.latem/jobs.yaml` that it is | `run` `TestAJobsYAMLJobReadsNoRepositorysOrEnvironmentsSecret` |
 | `latem store check`, by a repository and `--env` | every store, by A50's scopes, files too | `cmd/latem` `TestStoreCheck_SecretsAreLookedUpAsARunLooksThemUp`, `TestStoreCheck_FindsAFileAndNamesARefusal` |
 | `latem doctor --secrets` | each stored name as it is stored, to say whether it answers; no job gets one that way | `cmd/latem` `TestDoctorSecrets_AnUnclearNameIsNotSaidToResolve` |
-| `latem doctor --secrets`, the App Store Connect key | every flat store, the machine's own | `cmd/latem` `TestDoctorCredentials_ASetThatARepositoryCompletes` |
+| `latem doctor --secrets`, the App Store Connect key | every flat store, the machine's own. Where that is a part of the set, whether the jobs of one repository and one environment get all three | `cmd/latem` `TestDoctorCredentials_ASetThatARepositoryCompletes`, `TestDoctorCredentials_ASetIsOneJobs` |
 | A plan's `vars` (A52, A96) | as `${{ vars.NAME }}` | `agent` `TestAgent_PlansWithTheVaultsVariablesAndRefusesWhenItIsDown` |
 | The heartbeat's `vars` (A68) | as `${{ vars.NAME }}`, sent as digests | `agent` `TestHeartbeatVars_AreTheVaultsOverConfigs` |
 | `latem secrets copy` | secrets.env and the Keychain, exactly one scope | `cmd/latem` `TestSecretsCopy_StopsAtANameWithTwoReadings` |
@@ -7022,8 +7027,12 @@ for a run that a latem from before A132 took on: not known.
 
 **6. What was there before.** The heartbeat says for each listed environment since when, and whether it is `ready`: whether
 every run of the repository from before is over and left nothing. The time stays through a restart. There is a new
-one when a config without the environment was loaded in between, or when a latem without this amendment has run a job of
-the repository since.
+one when a config without the environment was loaded in between, or when a latem without this amendment has run a job
+since, of any repository: whose it was isn't written down.
+
+Whose a run is, is the repository that it was started for, by its name on GitHub. That is written down with the fact that
+it began (`runs.github`), so a key that is given to another repository takes no run along. A run without it counts for
+every repository until it is over, and so does what it may have left.
 
 A run that may have left something running is written down: its environment could not be taken down, a step did not
 end, or the agent died while it ran. It stays open until its runner says that nothing is left, which the agent asks for as
@@ -7037,6 +7046,16 @@ at a terminal (A89; without one, exit 4), and no frame, `setup apply` or `latem 
 repository's name on GitHub when the entry has none. It writes, reloads, and then names the runs that go on and the
 clean-ups that are open. When the running agent does not take the change, it exits 1 and says that the machine goes by the
 list it had. `--off` takes a line that would be empty out of the file.
+
+What it writes is its own names, put on or taken off the list that is in the file at that moment: what another command
+changed while it asked stays. An entry that has been removed or given to another repository meanwhile is refused, and
+nothing is written. Every command that changes config.toml reads it, changes it and writes it under one lock across
+processes, `config.lock` in the config directory, and goes by the lists it finds there. Where a yes was about the whole of
+what was shown, in `latem repo release-refs` and `latem release-key set`, it is refused when the file has something else.
+
+`latem workflows check` asks of a job that names a listed environment what a run asks of a released one
+(`release.JobFacts`). One that no release can cover, such as a leg of a matrix, fails the check with the reason. One that
+a release can cover is checked as released, and the check says that it needs one.
 
 | Case | What happens |
 |---|---|
@@ -7052,4 +7071,5 @@ list it had. `--off` takes a line that would be empty out of the file.
 a reload between them, both ends of the hour, a clock that is set and one that slept, and a write that fails before the
 first step. `store`: the facts and the list through restarts, older runs and renamed entries. `agent`: a crash, a runner that
 does not answer, and one that is gone. `broker/remote`: the frames for a 2.17 peer and for an older one, which `test/conformance` has as they are sent. `cmd/latem`
-`TestReleaseEnvironments_…`: the questions, the exits and what is named.
+`TestReleaseEnvironments_…`: the questions, the exits, what is named, and a file that changes during a question;
+`TestWorkflowsCheck_AJobThatNoReleaseCovers`.

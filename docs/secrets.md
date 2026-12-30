@@ -65,7 +65,9 @@ asked by the parts and has no such names.
 
 `rename` is one step. The new name has to be free in secrets.env and in the
 Keychain, and in `[secrets.commands]`; otherwise nothing changes, and the
-message says how to keep either value. Commands that change secrets wait for
+message says how to keep either value. Both stores are asked whether they can
+take it before either is changed. Should one still fail, the message says under
+which name each has the value, and which commands finish it. Commands that change secrets wait for
 each other. A name that is too long to store that way, about 120 characters
 with `__` in it, needs a shorter one, in the store and in the workflow.
 

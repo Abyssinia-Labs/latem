@@ -464,7 +464,13 @@ func applyChanges(changes []readiness.Change) error {
 		if err != nil {
 			return err
 		}
-		if _, err := editConfig(paths, func(body string) (string, error) { return applyChange(body, cfg, c) }); err != nil {
+		slots := 0
+		if c.What == readiness.ChangeDockerRunner {
+			slots = dockerRunnerSlots(cfg, c.Value) // it asks the daemon, so not while the file is locked
+		}
+		if _, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
+			return applyChange(body, now, c, slots)
+		}); err != nil {
 			return err
 		}
 	}
@@ -549,7 +555,9 @@ var dockerRunnerSlots = func(cfg *config.Config, name string) int {
 	return capacity.Recommend(m, []*config.Runner{{Name: name, Executor: config.ExecutorDocker}})[0].Recommended
 }
 
-func applyChange(body string, cfg *config.Config, c readiness.Change) (string, error) {
+// applyChange is c made in body, whose config is cfg. slots is the concurrency
+// of a docker runner that it adds.
+func applyChange(body string, cfg *config.Config, c readiness.Change, slots int) (string, error) {
 	actions := []string{"actions"}
 	switch c.What {
 	case readiness.ChangeEnv:
@@ -591,7 +599,7 @@ func applyChange(body string, cfg *config.Config, c readiness.Change) (string, e
 	case readiness.ChangeDockerRunner:
 		var b strings.Builder
 		writeDockerRunner(&b, initParams{GOARCH: runtime.GOARCH, DockerName: c.Value,
-			DockerConcurrency: dockerRunnerSlots(cfg, c.Value)}, dockerEngineVM(cfg.Docker.Host))
+			DockerConcurrency: slots}, dockerEngineVM(cfg.Docker.Host))
 		return insertAfter(body, []string{"runner"}, b.String()), nil
 	case readiness.ChangeNewRunner:
 		return insertAfter(body, []string{"runner"}, fmt.Sprintf(`[[runner]]

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -42,15 +43,19 @@ func (d *doctor) checkCredentials(ctx context.Context) []check {
 	creds, resolved, missing, unreadable := resolveAppStore(ctx, scopedResolver{secretResolver: chain})
 	defer creds.zero()
 
+	of := ""
+	if len(unreadable) == 0 && len(missing) > 0 {
+		of = d.appStoreSetOf(ctx, resolved)
+	}
 	switch {
 	case len(resolved) == 0 && len(unreadable) == 0:
 		// No iOS signing credentials on this machine. Not a fault: a Linux
 		// runner, or a Mac that only builds simulator smoke jobs.
 		return nil
-	case len(unreadable) == 0 && len(missing) > 0 && d.heldForARepository(ctx, missing):
+	case of != "":
 		return []check{warn("secret.asc.set", "App Store Connect set",
-			appStoreSetDetail(resolved, missing, nil)+" for the whole machine, and a repository here has its own",
-			"latem store check --repo <the repository>")}
+			appStoreSetDetail(resolved, missing, nil)+" for the whole machine, and a job of a repository here gets all three",
+			"latem store check"+of)}
 	case len(missing) > 0 || len(unreadable) > 0:
 		return []check{fail("secret.asc.set", "App Store Connect set",
 			appStoreSetDetail(resolved, missing, unreadable),
@@ -239,24 +244,42 @@ type appStoreSecrets struct {
 	held []secrets.Value
 }
 
-// heldForARepository reports whether every one of names is stored for some
-// repository here, so that its jobs have what the machine's have not.
-func (d *doctor) heldForARepository(ctx context.Context, names []string) bool {
+// appStoreSetOf is the repository and environment, as flags of `latem store
+// check`, whose jobs get the whole set, or "". It is asked name by name, as a
+// job does: parts that no one job gets are no set. everyJobs are the names that
+// the whole machine has, which every job gets but a released one.
+func (d *doctor) appStoreSetOf(ctx context.Context, everyJobs []string) string {
 	if d.stores == nil {
-		return false
+		return ""
 	}
 	stores, err := d.stores(d.cfg.Paths)
 	if err != nil {
-		return false
+		return ""
 	}
 	inv, err := secretInventory(ctx, d.cfg, stores)
 	if err != nil {
-		return false
+		return ""
 	}
 	entries := inv.entries(d.cfg, secretScope{})
-	return !slices.ContainsFunc(names, func(name string) bool {
-		return !slices.ContainsFunc(entries, func(e inventoryEntry) bool { return e.scope.repo != "" && e.name == name })
-	})
+	for _, key := range slices.Sorted(maps.Keys(d.cfg.Repos)) {
+		envs := []string{""}
+		for _, e := range entries {
+			if !e.unclear && e.scope.repo == key && !slices.Contains(envs, e.scope.env) {
+				envs = append(envs, e.scope.env)
+			}
+		}
+		slug, _ := d.cfg.Repos[key].GitHubRepository()
+		for _, env := range envs {
+			job := secrets.Reader{Repo: key, Env: env, Released: d.cfg.NeedsRelease(slug, env)}
+			if !slices.ContainsFunc([]string{appstore.SecretKeyID, appstore.SecretIssuerID, appstore.SecretP8}, func(name string) bool {
+				found, err := inv.find(ctx, job, name)
+				return err != nil || !found.Held && (job.Released || !slices.Contains(everyJobs, name))
+			}) {
+				return " " + strings.TrimSpace(scopeArgs(secretScope{repo: key, env: env}, ""))
+			}
+		}
+	}
+	return ""
 }
 
 func (a *appStoreSecrets) credentials() appstore.Credentials {

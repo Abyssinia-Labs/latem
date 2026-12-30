@@ -7,6 +7,12 @@
 -- those once it has been counted, so that it counts once.
 ALTER TABLE runs ADD COLUMN began INTEGER;
 
+-- github is the repository that a run was started for, by its GitHub name in
+-- lower case, written with began = 1: the config may give the run's key to
+-- another repository while it goes. Empty is not known, which is any: a run
+-- that a latem from before this file ran, or one whose key had no such name.
+ALTER TABLE runs ADD COLUMN github TEXT NOT NULL DEFAULT '';
+
 CREATE INDEX runs_began_unknown_idx ON runs(repo) WHERE began IS NULL;
 CREATE INDEX releases_run_idx ON releases(run_id);
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
@@ -322,10 +323,27 @@ func TestRelease_AfterItsFirstStepTheJobHasItsOwnTime(t *testing.T) {
 	}
 }
 
+// The config may give its key to another repository while it goes on.
+func TestBegin_KeepsTheRepositoryTheRunWasStartedFor(t *testing.T) {
+	h, _ := newListHarness(t)
+	want := strings.ToLower(gitHubName(h.cfg, "app"))
+	h.env.exec = func(context.Context, executor.Step, io.Writer, io.Writer) (int, error) {
+		if got := mustGet(t, h.db, "run1"); want == "" || got.GitHub != want || got.Began == nil || !*got.Began {
+			t.Errorf("as its first step runs: %q, began %v; want %q", got.GitHub, got.Began, want)
+		}
+		return 0, nil
+	}
+	succeeded(t, h.start(h.build(), h.released("run1", shipWorkflow), shipWorkflow))
+}
+
 func TestEndLateReleases_EndsWhatWaitsWithOne(t *testing.T) {
 	h, clock := newListHarness(t)
 	o := h.build()
-	for _, req := range []protocol.RunRequest{h.released("run1", shipWorkflow), h.onMain("run2")} {
+	waiting := []protocol.RunRequest{h.released("run1", shipWorkflow), h.onMain("run2")}
+	for i := range store.DefaultListLimit { // however many a list of runs has before it
+		waiting = append(waiting, h.onMain(fmt.Sprintf("until%d", i)))
+	}
+	for _, req := range waiting {
 		if _, err := o.Admit(t.Context(), req, 0); err != nil {
 			t.Fatal(err)
 		}

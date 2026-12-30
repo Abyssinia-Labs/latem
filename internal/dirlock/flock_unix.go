@@ -1,6 +1,6 @@
 //go:build unix
 
-package secrets
+package dirlock
 
 import (
 	"errors"

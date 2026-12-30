@@ -439,6 +439,14 @@ type registration struct {
 // have broken anything, and it is installed with a warning saying what is still
 // missing.
 func writeRegistration(paths config.Paths, r registration) (warning string, err error) {
+	err = changeConfig(paths, func() error {
+		warning, err = writeRegistrationLocked(paths, r)
+		return err
+	})
+	return warning, err
+}
+
+func writeRegistrationLocked(paths config.Paths, r registration) (warning string, err error) {
 	original, err := os.ReadFile(paths.File)
 	switch {
 	case err == nil:

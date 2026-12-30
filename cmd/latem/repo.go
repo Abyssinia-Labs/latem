@@ -104,14 +104,8 @@ func runRepoAdd(cmd *cobra.Command, f repoAddFlags) error {
 	url := "https://github.com/" + f.slug + ".git"
 
 	if cfg, err := loadConfig(); err == nil {
-		if r, ok := cfg.Repos[f.key]; ok {
-			return fmt.Errorf("repos.%s is already in %s (%s); remove it first with `latem repo remove %s`, "+
-				"or pick another name with --key", f.key, paths.File, r.URL, f.key)
-		}
-		for _, k := range slices.Sorted(maps.Keys(cfg.Repos)) {
-			if slug, ok := cfg.Repos[k].GitHubRepository(); ok && strings.EqualFold(slug, f.slug) {
-				return fmt.Errorf("%s is already allowed, as repos.%s", f.slug, k)
-			}
+		if err := repoIsNew(cfg, f); err != nil {
+			return err
 		}
 	}
 
@@ -139,6 +133,11 @@ func runRepoAdd(cmd *cobra.Command, f repoAddFlags) error {
 		table += "require_approval_otherwise = true\n"
 	}
 	warning, err := editConfig(paths, func(body string) (string, error) {
+		if now, err := config.Parse([]byte(body), config.Options{Dir: paths.Dir}); err == nil {
+			if err := repoIsNew(now, f); err != nil {
+				return "", err
+			}
+		}
 		return insertAfter(body, []string{"repos"}, table), nil
 	})
 	if err != nil {
@@ -164,6 +163,20 @@ func runRepoAdd(cmd *cobra.Command, f repoAddFlags) error {
 		"  latem secrets set --repo %s <NAME>   a secret its workflows read\n", f.key, f.key)
 	printf(out, "\nA branch that an agent writes, such as a fix's, does not belong in --allowed-refs, which trusts it like main: "+
 		"see `latem repo release-refs --help`\n")
+	return nil
+}
+
+// repoIsNew refuses a repository that cfg has already, or whose key it has.
+func repoIsNew(cfg *config.Config, f repoAddFlags) error {
+	if r, ok := cfg.Repos[f.key]; ok {
+		return fmt.Errorf("repos.%s is already in %s (%s); remove it first with `latem repo remove %s`, "+
+			"or pick another name with --key", f.key, cfg.Paths.File, r.URL, f.key)
+	}
+	for _, k := range slices.Sorted(maps.Keys(cfg.Repos)) {
+		if slug, ok := cfg.Repos[k].GitHubRepository(); ok && strings.EqualFold(slug, f.slug) {
+			return fmt.Errorf("%s is already allowed, as repos.%s", f.slug, k)
+		}
+	}
 	return nil
 }
 

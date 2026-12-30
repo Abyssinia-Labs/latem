@@ -144,7 +144,10 @@ latem repo release-environments me/myapp --off production    # takes it away aga
   and `latem run`, `latem try` and `latem approve` too. Without a pinned passkey all of them are.
 - A released job runs on a docker runner, shares no cache, and gets the secrets stored for that
   environment and no others. Store what a deploy needs with `--env production`.
-  `latem workflows check` checks such a job as the released one it will be.
+  `latem workflows check` checks such a job as the released one it will be, and says so.
+- **Some jobs no release covers**, and so they can't deploy there: one leg of a matrix, a job of a
+  workflow that another one calls, a pull request's, and one that takes files or outputs from
+  another job. `latem workflows check` fails such a job and names the reason.
 - **A job that doesn't name the environment isn't held by this.** On a native runner a job can read
   every secret store of the machine. So keep that environment's secrets off a machine with a native
   runner, or protect the branches that may build there.

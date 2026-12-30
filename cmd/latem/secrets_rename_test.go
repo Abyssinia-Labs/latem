@@ -87,6 +87,110 @@ func (lockedKeychain) Rename(context.Context, string, string) error {
 	return errors.New("the keychain is locked")
 }
 
+// failing is a store that says it can rename, and then renames only once *is
+// is false. leaves is what a failure does to it.
+type failing struct {
+	secrets.Store
+	is     *bool
+	err    error
+	leaves func()
+}
+
+func (f failing) Rename(ctx context.Context, from, to string) error {
+	if !*f.is {
+		return f.Store.Rename(ctx, from, to)
+	}
+	if f.leaves != nil {
+		f.leaves()
+	}
+	return f.err
+}
+
+// Both stores are asked before the first is changed.
+func TestSecretsRename_WhatTheSecondStoreRefusesChangesNeither(t *testing.T) {
+	for name, tc := range map[string]struct{ env, says string }{
+		"defined twice":   {"ODD__NAME=1\nODD__NAME=2\n", "on lines 1 and 2"},
+		"a file too full": {"ODD__NAME=" + strings.Repeat("v", secrets.MaxFileSize-11) + "\n", "left as it was"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := configDirWith(t, secretsConfig)
+			kc := fakeStores(t, true)
+			kc.items["ODD__NAME"] = oldValue
+			env := writeSecretsEnv(t, dir, tc.env)
+			_, err := latemIn(t, dir, "", "secrets", "rename", "--stored", "ODD__NAME", "ODD__NAME")
+			if err == nil || !strings.Contains(err.Error(), "nothing was changed: the secrets.env") || !strings.Contains(err.Error(), tc.says) {
+				t.Errorf("got %.300v", err)
+			}
+			if body, _ := os.ReadFile(env); string(body) != tc.env || len(kc.items) != 1 || kc.items["ODD__NAME"] != oldValue {
+				t.Errorf("something changed: %.60q, %v", body, kc.items)
+			}
+		})
+	}
+}
+
+// A write that fails after all leaves a message that is true of each store,
+// and commands that finish it as they are printed.
+func TestSecretsRename_AFailureHalfwayNamesWhatFinishesIt(t *testing.T) {
+	const from, to = "app__MY__KEY", "latem___app__MY_0_0KEY"
+	for name, tc := range map[string]struct {
+		keychain bool // where it fails, or else in the file
+		err      error
+		leaves   string // what the failure adds to the Keychain as to
+		says     []string
+	}{
+		"the file": {err: errors.New("no space left"), says: []string{"the Keychain has it as " + to, "the secrets.env still has it as " + from}},
+		"the old one stays": {keychain: true, err: fmt.Errorf("removing: %w", secrets.ErrOldStays), leaves: oldValue,
+			says: []string{"the Keychain has it as " + to + ", and still as " + from, "the secrets.env still has it as " + from}},
+		"the new one is another": {keychain: true, err: errors.New("it reads back as another value"), leaves: "cut",
+			says: []string{"the Keychain has it as " + from + ", and something that may not be it as " + to}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := configDirWith(t, secretsConfig)
+			kc := &memoryKeychain{items: map[string]string{from: oldValue}}
+			env := writeSecretsEnv(t, dir, from+"="+oldValue+"\n")
+			broken := true
+			prev := newSecretStores
+			newSecretStores = func(p config.Paths) (secretStores, error) {
+				s := secretStores{file: secrets.NewFileStore(p.SecretsEnv), keychain: kc}
+				if tc.keychain {
+					s.keychain = failing{kc, &broken, tc.err, func() { kc.items[to] = tc.leaves }}
+				} else {
+					s.file = failing{s.file, &broken, tc.err, nil}
+				}
+				return s, nil
+			}
+			t.Cleanup(func() { newSecretStores = prev })
+
+			_, err := latemIn(t, dir, "", "secrets", "rename", "--stored", from, "--repo", "app", "MY__KEY")
+			if err == nil {
+				t.Fatal("it didn't fail")
+			}
+			for _, want := range append(tc.says, tc.err.Error()) {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("no %q in:\n%v", want, err)
+				}
+			}
+			if strings.Contains(err.Error(), oldValue) {
+				t.Errorf("it shows the value:\n%v", err)
+			}
+			broken = false
+			ran := 0
+			for line := range strings.Lines(err.Error()) {
+				if command, ok := strings.CutPrefix(line, "  latem "); ok {
+					ran++
+					if out, err := latemIn(t, dir, "", strings.Fields(command)...); err != nil {
+						t.Errorf("%s: %v\n%s", line, err, out)
+					}
+				}
+			}
+			body, _ := os.ReadFile(env)
+			if ran == 0 || string(body) != to+"="+oldValue+"\n" || len(kc.items) != 1 || kc.items[to] != oldValue {
+				t.Errorf("after the %d commands of\n%v\nthe stores have %q and %v", ran, err, body, kc.items)
+			}
+		})
+	}
+}
+
 // What fails says so, and is asked before secrets.env, so that nothing has
 // changed yet.
 func TestSecretsRename_AFailureLeavesBothStores(t *testing.T) {
@@ -122,7 +226,7 @@ func TestSecretsRename_TwoAtOnceToOneName(t *testing.T) {
 		errs := make([]error, 2)
 		for n, from := range []string{"FIRST", "SECOND"} {
 			wg.Go(func() {
-				errs[n] = renameStored(cmd, cfg, []secrets.Store{secrets.NewFileStore(env)}, from, "DEST")
+				errs[n] = renameStored(cmd, cfg, []secrets.Store{secrets.NewFileStore(env)}, from, secrets.Lookup{Name: "DEST"})
 			})
 		}
 		wg.Wait()

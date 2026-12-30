@@ -23,26 +23,17 @@ import (
 // about to begin.
 const listTimeout = 30 * time.Second
 
-// releaseList is what next lists, and which of its keys went by another name
-// on GitHub in prev. Without prev, at a start, no run is going that did.
-func (a *Agent) releaseList(prev, next *config.Config) store.ReleaseEnvironments {
-	e := store.ReleaseEnvironments{GitHub: next.GitHubOf(), Now: a.now()}
+// releaseList is what cfg lists.
+func (a *Agent) releaseList(cfg *config.Config) store.ReleaseEnvironments {
+	e := store.ReleaseEnvironments{GitHub: cfg.GitHubOf(), Now: a.now()}
 	seen := map[string]bool{}
 	for _, slug := range e.GitHub {
 		if seen[slug] {
 			continue
 		}
 		seen[slug] = true
-		for _, name := range next.ReleaseEnvironmentsOf(slug) {
+		for _, name := range cfg.ReleaseEnvironmentsOf(slug) {
 			e.Wanted = append(e.Wanted, store.ReleaseEnvironment{GitHub: slug, Environment: registry.FoldEnvironment(name)})
-		}
-	}
-	if prev != nil {
-		was := prev.GitHubOf()
-		for key, slug := range e.GitHub {
-			if was[key] != slug {
-				e.Renamed = append(e.Renamed, key)
-			}
 		}
 	}
 	return e
@@ -55,7 +46,7 @@ func (a *Agent) apply(next *config.Config) error {
 		if a.db != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), listTimeout)
 			defer cancel()
-			if err := a.db.SyncReleaseEnvironments(ctx, a.releaseList(a.current(), next)); err != nil {
+			if err := a.db.SyncReleaseEnvironments(ctx, a.releaseList(next)); err != nil {
 				return fmt.Errorf("the config was read, and is not applied: which environments need a release could not be written down: %w", err)
 			}
 		}
@@ -224,7 +215,7 @@ func (a *Agent) recordCrashed(ctx context.Context, r store.Run) error {
 		return nil
 	}
 	return a.db.RecordCleanup(ctx, store.OpenCleanup{
-		RunID: r.ID, Repo: r.Repo, GitHub: a.cfg.GitHubOf()[r.Repo], Runner: r.Runner, At: a.now(),
+		RunID: r.ID, Repo: r.Repo, GitHub: r.GitHub, Runner: r.Runner, At: a.now(),
 		What: "the agent stopped while it ran",
 	})
 }

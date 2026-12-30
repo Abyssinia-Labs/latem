@@ -104,6 +104,10 @@ type Run struct {
 	// proof that nothing of it ran. Nil is a run that waits, or one that a
 	// latem had which does not record it.
 	Began *bool
+
+	// GitHub is the repository that a run which began was started for (A132),
+	// by its name on GitHub in lower case. Empty is not known.
+	GitHub string
 }
 
 // WorkflowRunOf is the part of a run request [WorkflowRun] keeps, or nil for
@@ -327,13 +331,16 @@ type Store interface {
 
 	// Begin records, on disk, that a run's first step may start, and Facts is
 	// what a run's last report says of that and of its release (A132).
-	Begin(ctx context.Context, runID string) error
+	Begin(ctx context.Context, runID, github string) error
 	Facts(ctx context.Context, runID string) (RunFacts, error)
 
 	// SyncReleaseEnvironments and ReleaseEnvironments keep which environments
 	// need a release, since when, and whether they are ready (A132).
 	SyncReleaseEnvironments(ctx context.Context, e ReleaseEnvironments) error
 	ReleaseEnvironments(ctx context.Context) ([]ReleaseEnvironmentState, error)
+
+	// WaitingReleases are the waiting runs that came with a release (A129).
+	WaitingReleases(ctx context.Context) ([]Run, error)
 
 	// RecordCleanup, OpenCleanups and CloseCleanups keep what may have been
 	// left running (A132).
@@ -394,7 +401,7 @@ func (NotImplemented) SpendRelease(context.Context, SpentRelease) error {
 	return unsupported("SpendRelease")
 }
 
-func (NotImplemented) Begin(context.Context, string) error { return unsupported("Begin") }
+func (NotImplemented) Begin(context.Context, string, string) error { return unsupported("Begin") }
 
 func (NotImplemented) Facts(context.Context, string) (RunFacts, error) {
 	return RunFacts{}, unsupported("Facts")
@@ -406,6 +413,10 @@ func (NotImplemented) SyncReleaseEnvironments(context.Context, ReleaseEnvironmen
 
 func (NotImplemented) ReleaseEnvironments(context.Context) ([]ReleaseEnvironmentState, error) {
 	return nil, unsupported("ReleaseEnvironments")
+}
+
+func (NotImplemented) WaitingReleases(context.Context) ([]Run, error) {
+	return nil, unsupported("WaitingReleases")
 }
 
 func (NotImplemented) RecordCleanup(context.Context, OpenCleanup) error {

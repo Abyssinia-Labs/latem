@@ -188,7 +188,7 @@ func TestReleaseEnvironments_NamesWhatIsNotOver(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := db.Begin(t.Context(), id); err != nil {
+		if err := db.Begin(t.Context(), id, "me/"+repo); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -264,5 +264,61 @@ func TestRepoList_AndTheKeySayWhichEnvironmentsNeedARelease(t *testing.T) {
 	}
 	if found, _ := filepath.Glob(filepath.Join(dir, "*.db")); len(found) != 0 {
 		t.Errorf("doctor made %v", found)
+	}
+}
+
+// saysYesAfter is a person who says yes once another command has changed
+// old to new in config.toml.
+func saysYesAfter(t *testing.T, dir, old, changed string) terminalSession {
+	s := saysYes
+	s.meanwhile = func() {
+		body := readConfigFile(t, dir)
+		if !strings.Contains(body, old) {
+			t.Errorf("%q is not in config.toml", old)
+		}
+		writeConfigFile(t, dir, strings.Replace(body, old, changed, 1))
+	}
+	return s
+}
+
+func TestReleaseEnvironments_WhatChangedDuringTheQuestionStays(t *testing.T) {
+	refs := `allowed_refs = ["main"]`
+	with := func(names string) string { return refs + "\nrelease_environments = [" + names + "]" }
+	for name, c := range map[string]struct {
+		before, during string
+		args           []string
+		want           []string
+	}{
+		"one added to an empty list":     {refs, with(`"testing"`), []string{"app", "staging"}, []string{"testing", "staging"}},
+		"one added to a list":            {with(`"production"`), with(`"production", "testing"`), []string{"app", "staging"}, []string{"production", "testing", "staging"}},
+		"the same one":                   {refs, with(`"Staging"`), []string{"app", "staging"}, []string{"Staging"}},
+		"one that is gone is asked for":  {with(`"staging"`), refs, []string{"app", "staging", "store"}, []string{"staging", "store"}},
+		"one added while another is off": {with(`"production", "staging"`), with(`"production", "staging", "testing"`), []string{"app", "--off", "staging"}, []string{"production", "testing"}},
+		"one added while the last is off": {with(`"staging"`), with(`"staging", "testing"`), []string{"app", "--off", "staging"},
+			[]string{"testing"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := configDirWith(t, strings.Replace(baseConfig, refs, c.before, 1))
+			noAgentRunning(t)
+			if screen, stderr, err := releaseEnvironments(t, saysYesAfter(t, dir, c.before, c.during), dir, c.args...); err != nil {
+				t.Fatalf("%v\n%s\n%s", err, screen, stderr)
+			}
+			if got := loadConfigIn(t, dir).Repos["app"].ReleaseEnvironments; !slices.Equal(got, c.want) {
+				t.Errorf("the list = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestReleaseEnvironments_WritesNothingForARepositoryNobodyWasAskedAbout(t *testing.T) {
+	listed := strings.Replace(baseConfig, `allowed_refs = ["main"]`, "allowed_refs = [\"main\"]\nrelease_environments = [\"staging\"]", 1)
+	for name, args := range map[string][]string{"add": {"app", "production"}, "off": {"app", "--off", "staging"}} {
+		dir := configDirWith(t, listed)
+		noAgentRunning(t)
+		_, _, err := releaseEnvironments(t, saysYesAfter(t, dir, "github.com/me/app", "github.com/me/other"), dir, args...)
+		if err == nil || !strings.Contains(err.Error(), "nothing was written") ||
+			readConfigFile(t, dir) != strings.Replace(listed, "github.com/me/app", "github.com/me/other", 1) {
+			t.Errorf("%s: %v\n%s", name, err, readConfigFile(t, dir))
+		}
 	}
 }

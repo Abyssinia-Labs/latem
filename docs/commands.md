@@ -179,7 +179,8 @@ Gatherd's.
 were. Quote a pattern, or your shell reads it as file names. `--off` takes them all away. Both
 show what changes and ask, `--off` too: a branch that `allowed_refs` also matches is trusted
 again afterwards. A pattern that takes in a branch `allowed_refs` names, such as `main`, is refused,
-because `main` would then wait for a signature too.
+because `main` would then wait for a signature too. When another command changed the repository's
+entry while this one asked, nothing is written: type it again.
 
 Each of these ends with exit `1` when `config.toml` is written and the running agent did not
 take it, for example because another line of the file is wrong. **Until it does, the agent goes
@@ -214,7 +215,8 @@ Until these are over, Latem Cloud sends this machine no job of the repository. `
 ```
 
 New names are added to the ones there are. `--off <environment>…` takes them away, and asks as
-well. When the entry has no name on GitHub, it asks for one first. Like `release-refs`, it ends with
+well. Both change those names and no other, also when another command changed the list meanwhile.
+When the entry has no name on GitHub, it asks for one first. Like `release-refs`, it ends with
 exit `1` when the running agent did not take the change.
 
 `--close` is for a job whose clean-up failed, on a runner that is gone or that doesn't answer. It

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,11 +35,11 @@ func TestNeedsRelease_FieldsOnlyToAControlPlaneThatSays217(t *testing.T) {
 	for version, want := range map[string]bool{"": false, "2.16": false, "2.17": true, "3.0": true} {
 		db := newStore(t)
 		seedRun(t, db, "r_ends", protocol.StateRunning)
-		if err := db.Begin(t.Context(), "r_ends"); err != nil {
+		if err := db.Begin(t.Context(), "r_ends", "me/app"); err != nil {
 			t.Fatal(err)
 		}
 		h := newHarnessOn(t, db, func(o *harnessOptions) {
-			o.hello, o.clock = &helloFrame{MachineID: "mch_test", Version: version}, fixedClock
+			o.hello, o.clock, o.noBeat = &helloFrame{MachineID: "mch_test", Version: version}, fixedClock, true
 		})
 		h.AwaitConnected(t)
 		awaitSessionHello(t, h, version)
@@ -81,7 +82,7 @@ func TestNeedsRelease_FieldsOnlyToAControlPlaneThatSays217(t *testing.T) {
 func TestNeedsRelease_TheFirstFramesWaitForTheHello(t *testing.T) {
 	db := newStore(t)
 	seedRun(t, db, "r_owed", protocol.StateRunning)
-	if err := db.Begin(t.Context(), "r_owed"); err != nil {
+	if err := db.Begin(t.Context(), "r_owed", "me/app"); err != nil {
 		t.Fatal(err)
 	}
 	finishFailed(t, db, "r_owed")
@@ -109,6 +110,65 @@ func TestNeedsRelease_TheFirstFramesWaitForTheHello(t *testing.T) {
 	}
 	if end, _ := acceptedEnd(h, "r_owed"); end.Began == nil || end.ReleaseUsed == nil {
 		t.Errorf("the end says began %v and release_used %v", end.Began, end.ReleaseUsed)
+	}
+}
+
+// An agent that has just started is connected before it has a heartbeat to
+// send. What it owes waits for that one, whoever asks for it to be sent, and
+// a build that is logging goes on meanwhile.
+func TestNeedsRelease_NothingGoesOutBeforeTheFirstHeartbeat(t *testing.T) {
+	db := newStore(t)
+	seedRun(t, db, "r_owed", protocol.StateRunning)
+	finishFailed(t, db, "r_owed")
+	seedRun(t, db, "r_going", protocol.StateRunning)
+	h := newHarnessOn(t, db, func(o *harnessOptions) { o.hello, o.noBeat = &helloFrame{Version: "2.17"}, true })
+	awaitSessionHello(t, h, "2.17")
+	h.AwaitResumes(t, 1)
+
+	sink, err := h.Logs(t.Context(), "r_going")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.Write(t.Context(), []protocol.LogFrame{{RunID: "r_going", Seq: 1, Line: "compiling"}}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 3)
+	go func() { done <- h.Claim(t.Context(), "r_going") }()
+	go func() {
+		done <- h.Report(t.Context(), "r_going", protocol.Update{State: protocol.StateRunning, Runner: "linux"})
+	}()
+	go func() { done <- h.ReportPlan(t.Context(), protocol.PlanResult{ID: "p-1"}) }()
+	h.CP.Command(protocol.NewCancelCommand(protocol.CancelRequest{ID: "r_going"}))
+	h.CP.Await(t, "the answer to a command, which doesn't wait", func() bool { return len(h.CP.CommandAcks()) > 0 })
+	time.Sleep(50 * time.Millisecond)
+	if got := h.CP.Kinds(); !slices.Equal(got, []frameKind{kindResume, kindAck}) {
+		t.Fatalf("before a heartbeat it sent %v", got)
+	}
+
+	if err := h.Heartbeat(t.Context(), lockedHealth()); err != nil {
+		t.Fatal(err)
+	}
+	for range cap(done) {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	h.CP.Await(t, "the end that is owed", func() bool { _, ok := acceptedEnd(h, "r_owed"); return ok })
+	h.CP.Await(t, "the log", func() bool { return len(h.CP.Frames("r_going")) == 1 })
+	if got := h.CP.Kinds(); got[2] != kindHeartbeat {
+		t.Errorf("it sent %v; want the heartbeat third", got)
+	}
+}
+
+// An older control plane gets what is owed as it did: it has no list to wait for.
+func TestNeedsRelease_AnOlderControlPlaneIsSentWhatIsOwedAtOnce(t *testing.T) {
+	db := newStore(t)
+	seedRun(t, db, "r_owed", protocol.StateRunning)
+	finishFailed(t, db, "r_owed")
+	h := newHarnessOn(t, db, func(o *harnessOptions) { o.hello = &helloFrame{Version: "2.16"} })
+	h.CP.Await(t, "the end that is owed", func() bool { _, ok := acceptedEnd(h, "r_owed"); return ok })
+	if beats := h.CP.Heartbeats(); len(beats) != 0 {
+		t.Errorf("%d heartbeats, and the agent has made none", len(beats))
 	}
 }
 
@@ -142,7 +202,7 @@ func (b *brokenFacts) Facts(ctx context.Context, runID string) (store.RunFacts, 
 func TestNeedsRelease_AnEndWhoseFactsCannotBeReadStaysOwed(t *testing.T) {
 	db := newStore(t)
 	seedRun(t, db, "r_facts", protocol.StateRunning)
-	if err := db.Begin(t.Context(), "r_facts"); err != nil {
+	if err := db.Begin(t.Context(), "r_facts", "me/app"); err != nil {
 		t.Fatal(err)
 	}
 	st := &brokenFacts{Store: db, mended: make(chan struct{})}

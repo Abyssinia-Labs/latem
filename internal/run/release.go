@@ -93,13 +93,11 @@ func (x *execution) checkRelease(cfg *config.Config) (*release.Intent, string, e
 	if err == nil {
 		err = signed.Covers(x.releasedJob(cfg))
 	}
-	switch {
-	case err != nil:
+	if err != nil {
 		return nil, "", err
-	case len(x.req.Matrix) > 0:
-		return nil, "", errors.New("it is one of a matrix, which a release does not cover")
-	case x.isPullRequest():
-		return nil, "", errors.New("it builds a pull request, and a release is for a branch or a tag")
+	}
+	if why := (release.JobFacts{Matrix: len(x.req.Matrix) > 0, PullRequest: x.isPullRequest()}).NoRelease(); why != "" {
+		return nil, "", fmt.Errorf("%s, which a release does not cover", why)
 	}
 	return signed, key.Fingerprint(), nil
 }
@@ -170,7 +168,7 @@ func (x *execution) releaseOptions(opts *workflow.Options) {
 	}
 	opts.SHA256 = x.release.WorkflowSHA256
 	opts.ArtifactsFrom = func() []string {
-		x.releaseReads = "it downloads another job's files"
+		x.releaseReads = true
 		return nil
 	}
 }
@@ -181,11 +179,9 @@ func (x *execution) checkCompiled(job *registry.Job, src workflow.Source) regist
 	if x.release == nil {
 		return registry.Decision{}
 	}
-	why := x.releaseReads
+	why := release.JobFacts{ReadsArtifacts: x.releaseReads, Called: src.JobFile != ""}.NoRelease()
 	switch {
 	case why != "":
-	case src.JobFile != "":
-		why = "it is a job of a workflow that this one calls"
 	// Exactly: Production and production have secrets of their own (A131).
 	case job != nil && job.Environment != x.release.Environment:
 		why = fmt.Sprintf("it was signed for the environment %q, and its file names %q", x.release.Environment, job.Environment)
@@ -212,7 +208,7 @@ func (x *execution) unsignedNeed(declared []string) string {
 		case need.Result != protocol.NeedSuccess:
 			return fmt.Sprintf("job %q, which it comes after, did not succeed", name)
 		case len(need.Outputs) > 0:
-			return fmt.Sprintf("job %q hands it outputs", name)
+			return release.JobFacts{OutputsOf: name}.NoRelease()
 		}
 	}
 	return ""

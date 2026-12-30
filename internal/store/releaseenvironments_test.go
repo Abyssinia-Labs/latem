@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,7 +50,7 @@ func goingRunOf(t *testing.T, d *DB, id, repo string) {
 	t.Helper()
 	preparedRunOf(t, d, id, repo)
 	mustMove(t, d, id, protocol.StateRunning)
-	if err := d.Begin(t.Context(), id); err != nil {
+	if err := d.Begin(t.Context(), id, listed(listedAt).GitHub[repo]); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -133,7 +134,7 @@ func TestSync_IsReadyOnceEveryRunFromBeforeIsOver(t *testing.T) {
 	}
 	// One that began under the list has its release.
 	mustMove(t, d, "late", protocol.StateRunning)
-	if err := d.Begin(t.Context(), "late"); err != nil {
+	if err := d.Begin(t.Context(), "late", "acme/app"); err != nil {
 		t.Fatal(err)
 	}
 	syncList(t, d, listed(listedAt.Add(time.Hour)))
@@ -214,7 +215,7 @@ func TestSync_AKeyThatGetsTheNameHoldsItToo(t *testing.T) {
 		t.Fatal("held by another repository's run")
 	}
 	e := listed(listedAt.Add(time.Hour))
-	e.GitHub["web"], e.Renamed = "acme/app", []string{"web"}
+	e.GitHub["web"] = "acme/app"
 	syncList(t, d, e)
 	if got := only(t, d); got.Ready || got.Since != "2026-12-30T08:00:00.12Z" {
 		t.Errorf("a run going under a key that is now this repository: %+v", got)
@@ -224,10 +225,10 @@ func TestSync_AKeyThatGetsTheNameHoldsItToo(t *testing.T) {
 func TestSync_StartsAgainAfterAnOlderLatem(t *testing.T) {
 	d := newTestDB(t)
 	syncList(t, d, listed(listedAt))
-	asOlderLatem(t, d, "web1", "web", protocol.StateSucceeded)
+	goingRunOf(t, d, "web1", "web")
 	syncList(t, d, listed(listedAt.Add(time.Hour)))
-	if got := only(t, d); got.Since != "2026-12-30T08:00:00.12Z" {
-		t.Errorf("after another repository's run: %+v", got)
+	if got := only(t, d); got.Since != "2026-12-30T08:00:00.12Z" || !got.Ready {
+		t.Errorf("after another repository's run by this latem: %+v", got)
 	}
 
 	asOlderLatem(t, d, "one", "app2", protocol.StateRunning)
@@ -246,6 +247,53 @@ func TestSync_StartsAgainAfterAnOlderLatem(t *testing.T) {
 	syncList(t, d, listed(listedAt.Add(4*time.Hour)))
 	if got := only(t, d); got.Since != "2026-12-30T12:00:00.12Z" {
 		t.Errorf("after a run of nobody knows which repository: %+v", got)
+	}
+
+	// The key may have been another repository's then.
+	asOlderLatem(t, d, "three", "web", protocol.StateRunning)
+	syncList(t, d, listed(listedAt.Add(5*time.Hour)))
+	if got := only(t, d); got.Since != "2026-12-30T13:00:00.12Z" || got.Ready {
+		t.Errorf("after a run under a key that is another repository's now: %+v", got)
+	}
+}
+
+// A run is the repository's that it was started for, whatever the config says
+// of its key now.
+func TestSync_WaitsForARunWhoseKeyIsAnotherRepositorysNow(t *testing.T) {
+	d := newTestDB(t)
+	goingRunOf(t, d, "one", "app")
+	if r, err := d.Get(t.Context(), "one"); err != nil || r.GitHub != "acme/app" {
+		t.Fatalf("it was started for %q (%v)", r.GitHub, err)
+	}
+	e := listed(listedAt)
+	e.GitHub["app"] = "acme/web"
+	syncList(t, d, e)
+	if only(t, d).Ready {
+		t.Error("ready while a run of the repository goes on")
+	}
+	mustMove(t, d, "one", protocol.StateCollecting, protocol.StateSucceeded)
+	if !only(t, d).Ready {
+		t.Error("not ready with that run over")
+	}
+}
+
+func TestWaitingReleases_AreAllOfThem(t *testing.T) {
+	d := newTestDB(t)
+	old := testRun("released", protocol.StateQueued)
+	old.CreatedAt = listedAt
+	old.Workflow = &WorkflowRun{Workflow: ".github/workflows/deploy.yml", Release: &protocol.Release{Intent: "signed"}}
+	mustCreate(t, d, old)
+	for i := range DefaultListLimit + 1 {
+		r := testRun(fmt.Sprintf("newer-%d", i), protocol.StateQueued)
+		r.CreatedAt = listedAt.Add(time.Minute)
+		mustCreate(t, d, r)
+	}
+	if got, err := d.WaitingReleases(t.Context()); err != nil || len(got) != 1 || got[0].ID != "released" {
+		t.Errorf("%d runs, %v; want the one with a release", len(got), err)
+	}
+	mustMove(t, d, "released", protocol.StateCancelled)
+	if got, err := d.WaitingReleases(t.Context()); err != nil || len(got) != 0 {
+		t.Errorf("once it is over: %d runs, %v", len(got), err)
 	}
 }
 
@@ -292,7 +340,7 @@ func TestFacts_FalseIsProofAndUnknownIsNeither(t *testing.T) {
 	want("swept", "used no, began no")
 
 	preparedRunOf(t, d, "one", "app")
-	if err := d.Begin(t.Context(), "one"); err == nil {
+	if err := d.Begin(t.Context(), "one", "acme/app"); err == nil {
 		t.Error("a run began before it was running")
 	}
 	mustMove(t, d, "one", protocol.StateQueued)
@@ -310,7 +358,7 @@ func TestFacts_FalseIsProofAndUnknownIsNeither(t *testing.T) {
 	want("one", "used yes, began no")
 	mustMove(t, d, "one", protocol.StateRunning)
 	want("one", "used yes, began no")
-	if err := d.Begin(t.Context(), "one"); err != nil {
+	if err := d.Begin(t.Context(), "one", "acme/app"); err != nil {
 		t.Fatal(err)
 	}
 	mustMove(t, d, "one", protocol.StateInterrupted)
@@ -339,8 +387,7 @@ func TestTransitionFrom_OnlyWhileTheRunIsThere(t *testing.T) {
 
 func TestSync_FindsUncountedRunsByTheirIndex(t *testing.T) {
 	d := newTestDB(t)
-	rows, err := d.db.QueryContext(t.Context(), `EXPLAIN QUERY PLAN SELECT DISTINCT repo FROM runs
-		WHERE began IS NULL AND repo != '' AND NOT (`+waitingPredicate+`)`)
+	rows, err := d.db.QueryContext(t.Context(), `EXPLAIN QUERY PLAN `+uncountedSQL)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -115,7 +115,7 @@ func TestMigrate_RunsColumns(t *testing.T) {
 		// 0008, amendment A124: the tools a setup's run was asked for.
 		"setup_json",
 		// 0011, amendment A132: whether the run's first step was let through.
-		"began",
+		"began", "github",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("runs columns =\n %v\nwant\n %v", got, want)

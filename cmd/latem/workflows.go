@@ -27,6 +27,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/needs"
 	"github.com/Abyssinia-Labs/latem/internal/readiness"
 	"github.com/Abyssinia-Labs/latem/internal/registry"
+	"github.com/Abyssinia-Labs/latem/internal/release"
 	"github.com/Abyssinia-Labs/latem/internal/repovars"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
 	"github.com/Abyssinia-Labs/latem/internal/workflow"
@@ -249,7 +250,7 @@ func checkAndReport(cmd *cobra.Command, cfg *config.Config, target checkTarget, 
 		}
 		if toWrite.hasFixes() {
 			paths := config.DerivePaths(configDir())
-			fixed, err = applyWorkflowFixes(paths, cfg, toWrite)
+			fixed, err = applyWorkflowFixes(paths, toWrite)
 			if err != nil {
 				return err
 			}
@@ -951,7 +952,12 @@ func checkJob(
 	jr.stopped = stoppedHere(t, pf, pj, w, vars)
 
 	fetcher.reset()
-	job, _, _, err := workflow.CompileJobPath(ctx, fsys, w, pj.Key, checkScope(t, pf, pj, w), workflow.Options{
+	facts := release.JobFacts{
+		Matrix:      len(pj.Matrix) > 0,
+		PullRequest: !slices.Contains(pw.triggers, workflow.EventPush) && !slices.Contains(pw.triggers, workflow.EventWorkflowDispatch),
+		OutputsOf:   handsOutputs(fsys, w, pj.Needs),
+	}
+	job, declaredIn, _, err := workflow.CompileJobPath(ctx, fsys, w, pj.Key, checkScope(t, pf, pj, w), workflow.Options{
 		Actions: fsActions{fsys: fsys},
 		// Every action is let through and recorded, and the machine's own
 		// policy applied to the record below — so one refused action does not
@@ -968,7 +974,10 @@ func checkJob(
 		IgnoreJobIf: true,
 		// What the plan made of its downloads, as a run works it out from
 		// its commit (A84).
-		ArtifactsFrom: func() []string { return pj.ArtifactsFrom },
+		ArtifactsFrom: func() []string {
+			facts.ReadsArtifacts = true
+			return pj.ArtifactsFrom
+		},
 	})
 	checkActions(cfg, fetcher.seen(), rep, &jr, fail)
 	if err != nil {
@@ -990,7 +999,8 @@ func checkJob(
 	}
 	locked := cfg.NeedsRelease(t.slug, job.Environment)
 	if locked {
-		checkReleased(cfg, job, &jr, fail)
+		facts.Called = declaredIn != w
+		checkReleased(cfg, job, facts, &jr, fail)
 	}
 	who := secrets.Reader{Repo: t.repoKey, Env: job.Environment, From: job.SecretsFrom, Released: locked}
 	checkSecrets(ctx, cfg, inv, who, job, &jr)
@@ -1003,9 +1013,15 @@ func checkJob(
 
 // checkReleased says what a job needs whose environment only its owner's
 // release deploys to (A132), and gives it the runner that a release goes to.
-func checkReleased(cfg *config.Config, job *registry.Job, jr *jobReport, fail func(string, ...string)) {
-	jr.findings = append(jr.findings, finding{level: levelWarn, text: fmt.Sprintf(
-		"it deploys to %s, which this machine lets a job do only with its owner's release", job.Environment)})
+func checkReleased(cfg *config.Config, job *registry.Job, facts release.JobFacts, jr *jobReport, fail func(string, ...string)) {
+	needs := fmt.Sprintf("it deploys to %s, which this machine lets a job do only with its owner's release", job.Environment)
+	if why := facts.NoRelease(); why != "" {
+		fail(fmt.Sprintf("%s, and no release covers this job: %s", needs, why),
+			"# deploy from a job in the triggered workflow's own file, started by a push or a dispatch,",
+			"# with no matrix, and with no files or outputs of another job")
+		return
+	}
+	jr.findings = append(jr.findings, finding{level: levelWarn, text: needs})
 	if jr.runner == "" {
 		return
 	}
@@ -1018,6 +1034,22 @@ func checkReleased(cfg *config.Config, job *registry.Job, jr *jobReport, fail fu
 		return
 	}
 	jr.runner, jr.carrier = cfg.Runners[i].Name, cfg.Runners[i].Name
+}
+
+// handsOutputs is the first of the jobs in needs, as they are planned, that
+// declares outputs, or "".
+func handsOutputs(fsys fs.FS, w *workflow.Workflow, needs []string) string {
+	for _, name := range needs {
+		in, key, err := workflow.CalledJob(fsys, w, name)
+		if err != nil {
+			continue
+		}
+		var outputs map[string]json.RawMessage
+		if json.Unmarshal(in.Jobs[key].Outputs, &outputs) == nil && len(outputs) > 0 {
+			return name
+		}
+	}
+	return ""
 }
 
 // checkJobVars names the variables the job reads that no store here holds,
@@ -1449,12 +1481,12 @@ func suggestedFixLines(rep checkReport) []string {
 	return lines
 }
 
-func applyWorkflowFixes(paths config.Paths, cfg *config.Config, rep checkReport) ([]string, error) {
+func applyWorkflowFixes(paths config.Paths, rep checkReport) ([]string, error) {
 	var lines []string
-	_, err := editConfig(paths, func(body string) (string, error) {
+	_, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
 		var err error
 		for _, l := range slices.Sorted(maps.Keys(rep.aliases)) {
-			if _, exists := cfg.LabelAliases[l]; exists {
+			if _, exists := now.LabelAliases[l]; exists {
 				continue
 			}
 			literal := tomlStringList(rep.aliases[l])
@@ -1464,7 +1496,7 @@ func applyWorkflowFixes(paths config.Paths, cfg *config.Config, rep checkReport)
 			lines = append(lines, fmt.Sprintf("[label_aliases] %s = %s", tomlKey(l), literal))
 		}
 		if len(rep.allowed) > 0 {
-			allowed := slices.Clone(cfg.Actions.Allowed)
+			allowed := slices.Clone(now.Actions.Allowed)
 			for _, a := range rep.allowed {
 				if !slices.Contains(allowed, a) {
 					allowed = append(allowed, a)

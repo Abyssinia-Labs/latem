@@ -103,7 +103,12 @@ Exit codes:
 			if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // §8 requires 0700 on the config directory
 				return fmt.Errorf("securing %s: %w", dir, err)
 			}
-			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			if err := changeConfig(config.DerivePaths(dir), func() error {
+				if _, err := os.Stat(path); err == nil && !force {
+					return fmt.Errorf("%s already exists; --force overwrites it", path)
+				}
+				return os.WriteFile(path, []byte(body), 0o600)
+			}); err != nil {
 				return fmt.Errorf("writing %s: %w", path, err)
 			}
 

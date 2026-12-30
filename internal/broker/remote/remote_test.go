@@ -421,11 +421,11 @@ func TestRequires_OnlyToAControlPlaneThatSays22(t *testing.T) {
 		h.AwaitConnected(t)
 		h.CP.Await(t, "the hello", func() bool { return h.SpeaksRequires() == c.want || c.version == "" })
 
-		if err := h.ReportPlan(t.Context(), plan); err != nil {
-			t.Fatalf("%q: ReportPlan: %v", c.version, err)
-		}
 		if err := h.Heartbeat(t.Context(), health); err != nil {
 			t.Fatalf("%q: Heartbeat: %v", c.version, err)
+		}
+		if err := h.ReportPlan(t.Context(), plan); err != nil {
+			t.Fatalf("%q: ReportPlan: %v", c.version, err)
 		}
 		h.CP.Await(t, "the beat", func() bool { return len(h.CP.Heartbeats()) > 0 })
 		plans, beats := h.CP.Plans(), h.CP.Heartbeats()
@@ -479,6 +479,9 @@ func TestArtifacts_OnlyToAControlPlaneThatSays29(t *testing.T) {
 		h.CP.Heal()
 		h.AwaitConnected(t)
 		h.CP.Await(t, "the hello", func() bool { return h.SpeaksArtifacts() == c.want || c.version == "" })
+		if err := h.Heartbeat(t.Context(), protocol.MachineHealth{MachineID: "m"}); err != nil {
+			t.Fatal(err)
+		}
 		if err := h.ReportPlan(t.Context(), plan); err != nil {
 			t.Fatalf("%q: ReportPlan: %v", c.version, err)
 		}
@@ -518,11 +521,11 @@ func TestPlacement_OnlyToAControlPlaneThatSays24(t *testing.T) {
 		h.AwaitConnected(t)
 		h.CP.Await(t, "the hello", func() bool { return h.speaksPlacement() == c.want && h.SpeaksRequires() })
 
-		if err := h.ReportPlan(t.Context(), plan); err != nil {
-			t.Fatalf("%q: ReportPlan: %v", c.version, err)
-		}
 		if err := h.Heartbeat(t.Context(), health); err != nil {
 			t.Fatalf("%q: Heartbeat: %v", c.version, err)
+		}
+		if err := h.ReportPlan(t.Context(), plan); err != nil {
+			t.Fatalf("%q: ReportPlan: %v", c.version, err)
 		}
 		h.CP.Await(t, "the beat", func() bool { return len(h.CP.Heartbeats()) > 0 })
 		plans, beats := h.CP.Plans(), h.CP.Heartbeats()

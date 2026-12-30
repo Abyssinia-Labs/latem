@@ -68,11 +68,11 @@ type execution struct {
 	// releaseRef is whether refNormalized is in release_refs, as gate 8 found
 	// it, release what the owner signed for this very run, or nil, and
 	// releaseSpent whether that is written down as used (A129). releaseReads
-	// is what a released job reads that nobody signed.
+	// whether a released job reads files that nobody signed.
 	releaseRef   bool
 	release      *release.Intent
 	releaseSpent bool
-	releaseReads string
+	releaseReads bool
 	// slug is the repository's name on GitHub as this run was let in, or "",
 	// and named whether it was read ([execution.githubRepository]).
 	slug  string
@@ -490,7 +490,7 @@ func (x *execution) acquire(ctx context.Context) (*registry.Registry, registry.D
 	if verr := x.varsFailed(ctx); verr != nil {
 		return nil, registry.Decision{}, verr
 	}
-	if x.releaseReads != "" {
+	if x.releaseReads {
 		return nil, x.checkCompiled(nil, src), nil // the truer account of a download that was refused
 	}
 	if err != nil {

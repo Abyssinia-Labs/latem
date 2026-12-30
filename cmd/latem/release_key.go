@@ -133,7 +133,10 @@ func runReleaseKeySet(cmd *cobra.Command, origin string) error {
 	}
 
 	paths := config.DerivePaths(configDir())
-	warning, err := editConfig(paths, func(body string) (string, error) {
+	warning, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
+		if now.ReleaseKey != cfg.ReleaseKey {
+			return "", errors.New("nothing was pinned: the pinned passkey changed while this asked. Type this again")
+		}
 		body, _ = removeTables(body, []string{"release_key"})
 		return insertAfter(body, []string{"machine"}, tomlHeader("release_key")+"\n"+
 			"public_key = "+tomlString(next.PublicKey)+"\n"+

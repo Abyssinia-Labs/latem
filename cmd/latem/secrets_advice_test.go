@@ -8,6 +8,7 @@ import (
 	"testing/fstest"
 
 	"github.com/Abyssinia-Labs/latem/internal/appstore"
+	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/readiness"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
 )
@@ -166,7 +167,49 @@ func TestDoctorCredentials_ASetThatARepositoryCompletes(t *testing.T) {
 	d.stores = newSecretStores
 	kc.items["app__"+appstore.SecretIssuerID] = "x"
 	got := d.checkCredentials(t.Context())
-	if len(got) != 1 || got[0].Level != levelWarn || !strings.Contains(strings.Join(got[0].Fix, " "), "latem store check --repo") {
+	if len(got) != 1 || got[0].Level != levelWarn || !strings.Contains(strings.Join(got[0].Fix, " "), "latem store check --repo app") {
 		t.Errorf("%+v", got)
+	}
+}
+
+// One job gets all three or there is no set: what lies with two environments
+// is nobody's.
+func TestDoctorCredentials_ASetIsOneJobs(t *testing.T) {
+	const id, issuer, key = appstore.SecretKeyID, appstore.SecretIssuerID, appstore.SecretP8
+	_, p8 := testKey(t)
+	for name, tc := range map[string]struct {
+		stored []string // beside the key id, which the whole machine has
+		locked string
+		level  level
+		fix    string
+	}{
+		"split over two environments":  {stored: []string{"app__production__" + issuer, "app__test__" + key}, level: levelFail},
+		"split over two repositories":  {stored: []string{"app__" + issuer, "site__" + key}, level: levelFail},
+		"the repository and one of it": {stored: []string{"app__" + issuer, "app__production__" + key}, level: levelWarn, fix: "latem store check --repo app --env production"},
+		// A released job reads its environment's secrets and no wider ones.
+		"a release doesn't get the machine's": {stored: []string{"app__production__" + issuer, "app__production__" + key}, locked: "production", level: levelFail},
+	} {
+		t.Run(name, func(t *testing.T) {
+			values := fullSet(p8)
+			delete(values, issuer)
+			delete(values, key)
+			d := appStoreDoctor(t, values, nil)
+			d.cfg.Repos = map[string]*config.Repo{
+				"app": {URL: "https://github.com/me/app"}, "site": {URL: "https://github.com/me/site"},
+			}
+			if tc.locked != "" {
+				d.cfg.Repos["app"].ReleaseEnvironments = []string{tc.locked}
+			}
+			kc := fakeStores(t, true)
+			d.stores = newSecretStores
+			kc.items[id] = "x"
+			for _, stored := range tc.stored {
+				kc.items[stored] = "x"
+			}
+			got := d.checkCredentials(t.Context())
+			if len(got) != 1 || got[0].Level != tc.level || !strings.Contains(strings.Join(got[0].Fix, " "), tc.fix) {
+				t.Errorf("%+v", got)
+			}
+		})
 	}
 }

@@ -574,12 +574,7 @@ func setupCheckRepo(cmd *cobra.Command, p *prompter, asking bool, key string) {
 		if !add {
 			return
 		}
-		cfg, err := loadConfig()
-		if err != nil {
-			report(err)
-			return
-		}
-		if _, err := applyWorkflowFixes(config.DerivePaths(configDir()), cfg, rep); err != nil {
+		if _, err := applyWorkflowFixes(config.DerivePaths(configDir()), rep); err != nil {
 			report(err)
 			return
 		}
@@ -702,7 +697,12 @@ func writeSetupConfig(paths config.Paths, f setupFlags, goos string, docker bool
 	if err := os.Chmod(paths.Dir, 0o700); err != nil { //nolint:gosec // §8 requires 0700 on the config directory
 		return fmt.Errorf("securing %s: %w", paths.Dir, err)
 	}
-	return writeFileAtomic(paths.File, []byte(body), 0o600)
+	return changeConfig(paths, func() error {
+		if _, err := os.Stat(paths.File); err == nil {
+			return fmt.Errorf("%s was written while setup looked at this machine, and was left as it is; run `latem setup` again", paths.File)
+		}
+		return writeFileAtomic(paths.File, []byte(body), 0o600)
+	})
 }
 
 // dockerEngine names the engine at a socket, for a person.

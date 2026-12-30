@@ -75,7 +75,9 @@ Among the checks worth knowing about:
   key that signs the token, and whether Apple accepts it. Every way of getting
   that wrong produces the same 401 from `fastlane pilot upload`, two minutes
   in, after a full archive and export. Verified on a laptop holding four
-  `AuthKey_*.p8` files, all valid, one of them the right one.
+  `AuthKey_*.p8` files, all valid, one of them the right one. When the machine's own set is
+  incomplete, a repository's jobs may still have all three. The check says for which repository and
+  environment, and fails when no job gets the whole set.
 - **Whether the vault's service answers**, when `[secrets] vault = true`,
   and which configured repositories this machine holds no collection for, by
   name: checks `vault.service`, `vault.collections` and

@@ -643,3 +643,47 @@ func TestWorkflowsCheck_AJobThatNeedsARelease(t *testing.T) {
 	out = check(before+native+"[label_aliases]"+aliases, "--repo", "app", "--env", "production", "CONVEX_DEPLOY_KEY")
 	lacks(t, out, "a released job runs on a docker runner, and host is none")
 }
+
+// A release that every run would refuse is no way to run a job here, and the
+// check says why in the run's own words.
+func TestWorkflowsCheck_AJobThatNoReleaseCovers(t *testing.T) {
+	const says = "it deploys to production, which this machine lets a job do only with its owner's release"
+	on := func(events, jobs string) string { return "on: " + events + "\njobs:\n" + jobs }
+	const deploy = "  deploy:\n    environment: production\n    runs-on: [linux]\n"
+	const step = "    steps: [{run: ./deploy.sh}]\n"
+	const build = "  build:\n    runs-on: [linux]\n    steps: [{run: make, id: m}]\n"
+	const outputs = "    outputs: {tag: \"${{ steps.m.outputs.tag }}\"}\n"
+	for name, tc := range map[string]struct {
+		files map[string]string
+		why   string // "" is a job that a release can run
+	}{
+		"a push's":       {map[string]string{"d.yml": on("push", deploy+step)}, ""},
+		"after a job":    {map[string]string{"d.yml": on("push", build+deploy+"    needs: build\n"+step)}, ""},
+		"a dispatch too": {map[string]string{"d.yml": on("[pull_request, workflow_dispatch]", deploy+step)}, ""},
+		"a matrix":       {map[string]string{"d.yml": on("push", deploy+"    strategy: {matrix: {region: [eu, us]}}\n"+step)}, "it is one of a matrix"},
+		"a pull request": {map[string]string{"d.yml": on("pull_request", deploy+step)}, "it builds a pull request"},
+		"outputs":        {map[string]string{"d.yml": on("push", build+outputs+deploy+"    needs: build\n"+step)}, `job "build" hands it outputs`},
+		"files":          {map[string]string{"d.yml": on("push", strings.Replace(build, "[{run: make, id: m}]", "[{uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a, with: {name: x, path: x}}]", 1)+deploy+"    needs: build\n    steps: [{uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093, with: {name: x}}]\n")}, "it downloads another job's files"},
+		"a called one":   {map[string]string{"d.yml": on("push", "  ship:\n    uses: ./.github/workflows/called.yml\n"), "called.yml": on("workflow_call", deploy+step)}, "it is a job of a workflow that this one calls"},
+		"a called one's": {map[string]string{"d.yml": on("push", "  ship:\n    uses: ./.github/workflows/called.yml\n"+deploy+"    needs: ship\n"+step), "called.yml": on("workflow_call", build+outputs)}, `hands it outputs`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := configDirWith(t, strings.Replace(baseConfig, `allowed_refs = ["main"]`, "allowed_refs = [\"main\"]\nrelease_environments = [\"production\"]", 1))
+			fakeStores(t, true)
+			noAgentRunning(t)
+			fakeOrigin(t, "git@github.com:me/app.git")
+			out, err := latemIn(t, dir, "", "workflows", "check", checkout(t, tc.files), "--repo", "app", "--no-color")
+			lacks(t, out, says)
+			if tc.why == "" {
+				if err != nil || strings.Contains(out, "no release covers") {
+					t.Errorf("a release can run it: %v\n%s", err, out)
+				}
+				return
+			}
+			lacks(t, out, "no release covers this job: ", tc.why)
+			if exitCode(err) != ExitFailure {
+				t.Errorf("exit %d (%v)\n%s", exitCode(err), err, out)
+			}
+		})
+	}
+}

@@ -234,6 +234,7 @@ func (b *Broker) onConnect(ctx context.Context) error {
 
 	b.log.Info("connected to the control plane", "url", b.url, "machine_id", b.MachineID())
 
+	// Without one, an agent that has just started is about to send its first.
 	if has {
 		// Publishing the last known health immediately means a machine that was
 		// away for ten minutes is current the moment it returns, rather than
@@ -241,6 +242,9 @@ func (b *Broker) onConnect(ctx context.Context) error {
 		if err := b.sendHealth(ctx); err != nil {
 			return err
 		}
+	}
+	if err := b.awaitTurn(ctx, kindUpdate); err != nil {
+		return err
 	}
 
 	b.replayReports(ctx)
@@ -757,12 +761,16 @@ func (b *Broker) sendBuilt(
 	b.mu.Lock()
 	conn, live, revoked, version := b.conn, b.live, b.revoked, b.sessionVersion
 	current := session == nil || session == (<-chan struct{})(b.session)
+	turn, resumed, beaten := b.turn(kind), b.resumed, b.beaten
 	b.mu.Unlock()
 	switch {
 	case revoked:
 		return ErrRevoked
 	case conn == nil, !current:
 		return ErrDisconnected
+	case turn != nil:
+		// The connection it waited for has been replaced, and this one is new.
+		return fmt.Errorf("%w: the connection was replaced, and a %s frame has to wait on the new one", ErrDisconnected, kind)
 	}
 	f, err := build(version)
 	if err != nil {
@@ -782,6 +790,14 @@ func (b *Broker) sendBuilt(
 				"kind", kind)
 		}
 		return fmt.Errorf("remote: writing %s frame: %w", kind, err)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch kind {
+	case kindResume:
+		closeOnce(resumed)
+	case kindHeartbeat:
+		closeOnce(beaten)
 	}
 	return nil
 }
@@ -818,6 +834,9 @@ func (b *Broker) requestBuilt(
 		return protocol.Ack{}, err
 	}
 	defer b.forget(id)
+	if err := b.awaitTurn(ctx, kind); err != nil {
+		return protocol.Ack{}, err
+	}
 
 	held := session
 	if speaks == nil {
@@ -920,6 +939,7 @@ func (b *Broker) openSession(conn *websocket.Conn, live *liveness) {
 	// none, until it does.
 	heard := make(chan struct{})
 	b.heard = heard
+	b.resumed, b.beaten = make(chan struct{}), make(chan struct{})
 	time.AfterFunc(b.helloWait, func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
@@ -929,10 +949,17 @@ func (b *Broker) openSession(conn *websocket.Conn, live *liveness) {
 
 // closeOnce closes a channel that b.mu guards, unless it is closed.
 func closeOnce(ch chan struct{}) {
+	if !isClosed(ch) {
+		close(ch)
+	}
+}
+
+func isClosed(ch <-chan struct{}) bool {
 	select {
 	case <-ch:
+		return true
 	default:
-		close(ch)
+		return false
 	}
 }
 

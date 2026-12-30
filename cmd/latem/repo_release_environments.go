@@ -124,18 +124,26 @@ func runRepoReleaseEnvironments(cmd *cobra.Command, arg string, names []string, 
 		return err
 	}
 
+	// Another command can have changed the list while this asked, so the names
+	// go onto the one that is there now.
 	table := []string{"repos", key}
-	warning, err := editConfig(paths, func(body string) (string, error) {
-		if !named {
+	warning, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
+		cur, err := sameRepository(now, key, slug, named)
+		if err != nil {
+			return "", err
+		}
+		if _, ok := cur.GitHubRepository(); !ok {
 			if body, err = setTableKey(body, table, []string{"repos"}, "github", tomlString(slug)); err != nil {
 				return "", err
 			}
 		}
+		listed := now.ReleaseEnvironmentsOf(slug)
+		added := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return onList(listed, n) })
 		if len(added) == 0 {
 			return body, nil
 		}
 		return setTableKey(body, table, []string{"repos"}, "release_environments",
-			tomlStringList(append(slices.Clone(repo.ReleaseEnvironments), added...)))
+			tomlStringList(append(slices.Clone(cur.ReleaseEnvironments), added...)))
 	})
 	if err != nil {
 		return err
@@ -179,9 +187,13 @@ func releaseEnvironmentsOff(cmd *cobra.Command, in, out *os.File, cfg *config.Co
 	if err := confirmWrite(in, out); err != nil {
 		return err
 	}
-	warning, err := editConfig(paths, func(body string) (string, error) {
-		for _, k := range entriesOf(cfg, slug) {
-			was := cfg.Repos[k].ReleaseEnvironments
+	warning, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
+		if _, err := sameRepository(now, key, slug, true); err != nil {
+			return "", err
+		}
+		keep = slices.DeleteFunc(slices.Clone(now.ReleaseEnvironmentsOf(slug)), func(n string) bool { return onList(names, n) })
+		for _, k := range entriesOf(now, slug) {
+			was := now.Repos[k].ReleaseEnvironments
 			left := slices.DeleteFunc(slices.Clone(was), func(n string) bool { return onList(names, n) })
 			if len(left) == len(was) {
 				continue
@@ -216,6 +228,18 @@ func releaseEnvironmentsOff(cmd *cobra.Command, in, out *os.File, cfg *config.Co
 		printf(w, "%s\n", warning)
 	}
 	return applyReleaseEnvironments(w, paths)
+}
+
+// sameRepository is the entry key, if it is still the one of the repository
+// slug that the question was about. named is whether it had that name then.
+func sameRepository(now *config.Config, key, slug string, named bool) (*config.Repo, error) {
+	repo := now.Repos[key]
+	if repo != nil {
+		if is, ok := repo.GitHubRepository(); strings.EqualFold(is, slug) || (!ok && !named) {
+			return repo, nil
+		}
+	}
+	return nil, fmt.Errorf("nothing was written: repos.%s was given to another repository or removed while this asked. Type this again", key)
 }
 
 // releaseEnvironmentsApplied has the agent take what is written, and then says
@@ -433,16 +457,21 @@ func cleanupsDB(ctx context.Context, cfg *config.Config) (*store.DB, func(), err
 	return db, func() { _ = db.Close() }, nil
 }
 
+// ofRepository is whether the list of the repository slug waits for what ran
+// under the key repo and was started for github, "" for any.
+func ofRepository(cfg *config.Config, slug, repo, github string) bool {
+	return github == "" || github == strings.ToLower(slug) || slices.Contains(entriesOf(cfg, slug), repo)
+}
+
 // goingRuns are the repository's jobs that may have begun and are not over.
 func goingRuns(ctx context.Context, db *store.DB, cfg *config.Config, slug string) ([]store.Run, error) {
 	runs, err := db.NonTerminal(ctx)
 	if err != nil {
 		return nil, err
 	}
-	keys := entriesOf(cfg, slug)
 	return slices.DeleteFunc(runs, func(r store.Run) bool {
 		waiting := r.State == protocol.StateQueued || r.State == protocol.StateAwaitingApproval
-		return waiting || !slices.Contains(keys, r.Repo) || (r.Began != nil && !*r.Began)
+		return waiting || r.Setup != nil || (r.Began != nil && !*r.Began) || !ofRepository(cfg, slug, r.Repo, r.GitHub)
 	}), nil
 }
 
@@ -452,8 +481,5 @@ func cleanupsOf(ctx context.Context, db *store.DB, cfg *config.Config, slug stri
 	if err != nil {
 		return nil, err
 	}
-	keys := entriesOf(cfg, slug)
-	return slices.DeleteFunc(open, func(c store.OpenCleanup) bool {
-		return c.GitHub != "" && c.GitHub != strings.ToLower(slug) && !slices.Contains(keys, c.Repo)
-	}), nil
+	return slices.DeleteFunc(open, func(c store.OpenCleanup) bool { return !ofRepository(cfg, slug, c.Repo, c.GitHub) }), nil
 }

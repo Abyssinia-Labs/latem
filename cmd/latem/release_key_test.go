@@ -74,6 +74,19 @@ func TestReleaseKey_APersonPinsItAtATerminalAfterComparingTheFingerprint(t *test
 	}
 }
 
+// The question names the key that this one replaces, so it is about no other.
+func TestReleaseKey_ReplacesOnlyTheOneItShowed(t *testing.T) {
+	dir := configDirWith(t, baseConfig)
+	noAgentRunning(t)
+	key, during := releasetest.New(t).PublicKey(), baseConfig+pinnedKey(t)
+	s := pinning(key, fingerprintOf(t, key)[:4])
+	// The first question comes after the config was read.
+	s.meanwhile = func() { writeConfigFile(t, dir, during) }
+	if _, _, err := atTerminal(t, s, "release-key", "set", "--config-dir", dir); err == nil || readConfigFile(t, dir) != during {
+		t.Errorf("another one was pinned meanwhile: %v\n%s", err, readConfigFile(t, dir))
+	}
+}
+
 func TestReleaseKey_PinsNothingUnlessThePersonTypedHowItBegins(t *testing.T) {
 	dir := configDirWith(t, baseConfig)
 	noAgentRunning(t)

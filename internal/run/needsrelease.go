@@ -122,13 +122,23 @@ func (x *execution) begin(ctx context.Context, label string, budget time.Duratio
 	}
 	bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), beginTimeout)
 	defer cancel()
-	if err := x.o.store.Begin(bctx, x.run.ID); err != nil {
+	if err := x.o.store.Begin(bctx, x.run.ID, x.startedFor()); err != nil {
 		// It may be on disk all the same, so a step may not follow and the
 		// row's word that one may have is kept.
 		return fail(fmt.Errorf("this machine could not write down that the job begins, so it doesn't: %w", err), protocol.ErrExecutor), false
 	}
 	x.began = true
 	return outcome{}, true
+}
+
+// startedFor is the run's repository on GitHub as it was let in, or "" when
+// its key had none: what this machine's list goes by as long as the run may
+// have something running, whatever its key is given to meanwhile.
+func (x *execution) startedFor() string {
+	if slug, isGitHub := x.githubRepository(); isGitHub {
+		return slug
+	}
+	return ""
 }
 
 // releaseEnd is when a run that came with a release is over unless a step of
@@ -174,13 +184,13 @@ func (o *Orchestrator) releaseTooLate(r store.Run) outcome {
 // over: a queue is no place to keep one for later (A132). A run that is being
 // carried out ends by its own clock.
 func (o *Orchestrator) EndLateReleases(ctx context.Context) error {
-	waiting, err := o.store.List(ctx, store.Filter{States: []protocol.RunState{protocol.StateQueued, protocol.StateAwaitingApproval}})
+	waiting, err := o.store.WaitingReleases(ctx)
 	if err != nil {
 		return fmt.Errorf("run: ending late releases: %w", err)
 	}
 	var errs []error
 	for _, r := range waiting {
-		if r.Workflow == nil || r.Workflow.Release == nil || o.now().Before(releaseEnd(r)) {
+		if o.now().Before(releaseEnd(r)) {
 			continue
 		}
 		out := o.releaseTooLate(r)
@@ -209,12 +219,8 @@ func (x *execution) recordLeft(ctx context.Context, what string) error {
 	}
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 	defer cancel()
-	slug, isGitHub := x.githubRepository()
-	if !isGitHub {
-		slug = ""
-	}
 	err := x.o.store.RecordCleanup(sctx, store.OpenCleanup{
-		RunID: x.run.ID, Repo: x.req.Repo, GitHub: slug, Runner: runnerName(x.runner), What: x.remains, At: x.o.now(),
+		RunID: x.run.ID, Repo: x.req.Repo, GitHub: x.startedFor(), Runner: runnerName(x.runner), What: x.remains, At: x.o.now(),
 	})
 	if err != nil {
 		return fmt.Errorf("what it may have left running could not be written down: %w", err)

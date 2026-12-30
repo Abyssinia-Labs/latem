@@ -33,6 +33,16 @@ func (m *memoryKeychain) Remove(_ context.Context, name string) (bool, error) {
 	return ok, nil
 }
 
+func (m *memoryKeychain) CanRename(_ context.Context, from, to string) error {
+	if _, taken := m.items[to]; taken {
+		return secrets.ErrTaken
+	}
+	if _, ok := m.items[from]; !ok {
+		return secrets.ErrNotFound
+	}
+	return nil
+}
+
 func (m *memoryKeychain) Rename(_ context.Context, from, to string) error {
 	if _, taken := m.items[to]; taken {
 		return secrets.ErrTaken

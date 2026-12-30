@@ -49,6 +49,8 @@ type terminalSession struct {
 	typeAhead string
 	prompt    string
 	answer    string
+	// meanwhile is what happens between the prompt and the answer to it.
+	meanwhile func()
 	// then answers the prompt each time it shows again, in order.
 	then []string
 	// later answers other questions once those are answered, in order.
@@ -110,6 +112,9 @@ func atTerminal(t *testing.T, s terminalSession, args ...string) (screen, stderr
 		defer close(typed)
 		if s.prompt == "" || !waitForScreen(s.prompt, done) {
 			return
+		}
+		if s.meanwhile != nil {
+			s.meanwhile()
 		}
 		_, _ = master.Write([]byte(s.answer + "\n"))
 		for i, answer := range s.then {

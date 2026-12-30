@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -85,6 +87,71 @@ func TestFileStore_NeverWritesAFileItCouldNotRead(t *testing.T) {
 	}
 }
 
+// What CanRename lets through Rename does, and what Rename would refuse it
+// refuses, with everything as it was.
+func TestStores_CanRenameSaysWhatRenameWould(t *testing.T) {
+	ctx := context.Background()
+	const initial = "FROM=1\nTAKEN=2\nTWICE=3\nTWICE=4\n"
+	file := newFileStore(t, initial)
+	security, keychain := newFakeSecurity(t, map[string]string{
+		"FROM": "1", "TAKEN": "2", "BIG": strings.Repeat("v", (keychainMaxLine-len(keychainPrefix("BIG"))-1)/2),
+	})
+	full := newFileStore(t, "A="+strings.Repeat("v", MaxFileSize-3)+"\n")
+	shut := newFileStore(t, initial)
+	if err := os.Chmod(filepath.Dir(shut.Path()), 0o500); err != nil { //nolint:gosec // a directory that takes no new file
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(shut.Path()), 0o700) }) //nolint:gosec // for its removal
+	for _, tc := range []struct {
+		what     string
+		s        Store
+		from, to string
+		says     string
+	}{
+		{"a taken name", file, "FROM", "TAKEN", "already"},
+		{"a missing one", file, "GONE", "NEW", "GONE"},
+		{"one that is there twice", file, "TWICE", "NEW", "on lines 3 and 4"},
+		{"a full file", full, "A", "LONGER", "left as it was"},
+		{"a directory that can't be written", shut, "FROM", "NEW", "permission denied"},
+		{"a taken item", keychain, "FROM", "TAKEN", "already"},
+		{"a missing item", keychain, "GONE", "NEW", "GONE"},
+		{"a value that fits the old name alone", keychain, "BIG", "LONGER", "--store file"},
+		{"the file", file, "FROM", "NEW", ""},
+		{"the Keychain", keychain, "FROM", "NEW", ""},
+	} {
+		if tc.s == shut && os.Getuid() == 0 {
+			continue // root writes anywhere
+		}
+		before, items := contentOf(t, file), maps.Clone(security.items)
+		asked := tc.s.CanRename(ctx, tc.from, tc.to)
+		if (asked == nil) != (tc.says == "") || asked != nil && !strings.Contains(asked.Error(), tc.says) {
+			t.Errorf("%s: %v", tc.what, asked)
+		}
+		if contentOf(t, file) != before || !maps.Equal(security.items, items) {
+			t.Fatalf("%s: asking changed something", tc.what)
+		}
+		if err := tc.s.Rename(ctx, tc.from, tc.to); (err == nil) != (asked == nil) {
+			t.Errorf("%s: asked %v, and then %v", tc.what, asked, err)
+		}
+	}
+	if left, _ := os.ReadDir(filepath.Dir(file.Path())); len(left) != 1 {
+		t.Errorf("beside secrets.env: %v", left)
+	}
+}
+
+func contentOf(t *testing.T, s *FileStore) string {
+	t.Helper()
+	b, err := os.ReadFile(s.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func keychainPrefix(name string) string {
+	return (&KeychainStore{service: KeychainService}).addPrefix(name, "")
+}
+
 // fakeSecurity is security(1) as the Keychain's store uses it.
 type fakeSecurity struct {
 	fakeRunner
@@ -106,6 +173,13 @@ func newFakeSecurity(t *testing.T, items map[string]string) (*fakeSecurity, *Key
 }
 
 func (f *fakeSecurity) run(argv []string) ([]byte, []byte, error) {
+	if argv[1] == "dump-keychain" {
+		var out strings.Builder
+		for name := range f.items {
+			out.WriteString("keychain: \"login\"\nclass: \"genp\"\n    \"acct\"<blob>=\"" + name + "\"\n    \"svce\"<blob>=\"" + KeychainService + "\"\n")
+		}
+		return []byte(out.String()), nil, nil
+	}
 	name := argv[5]
 	value, ok := f.items[name]
 	switch {

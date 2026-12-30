@@ -32,6 +32,18 @@ func listed(t *testing.T, a *Agent) protocol.ReleaseEnvironment {
 	return repos[0].ReleaseEnvironments[0]
 }
 
+// besideTheAgent is a connection of the test's own to the agent's database,
+// which waits for the agent's writes as the agent's own do.
+func besideTheAgent(t *testing.T, cfg *config.Config) *sql.DB {
+	t.Helper()
+	raw, err := sql.Open("sqlite", "file:"+cfg.Paths.DB+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	return raw
+}
+
 func quickCleanups(o *Options) {
 	o.CleanupsInterval, o.ReleasesInterval = 20*time.Millisecond, 20*time.Millisecond
 }
@@ -84,11 +96,7 @@ func TestReload_IsRefusedWhenTheListCannotBeWrittenDown(t *testing.T) {
 	cfg := newConfigDir(t, configOptions{repoURL: "https://github.com/acme/app.git"})
 	ta := newTestAgent(t, cfg, nil)
 	ta.run(t)
-	raw, err := sql.Open("sqlite", cfg.Paths.DB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = raw.Close() }()
+	raw := besideTheAgent(t, cfg)
 	exec := func(q string) {
 		t.Helper()
 		if _, err := raw.ExecContext(t.Context(), q); err != nil {
@@ -127,7 +135,7 @@ func begunRun(t *testing.T, db *store.DB, id string) {
 			t.Fatal(err)
 		}
 	}
-	if err := db.Begin(t.Context(), id); err != nil {
+	if err := db.Begin(t.Context(), id, "acme/app"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -201,6 +209,22 @@ func TestReconcile_ARunThatNeverBeganOpensNothing(t *testing.T) {
 	}
 }
 
+// What it left is the repository's that it was started for, though its key is
+// another's in the config that the agent starts with.
+func TestReconcile_ACrashedRunIsItsOwnRepositorys(t *testing.T) {
+	cfg := lockedConfig(t)
+	db := openStore(t, cfg)
+	begunRun(t, db, "r_dead")
+	ta := newTestAgent(t, cfg, nil)
+	ta.cfg.Repos["app"].URL = "https://github.com/acme/web.git"
+	if err := ta.recordCrashedWith(db, "r_dead"); err != nil {
+		t.Fatal(err)
+	}
+	if open, err := db.OpenCleanups(t.Context()); err != nil || len(open) != 1 || open[0].GitHub != "acme/app" {
+		t.Errorf("open: %+v, %v", open, err)
+	}
+}
+
 // recordCrashedWith is recordCrashed for one run of a database that no agent
 // has opened.
 func (ta *testAgent) recordCrashedWith(db *store.DB, id string) error {
@@ -246,11 +270,7 @@ func TestCloseAnswered_OnlyWhatAnAnswerCovers(t *testing.T) {
 func TestAgent_DoesNotStartWithoutItsListOnDisk(t *testing.T) {
 	cfg := lockedConfig(t)
 	db := openStore(t, cfg)
-	raw, err := sql.Open("sqlite", cfg.Paths.DB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = raw.Close() }()
+	raw := besideTheAgent(t, cfg)
 	_ = db
 	if _, err := raw.ExecContext(t.Context(), "CREATE TRIGGER broken BEFORE INSERT ON release_environments BEGIN SELECT RAISE(ABORT, 'the disk is full'); END"); err != nil {
 		t.Fatal(err)

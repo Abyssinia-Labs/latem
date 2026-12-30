@@ -335,6 +335,9 @@ type Broker struct {
 	// heard is closed once the current connection has said hello, or has had
 	// [Options.HelloWait] to.
 	heard chan struct{}
+	// resumed and beaten are closed once the current connection has carried its
+	// resume, and its first heartbeat. See [Broker.turn].
+	resumed, beaten chan struct{}
 	// delivered is every run this transport queued from a control plane's
 	// `run` command in this process, until it ends: the proof that a run
 	// came from here and not from a local client, whatever origin it names
@@ -433,6 +436,8 @@ func Open(opts Options) (*Broker, error) {
 		machineID:      opts.MachineID,
 		session:        closedChan(),
 		heard:          closedChan(),
+		resumed:        closedChan(),
+		beaten:         closedChan(),
 		waiters:        map[string]*waiter{},
 		sinks:          map[string]*sink{},
 		pending:        map[string][]protocol.Update{},
@@ -974,7 +979,7 @@ func (b *Broker) speaksReleases() bool {
 // written. It is the last one's and not its caller's: of two that wait for the
 // link, neither may say again what the other has changed.
 func (b *Broker) sendHealth(ctx context.Context) error {
-	if err := b.awaitHello(ctx); err != nil {
+	if err := b.awaitTurn(ctx, kindHeartbeat); err != nil {
 		return err
 	}
 	return b.sendBuilt(ctx, nil, kindHeartbeat, func(version string) (frame, error) {
@@ -1004,9 +1009,6 @@ func (b *Broker) sendUpdate(ctx context.Context, runID string, u protocol.Update
 			factsErr = nil
 		}
 	}
-	if err := b.awaitHello(ctx); err != nil {
-		return protocol.Ack{}, err
-	}
 	return b.requestBuilt(ctx, kindUpdate, func(version string) (frame, error) {
 		u := b.updateForPeer(u)
 		u.ReleaseUsed, u.Began = nil, nil
@@ -1029,20 +1031,61 @@ func (b *Broker) sendUpdate(ctx context.Context, runID string, u protocol.Update
 	}, nil)
 }
 
-// awaitHello waits until the current connection has said what it speaks, or
-// has had its time to. A caller without a connection isn't held up.
-func (b *Broker) awaitHello(ctx context.Context) error {
-	b.mu.Lock()
-	heard, session := b.heard, b.session
-	b.mu.Unlock()
-	select {
-	case <-heard:
-	case <-session:
-	case <-b.done:
-	case <-ctx.Done():
-		return fmt.Errorf("remote: waiting for the control plane's hello: %w", ctx.Err())
+// turn is what has to have happened on the current connection before a frame
+// of kind goes out on it, nil for nothing. b.mu is held.
+//
+// A control plane that says 2.17 knows this machine's list from the first
+// heartbeat (A132, PROTOCOL.md §4.5). So the resume goes first, then that, and
+// then everything else but an ack. One that has said
+// nothing on this connection is taken for what it said on the last.
+func (b *Broker) turn(kind frameKind) <-chan struct{} {
+	if kind == kindResume || kind == kindAck {
+		return nil
+	}
+	if !isClosed(b.heard) {
+		return b.heard
+	}
+	speaks := b.sessionVersion
+	if speaks == "" {
+		speaks = b.peerVersion
+	}
+	switch {
+	case !versionAtLeast(speaks, 2, 17):
+	case kind == kindHeartbeat && !isClosed(b.resumed):
+		return b.resumed
+	case kind != kindHeartbeat && !isClosed(b.beaten):
+		return b.beaten
 	}
 	return nil
+}
+
+// awaitTurn waits until a frame of kind may go out on the current connection.
+// A caller without a connection isn't held up.
+func (b *Broker) awaitTurn(ctx context.Context, kind frameKind) error {
+	for {
+		b.mu.Lock()
+		turn, session := b.turn(kind), b.session
+		b.mu.Unlock()
+		if turn == nil {
+			return nil
+		}
+		select {
+		case <-turn:
+		case <-session:
+			return nil
+		case <-b.done:
+			return nil
+		case <-ctx.Done():
+			return fmt.Errorf("remote: waiting to send a %s frame on a new connection: %w", kind, ctx.Err())
+		}
+	}
+}
+
+// itsTurn reports whether a frame that can't wait may go out now.
+func (b *Broker) itsTurn(kind frameKind) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.conn != nil && b.turn(kind) == nil
 }
 
 // healthForPeer is h without what the control plane has not said it takes.

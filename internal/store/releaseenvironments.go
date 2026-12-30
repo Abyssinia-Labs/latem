@@ -31,11 +31,13 @@ func beganOf(n sql.NullInt64) *bool {
 
 // Begin records that a run's first step may start (A132). The row is on disk
 // when it returns, so a run whose row says otherwise ran nothing, also after a
-// power cut. It is refused for a run that isn't running.
-func (d *DB) Begin(ctx context.Context, runID string) error {
+// power cut. With it goes github, the repository on GitHub that the run was
+// started for, or "" when its key had none. It is refused for a run that isn't
+// running.
+func (d *DB) Begin(ctx context.Context, runID, github string) error {
 	return d.durableTx(ctx, func(t *sql.Tx) error {
-		res, err := t.ExecContext(ctx, `UPDATE runs SET began = 1 WHERE id = ? AND state = ?`,
-			runID, string(protocol.StateRunning))
+		res, err := t.ExecContext(ctx, `UPDATE runs SET began = 1, github = ? WHERE id = ? AND state = ?`,
+			strings.ToLower(github), runID, string(protocol.StateRunning))
 		if err != nil {
 			return fmt.Errorf("store: Begin %s: %w", runID, err)
 		}
@@ -97,30 +99,21 @@ type ReleaseEnvironments struct {
 	// GitHub is each config key's repository, in lower case. A key without a
 	// GitHub name is not in it.
 	GitHub map[string]string
-	// Renamed are the keys whose GitHub name is another than the config before
-	// said. A run of one, going since before, was checked for the old name.
-	Renamed []string
-	Now     time.Time
+	Now    time.Time
 }
 
 // SyncReleaseEnvironments makes the table say what the config lists, before
 // the agent goes by that config. An environment that stays keeps its since. It
 // gets a new one when it was off the list, and when a latem that does not know
-// the list had one of the repository's runs.
+// the list ran a job: whose it was isn't known, so it may be any repository's.
 func (d *DB) SyncReleaseEnvironments(ctx context.Context, e ReleaseEnvironments) error {
 	since := e.Now.UTC().Format(time.RFC3339Nano)
 	return d.durableTx(ctx, func(t *sql.Tx) error {
 		fail := func(err error) error { return fmt.Errorf("store: SyncReleaseEnvironments: %w", err) }
 
-		older, err := texts(ctx, t, `SELECT DISTINCT repo FROM runs
-			WHERE began IS NULL AND repo != '' AND NOT (`+waitingPredicate+`)`)
-		if err != nil {
+		var older bool
+		if err := t.QueryRowContext(ctx, uncountedSQL).Scan(&older); err != nil {
 			return fail(err)
-		}
-		moved := map[string]bool{}
-		for _, repo := range older {
-			// "" is every repository: the run's own is not known any more.
-			moved[e.GitHub[repo]] = true
 		}
 
 		var kept []ReleaseEnvironment
@@ -129,7 +122,7 @@ func (d *DB) SyncReleaseEnvironments(ctx context.Context, e ReleaseEnvironments)
 			return fail(err)
 		}
 		for _, h := range have {
-			if slices.Contains(e.Wanted, h.ReleaseEnvironment) && !moved[""] && !moved[h.GitHub] {
+			if !older && slices.Contains(e.Wanted, h.ReleaseEnvironment) {
 				kept = append(kept, h.ReleaseEnvironment)
 				continue
 			}
@@ -143,13 +136,16 @@ func (d *DB) SyncReleaseEnvironments(ctx context.Context, e ReleaseEnvironments)
 			}
 		}
 
-		going, err := goingRuns(ctx, t)
+		before, err := goingRuns(ctx, t)
 		if err != nil {
 			return fail(err)
 		}
 		open, err := openCleanups(ctx, t)
 		if err != nil {
 			return fail(err)
+		}
+		for _, c := range open {
+			before = append(before, earlierRun{id: c.RunID, repo: c.Repo, github: c.GitHub})
 		}
 		for _, w := range e.Wanted {
 			isNew := !slices.Contains(kept, w)
@@ -160,18 +156,12 @@ func (d *DB) SyncReleaseEnvironments(ctx context.Context, e ReleaseEnvironments)
 				}
 			}
 			var waits []string
-			for _, r := range going {
-				github, known := e.GitHub[r.repo]
-				if (isNew && !known) || (github == w.GitHub && (isNew || slices.Contains(e.Renamed, r.repo))) {
+			for _, r := range before {
+				// It is its repository's by the name it had then, and by the one
+				// its key has now.
+				renamed := e.GitHub[r.repo] == w.GitHub && r.github != w.GitHub
+				if renamed || (isNew && (r.github == "" || r.github == w.GitHub)) {
 					waits = append(waits, r.id)
-				}
-			}
-			for _, c := range open {
-				// What it left is its repository's by the name it had then, and
-				// by the one its key has now.
-				renamed := e.GitHub[c.Repo] == w.GitHub && c.GitHub != w.GitHub
-				if renamed || (isNew && (c.GitHub == "" || c.GitHub == w.GitHub)) {
-					waits = append(waits, c.RunID)
 				}
 			}
 			for _, id := range waits {
@@ -190,20 +180,27 @@ func (d *DB) SyncReleaseEnvironments(ctx context.Context, e ReleaseEnvironments)
 	})
 }
 
-type goingRun struct{ id, repo string }
+// uncountedSQL is whether a latem that does not know the list has run a job
+// that no sync has counted yet.
+var uncountedSQL = `SELECT EXISTS (SELECT 1 FROM runs
+	WHERE began IS NULL AND repo != '' AND NOT (` + waitingPredicate + `))`
+
+// earlierRun is one that is going, or that may have left something: its config
+// key, and the repository on GitHub that it was started for, "" for any.
+type earlierRun struct{ id, repo, github string }
 
 // goingRuns are the runs that may have something running and are not over.
-func goingRuns(ctx context.Context, t *sql.Tx) ([]goingRun, error) {
-	rows, err := t.QueryContext(ctx, `SELECT id, repo FROM runs
+func goingRuns(ctx context.Context, t *sql.Tx) ([]earlierRun, error) {
+	rows, err := t.QueryContext(ctx, `SELECT id, repo, github FROM runs
 		WHERE `+nonTerminalPredicate+` AND NOT (`+waitingPredicate+`) AND repo != '' AND coalesce(began, 1) != 0`)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	var out []goingRun
+	var out []earlierRun
 	for rows.Next() {
-		var r goingRun
-		if err := rows.Scan(&r.id, &r.repo); err != nil {
+		var r earlierRun
+		if err := rows.Scan(&r.id, &r.repo, &r.github); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -211,21 +208,14 @@ func goingRuns(ctx context.Context, t *sql.Tx) ([]goingRun, error) {
 	return out, rows.Err()
 }
 
-func texts(ctx context.Context, t *sql.Tx, query string, args ...any) ([]string, error) {
-	rows, err := t.QueryContext(ctx, query, args...)
+// WaitingReleases are all the runs that wait here with a release, oldest first.
+func (d *DB) WaitingReleases(ctx context.Context) ([]Run, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT `+runColumns+` FROM runs WHERE `+waitingPredicate+`
+		AND json_extract(workflow_json, '$.release') IS NOT NULL ORDER BY created_at, id`)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("store: WaitingReleases: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	var out []string
-	for rows.Next() {
-		var s string
-		if err := rows.Scan(&s); err != nil {
-			return nil, err
-		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
+	return scanRuns(rows)
 }
 
 // ReleaseEnvironments are the environments that need a release, as the last

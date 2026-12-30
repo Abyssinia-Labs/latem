@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -32,8 +34,9 @@ STORED is the name as the store has it. --repo, --env and NAME say what it is,
 as they do for ` + "`latem secrets set`" + `, and it is stored from now on under a name that
 is read as that and as nothing else. The workflow does not change.
 
-The value is not shown. The new name has to be free in both stores, and a
-command that stops leaves the old one as it was.`,
+The value is not shown. The new name has to be free in both stores, and
+nothing changes unless both can take it. If one then fails all the same, the
+message says what each has now, and the command that finishes it.`,
 		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if stored == "" {
@@ -63,7 +66,7 @@ command that stops leaves the old one as it was.`,
 				printf(cmd.OutOrStdout(), "%s is how %s for %s is stored already; nothing was changed\n", stored, args[0], sc)
 				return nil
 			}
-			return renameStored(cmd, cfg, targets, stored, to)
+			return renameStored(cmd, cfg, targets, stored, secrets.Lookup{Scope: sc.parts(), Name: args[0]})
 		},
 	}
 	scope.register(cmd)
@@ -72,14 +75,14 @@ command that stops leaves the old one as it was.`,
 	return cmd
 }
 
-// renameStored has each of targets that holds from hold its value as to, or
+// renameStored has each of targets that holds from hold its value for l, or
 // changes nothing.
-func renameStored(cmd *cobra.Command, cfg *config.Config, targets []secrets.Store, from, to string) error {
-	return secrets.Change(cmd.Context(), cfg.Paths.Dir, func() error { return renameLocked(cmd, cfg, targets, from, to) })
+func renameStored(cmd *cobra.Command, cfg *config.Config, targets []secrets.Store, from string, l secrets.Lookup) error {
+	return secrets.Change(cmd.Context(), cfg.Paths.Dir, func() error { return renameLocked(cmd, cfg, targets, from, l) })
 }
 
-func renameLocked(cmd *cobra.Command, cfg *config.Config, targets []secrets.Store, from, to string) error {
-	ctx, out := cmd.Context(), cmd.OutOrStdout()
+func renameLocked(cmd *cobra.Command, cfg *config.Config, targets []secrets.Store, from string, l secrets.Lookup) error {
+	ctx, out, to := cmd.Context(), cmd.OutOrStdout(), l.String()
 	var holders, taken []secrets.Store
 	for _, s := range targets {
 		names, err := s.Names(ctx)
@@ -109,20 +112,60 @@ func renameLocked(cmd *cobra.Command, cfg *config.Config, targets []secrets.Stor
 		return fmt.Errorf("nothing was changed: [secrets.commands] in %s has a command for %s already. "+
 			"Take out the one that isn't wanted: that line, or\n%s", cfg.Paths.File, to, rmStored(holders, from))
 	}
-	// The Keychain first: it can be locked, and then nothing has changed yet.
+	for _, s := range holders {
+		if err := s.CanRename(ctx, from, to); err != nil {
+			return fmt.Errorf("nothing was changed: the %s: renaming %s: %w", storeWord(s), from, err)
+		}
+	}
+	// The Keychain first: more can go wrong there, and then nothing has changed
+	// in the file.
 	slices.Reverse(holders)
-	for i, s := range holders {
+	for _, s := range holders {
 		if err := s.Rename(ctx, from, to); err != nil {
-			err = fmt.Errorf("the %s: renaming %s: %w", storeWord(s), from, err)
-			if i > 0 {
-				err = fmt.Errorf("%w\nThe %s is done, and the same command with `--store %s` finishes it",
-					err, storeWords(holders[:i]), s.Name())
-			}
-			return err
+			return fmt.Errorf("the %s: renaming %s: %w\n%s", storeWord(s), from, err, afterHalfARename(ctx, holders, from, l, err))
 		}
 		printf(out, "renamed in the %s: %s\n  is now %s\n", storeWord(s), from, to)
 	}
 	return nil
+}
+
+// afterHalfARename is what each of stores has once renaming from failed with
+// err in one of them, and the commands that finish it.
+func afterHalfARename(ctx context.Context, stores []secrets.Store, from string, l secrets.Lookup, err error) string {
+	to := l.String()
+	var has, finish []string
+	changed := false
+	for _, s := range stores {
+		rename := strings.Replace(secrets.RenameCommand(from, l), "rename ", "rename --store "+s.Name()+" ", 1)
+		names, nerr := s.Names(ctx)
+		isOld, isNew := slices.Contains(names, from), slices.Contains(names, to)
+		changed = changed || isNew || nerr != nil
+		switch {
+		case nerr != nil:
+			has = append(has, fmt.Sprintf("the %s can't be read now (%v)", storeWord(s), nerr))
+			finish = append(finish, "  latem secrets list   # which of the two names it has", "  "+rename+"   # if it is the old one")
+		case isOld && isNew && errors.Is(err, secrets.ErrOldStays):
+			has = append(has, fmt.Sprintf("the %s has it as %s, and still as %s too", storeWord(s), to, from))
+			finish = append(finish, rmStored([]secrets.Store{s}, from))
+		case isOld && isNew:
+			// What was just added didn't read back, so the old one is the value.
+			has = append(has, fmt.Sprintf("the %s has it as %s, and something that may not be it as %s", storeWord(s), from, to))
+			finish = append(finish, rmStored([]secrets.Store{s}, to), "  "+rename)
+		case isNew:
+			has = append(has, fmt.Sprintf("the %s has it as %s", storeWord(s), to))
+		case isOld:
+			has = append(has, fmt.Sprintf("the %s still has it as %s", storeWord(s), from))
+			finish = append(finish, "  "+rename)
+		}
+	}
+	if !changed {
+		return "Nothing was changed in any store."
+	}
+	out := "Now " + strings.Join(has, ", and ") + "."
+	if len(finish) > 0 {
+		out += " Once the cause is mended, this finishes it:\n" + strings.Join(finish, "\n")
+	}
+	return out
 }
 
 func storeWords(stores []secrets.Store) string {

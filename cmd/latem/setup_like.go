@@ -227,9 +227,9 @@ func setupLike(cmd *cobra.Command, p *prompter, m likeMachine, cfg *config.Confi
 			return res, err
 		}
 		if yes {
-			if _, err := editConfig(paths, func(body string) (string, error) {
+			if _, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
 				for _, l := range slices.Sorted(maps.Keys(m.aliases)) {
-					if _, ok := cfg.LabelAliases[l]; ok {
+					if _, ok := now.LabelAliases[l]; ok {
 						continue
 					}
 					var err error

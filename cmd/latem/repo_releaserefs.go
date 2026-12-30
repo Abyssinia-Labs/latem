@@ -111,7 +111,14 @@ func runRepoReleaseRefs(cmd *cobra.Command, arg string, patterns []string) error
 	}
 
 	table := []string{"repos", key}
-	warning, err := editConfig(paths, func(body string) (string, error) {
+	warning, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
+		// The patterns replace the ones there are, and what was answered is
+		// about the entry as it was shown.
+		if cur := now.Repos[key]; cur == nil || cur.URL != repo.URL || cur.GitHub != repo.GitHub ||
+			!slices.Equal(cur.AllowedRefs, repo.AllowedRefs) || !slices.Equal(cur.ReleaseRefs, repo.ReleaseRefs) ||
+			cur.RequireApprovalOtherwise != repo.RequireApprovalOtherwise {
+			return "", fmt.Errorf("nothing was written: repos.%s changed while this asked. Type this again", key)
+		}
 		if len(patterns) > 0 {
 			return setTableKey(body, table, []string{"repos"}, "release_refs", tomlStringList(patterns))
 		}

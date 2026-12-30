@@ -20,7 +20,7 @@ const runColumns = `id, repo, job, ref, ref_normalized, sha, runner, state,
 	exit_code, error_code, error_message, origin_kind, origin_actor,
 	cancel_reason, inputs_json, created_at, started_at, finished_at,
 	expires_at, approved_at, approved_sha, number, workflow_json,
-	setup_json, began`
+	setup_json, began, github`
 
 // scanner is satisfied by both *sql.Row and *sql.Rows.
 type scanner interface {
@@ -58,7 +58,7 @@ func scanRun(s scanner) (Run, error) {
 		&exitCode, &errCode, &errMsg, &r.OriginKind, &originActor,
 		&cancelReason, &inputsJSON, &createdAt, &startedAt, &finishedAt,
 		&expiresAt, &approvedAt, &approvedSHA, &r.Number, &workflowJSON,
-		&setupJSON, &began,
+		&setupJSON, &began, &r.GitHub,
 	)
 	if err != nil {
 		return Run{}, err

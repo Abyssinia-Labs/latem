@@ -1076,9 +1076,9 @@ Every key of the same `github` says the same list. A repository without one has 
 | `since` | string | When this machine first went by it. Compared as text: another text means that a job may have run without the list since. It stays through a restart. |
 | `ready` | boolean, always there | Whether every run of the repository from before `since` is over and left nothing running. |
 
-On a new connection the heartbeat follows the `resume`, ahead of every `update` that is sent again.
-Until it comes a control plane doesn't know the list and sends no job that one would be about. No list
-means none: it is never "as before".
+On a new connection to a control plane that said 2.17, the heartbeat follows the `resume` and is ahead of
+everything else but an `ack` (§6). Until it comes a control plane doesn't know the list and sends no job
+that one would be about. No list means none: it is never "as before".
 
 `now` and `started_at` (2.17, A132) are the machine's clock as it wrote this heartbeat, and when its
 agent started by that clock. When the clock is set forward `started_at` moves with it, and it moves by the
@@ -1371,7 +1371,11 @@ What the agent does, in this order, on every connection (`runSession` →
 1. Start reading. **Before** sending anything, because the acknowledgements for
    the replay and the flush arrive on that goroutine.
 2. Send `resume`.
-3. Send `heartbeat` with the last known health, if there is any.
+3. Send `heartbeat` with the last known health, if there is any. An agent that has just
+   started has none yet, and sends its first as soon as it has.
+   **To a control plane whose `hello` said 2.17 or later nothing else goes before that first
+   heartbeat** (A132) but an `ack`: no `update`, no `logs`, and no answer to a command that is a
+   frame of its own, such as a plan. They follow it. To an older one the rest follows without waiting.
 4. Replay undelivered `update`s — first from the transport's own memory, then
    from `store.Unreported` under `broker = 'remote'`. **Both fire.**
    From here until the session ends, a run's end that is still unanswered is
