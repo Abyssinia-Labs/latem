@@ -106,7 +106,7 @@ func TestExecute_AWarmJobBuildsInItsKeptWorkspace(t *testing.T) {
 	}
 
 	warm := h.source.warm
-	if len(warm.keys) != 1 || warm.keys[0] != (source.WarmKey{For: sharing.Branches, Runner: "docker-1", Job: "test"}) {
+	if len(warm.keys) != 1 || warm.keys[0] != (source.WarmKey{For: sharing.Branches, OneGroup: true, Runner: "docker-1", Job: "test"}) {
 		t.Fatalf("warm checkouts = %+v, want one for the job on its runner", warm.keys)
 	}
 	if len(h.source.checkedOut) != 0 {

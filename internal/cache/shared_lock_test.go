@@ -40,7 +40,7 @@ func TestAcquire_TwoRunsMountASharedCacheAtOnce(t *testing.T) {
 	if _, err := other.Acquire(ctx, branches("linux"), "run-c", shared("bun")); err != nil {
 		t.Fatalf("a run in another process waited for a shared cache: %v", err)
 	}
-	if n := l.locks.holders(l.paths.lockPath(branches("linux"), "bun", false)); n != 2 {
+	if n := l.locks.holders(l.lockPath(branches("linux"), "bun")); n != 2 {
 		t.Errorf("this agent holds the cache %d times, want 2", n)
 	}
 }
@@ -152,7 +152,7 @@ func TestAcquire_AWaitingExclusiveRunHoldsNewSharedRunsBack(t *testing.T) {
 	waitFor(t, func() bool {
 		l.locks.mu.Lock()
 		defer l.locks.mu.Unlock()
-		return l.locks.gate(l.paths.lockPath(branches("linux"), "npm", false)).writersWaiting == 1
+		return l.locks.gate(l.lockPath(branches("linux"), "npm")).writersWaiting == 1
 	})
 
 	late, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
@@ -232,7 +232,7 @@ func TestPrune_WaitsForEverySharedHolder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	entry := filepath.Join(root, "caches", ".branches", "linux", "bun", "entry")
+	entry := filepath.Join(root, "caches", "linux", "bun", "entry")
 	writeSized(t, entry, 4000, time.Now().Add(-500*time.Hour))
 
 	prune := func() Report {
@@ -278,7 +278,7 @@ func TestPrune_WaitsForEverySharedHolder(t *testing.T) {
 func TestPrune_HoldsTheLockWhileItEvicts(t *testing.T) {
 	root := t.TempDir()
 	l := newLocal(t, root, 100*time.Millisecond)
-	path := l.paths.lockPath(branches("linux"), "bun", false)
+	path := l.lockPath(branches("linux"), "bun")
 
 	release, ok, err := l.locks.tryExclusive(path)
 	if err != nil || !ok {
@@ -308,11 +308,12 @@ func TestRemove_WaitsForEverySharedHolder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	entry := filepath.Join(root, "caches", ".branches", "linux", "bun", "entry")
+	entry := filepath.Join(root, "caches", "linux", "bun", "entry")
 	writeSized(t, entry, 10, time.Now())
 
 	done := make(chan error, 1)
-	go func() { done <- cli.Remove(ctx, branches("linux"), "bun") }()
+	bun := listed(t, cli)[0]
+	go func() { done <- cli.Remove(ctx, bun) }()
 
 	for _, h := range []string{"run-a", "run-b"} {
 		select {
@@ -349,7 +350,7 @@ func TestRemove_TimesOutBehindAHolder(t *testing.T) {
 	if _, err := agent.Acquire(ctx, branches("linux"), "run-a", shared("bun")); err != nil {
 		t.Fatal(err)
 	}
-	if err := cli.Remove(ctx, branches("linux"), "bun"); !errors.Is(err, ErrLockTimeout) {
+	if err := cli.Remove(ctx, listed(t, cli)[0]); !errors.Is(err, ErrLockTimeout) {
 		t.Errorf("err = %v, want ErrLockTimeout", err)
 	}
 }
@@ -365,10 +366,10 @@ func TestRemove_VolumeWaitsAndRemoves(t *testing.T) {
 	if err := l.Release(ctx, branches("docker"), "run-a", []string{"bun"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.Remove(ctx, branches("docker"), "bun"); err != nil {
+	if err := l.Remove(ctx, listed(t, l)[0]); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := docker.volumes["latem-cache.branches-docker-bun"]; ok {
+	if _, ok := docker.volumes[VolumeName(branches("docker"), "bun")]; ok {
 		t.Error("the volume is still there")
 	}
 }

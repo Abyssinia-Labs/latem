@@ -107,7 +107,7 @@ func validateName(kind, name string) error {
 }
 
 // Place is where a job's caches are: on which runner, and among which jobs
-// (A130).
+// (A130). Only a Docker runner has more than one group of them.
 //
 // The runner is in it because two runners' runs would corrupt each other's
 // stores (§14.3). The repository is in it only for pull requests and changes
@@ -126,7 +126,7 @@ func (p Place) validate() error {
 }
 
 // VolumeName is RUNNER_SPEC §14.1's name for a cache's volume, such as
-// `latem-cache.branches-<runner>-<cache>`.
+// `latem-cache.branches-<runner>-<cache>-<digest>`.
 func VolumeName(p Place, name string) string {
 	return p.Group.Volume(sharing.CacheVolume, p.Runner, name)
 }
@@ -163,25 +163,42 @@ func (p paths) mirrors() string {
 	return filepath.Join(p.root, "mirrors")
 }
 
-// cacheDir is §14.2's directory, such as
-// `~/.latem/caches/.branches/<runner>/<cache>/`.
-func (p paths) cacheDir(at Place, name string) string {
-	return filepath.Join(p.caches(), at.Group.Dir(at.Runner), name)
+// cacheDir is §14.2's `~/.latem/caches/<runner>/<cache-name>/`.
+func (p paths) cacheDir(runner, name string) string {
+	return filepath.Join(p.caches(), runner, name)
 }
 
-// lockPath is the flock file for one cache.
+// dirLock is the flock file of a cache that is a directory: §14.3 literally,
+// `.latem-lock` inside the cache root.
+func (p paths) dirLock(runner, name string) string {
+	return filepath.Join(p.cacheDir(runner, name), lockFileName)
+}
+
+// volumeLock is the flock file of a cache that is a Docker volume.
 //
-// For a directory-backed cache this is §14.3 literally: `.latem-lock` inside
-// the cache root. For a volume-backed cache there is no host-visible cache
-// root to put it in — on Docker Desktop for macOS the volume lives inside the
-// daemon's VM and /var/lib/docker is not a path this process can open — so the
-// lock lives beside the cache tree instead. No cache name can collide with
-// ".locks" because namePattern forbids a leading dot.
-func (p paths) lockPath(at Place, name string, volumeBacked bool) string {
-	if volumeBacked {
-		return filepath.Join(p.caches(), ".locks", at.Group.Dir(at.Runner), name+lockFileName)
+// There is no host-visible cache root to put it in: on Docker Desktop for macOS
+// the volume lives inside the daemon's VM and /var/lib/docker is not a path this
+// process can open. So the lock lives beside the cache tree instead, and is
+// named for the volume, so that two locks can never be for one volume.
+func (p paths) volumeLock(volume string) string {
+	return filepath.Join(p.caches(), ".locks", ".volumes", volume+lockFileName)
+}
+
+// oldVolumeLock is the one an earlier latem took for a volume of its own.
+func (p paths) oldVolumeLock(runner, name string) string {
+	return filepath.Join(p.caches(), ".locks", runner, name+lockFileName)
+}
+
+// lockOf is the flock file of a listed cache, by what it was found to be: its
+// runner may be of another kind by now, or gone from the config.
+func (p paths) lockOf(in Info) string {
+	switch {
+	case !in.isVolume():
+		return p.dirLock(in.Runner, in.Name)
+	case in.Group.Kind == sharing.Unused:
+		return p.oldVolumeLock(in.Runner, in.Name)
 	}
-	return filepath.Join(p.cacheDir(at, name), lockFileName)
+	return p.volumeLock(in.Source)
 }
 
 // isDotName reports whether a directory entry is one of ours rather than a

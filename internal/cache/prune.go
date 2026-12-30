@@ -130,8 +130,7 @@ func (l *Local) pruneCaches(ctx context.Context, opts PruneOptions, report *Repo
 // lock through the deletion, rather than checking it and letting it go, is
 // what stops a run from mounting the cache halfway through.
 func (l *Local) evict(ctx context.Context, info Info, target int64, report *Report) error {
-	volumeBacked := l.volumeBacked(info.Runner)
-	release, ok, err := l.locks.tryExclusive(l.paths.lockPath(info.Place(), info.Name, volumeBacked))
+	release, ok, err := l.locks.tryExclusive(l.paths.lockOf(info))
 	if err != nil || !ok {
 		// An error here is a lock file that cannot be opened or locked; the
 		// safe answer is the same as for a busy one, leave the cache alone.
@@ -139,7 +138,7 @@ func (l *Local) evict(ctx context.Context, info Info, target int64, report *Repo
 	}
 	defer release()
 
-	if !volumeBacked {
+	if !info.isVolume() {
 		freed, err := evictDir(info.Source, target)
 		if freed > 0 {
 			report.BytesReclaimed += freed
@@ -156,45 +155,59 @@ func (l *Local) evict(ctx context.Context, info Info, target int64, report *Repo
 	return nil
 }
 
-// Remove deletes one cache, waiting at most the lock timeout for every run
-// that holds it to finish (A117). It is `latem cache rm`.
+// Remove deletes one listed cache, waiting at most the lock timeout for every
+// run that holds it to finish (A117). It is `latem cache rm`.
 //
 // It waits where prune does not, because a person typed it and would rather
 // wait than be told to try again; and it waits on LOCK_EX, so a cache shared
 // by several runs is deleted only once the last of them lets go.
-func (l *Local) Remove(ctx context.Context, at Place, name string) error {
-	return l.remove(ctx, at, name, l.volumeBacked(at.Runner))
-}
+//
+// What is deleted is what [Local.List] found, where it found it. What its
+// runner is today says nothing about that: it may be another kind by now, or
+// no longer in the config.
+func (l *Local) Remove(ctx context.Context, in Info) error {
+	if in.isVolume() && l.opts.Docker == nil {
+		return cacheErr(nil, "%s is a Docker volume, and no docker client is configured", in.Source)
+	}
+	if in.ToolCache {
+		// It has no lock. Docker refuses one that a container still has.
+		if err := l.opts.Docker.VolumeRemove(ctx, in.Source); err != nil {
+			return cacheErr(err, "removing volume %s", in.Source)
+		}
+		return nil
+	}
+	if err := validateName("runner", in.Runner); err != nil {
+		return cacheErr(err, "removing cache %q", in.Name)
+	}
+	if err := validateName("cache", in.Name); err != nil {
+		return cacheErr(err, "removing a cache on runner %s", in.Runner)
+	}
 
-func (l *Local) remove(ctx context.Context, at Place, name string, volumeBacked bool) error {
-	runner := at.Runner
-	if err := validateName("runner", runner); err != nil {
-		return cacheErr(err, "removing cache %q", name)
-	}
-	if err := validateName("cache", name); err != nil {
-		return cacheErr(err, "removing a cache on runner %s", runner)
-	}
-	if volumeBacked && l.opts.Docker == nil {
-		return cacheErr(nil, "runner %s is docker-backed but no docker client is configured", runner)
-	}
-
-	release, err := l.locks.waitExclusive(ctx, l.paths.lockPath(at, name, volumeBacked), l.opts.LockTimeout)
+	release, err := l.locks.waitExclusive(ctx, l.paths.lockOf(in), l.opts.LockTimeout)
 	if err != nil {
-		return cacheErr(err, "waiting for the runs using cache %q on runner %s", name, runner)
+		return cacheErr(err, "waiting for the runs using cache %q on runner %s", in.Name, in.Runner)
 	}
 	defer release()
 
-	if volumeBacked {
-		vol := VolumeName(at, name)
-		if err := l.opts.Docker.VolumeRemove(ctx, vol); err != nil {
-			return cacheErr(err, "removing volume %s", vol)
+	if in.isVolume() {
+		if err := l.opts.Docker.VolumeRemove(ctx, in.Source); err != nil {
+			return cacheErr(err, "removing volume %s", in.Source)
 		}
+		return nil
+	}
+	dir := l.paths.cacheDir(in.Runner, in.Name)
+	if in.Unused() {
+		// No run is left that could want it, so the lock file goes too: an
+		// empty cache would be listed for good.
+		if err := rmtree.Remove(dir); err != nil {
+			return cacheErr(err, "removing %s", dir)
+		}
+		_ = os.Remove(filepath.Dir(dir)) // the runner's, once it is empty
 		return nil
 	}
 	// Everything but the lock file, which is held open right now and which
 	// is also the cache's last-used stamp; an empty cache with a stamp is
 	// one the next run fills.
-	dir := l.paths.cacheDir(at, name)
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -259,7 +272,7 @@ func evictDir(dir string, target int64) (int64, error) {
 		if total <= target {
 			break
 		}
-		if err := os.RemoveAll(c.path); err != nil {
+		if err := rmtree.Remove(c.path); err != nil {
 			return freed, fmt.Errorf("cache: evicting %s: %w", c.path, err)
 		}
 		total -= c.size

@@ -114,8 +114,8 @@ type Manager interface {
 type Info struct {
 	Name   string
 	Runner string
-	// Group is whose jobs mount it. The zero value is an earlier latem's
-	// cache, which none does (A130).
+	// Group is whose jobs mount it. The zero value is a cache that none does
+	// (A130), such as an earlier latem's on a Docker runner.
 	Group      sharing.Group
 	Source     string // volume name or host directory
 	SizeBytes  int64
@@ -124,9 +124,6 @@ type Info struct {
 	// Docker executor makes and names. It has no Name, Runner or Group here.
 	ToolCache bool
 }
-
-// Place is where the cache is.
-func (i Info) Place() Place { return Place{Runner: i.Runner, Group: i.Group} }
 
 // PruneOptions bounds a prune pass.
 type PruneOptions struct {

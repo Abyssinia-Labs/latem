@@ -122,7 +122,7 @@ func (x *execution) toolCache() string {
 	if x.workflow == nil || x.runner == nil || x.runner.Executor == nil {
 		return ""
 	}
-	group, ok := x.shares()
+	group, ok := x.shares(x.runner)
 	if !ok {
 		return ""
 	}
@@ -130,10 +130,10 @@ func (x *execution) toolCache() string {
 	case "docker":
 		return docker.ToolCacheBase(group, x.runner.Name)
 	case "native":
-		if x.o.cfg == nil || x.o.cfg.Paths.ToolCache == "" {
+		if x.o.cfg == nil || x.o.cfg.Paths.Dir == "" {
 			return ""
 		}
-		return filepath.Join(x.o.cfg.Paths.ToolCache, group.Dir(x.runner.Name))
+		return filepath.Join(x.o.cfg.Paths.Dir, "toolcache", x.runner.Name)
 	}
 	return ""
 }

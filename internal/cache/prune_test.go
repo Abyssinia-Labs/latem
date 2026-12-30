@@ -87,7 +87,7 @@ func TestPrune_EvictsInsideAnOversizedDirectoryCache(t *testing.T) {
 	now := time.Date(2026, 8, 7, 12, 0, 0, 0, time.UTC)
 	l := newLocal(t, root, time.Second, func(o *Options) { o.Now = func() time.Time { return now } })
 
-	dir := filepath.Join(root, "caches", ".branches", "linux", "pnpm")
+	dir := filepath.Join(root, "caches", "linux", "pnpm")
 	for i, name := range []string{"oldest", "older", "old", "recent", "newest"} {
 		writeSized(t, filepath.Join(dir, name), 300, now.Add(-time.Duration(5-i)*24*time.Hour))
 	}
@@ -120,7 +120,7 @@ func TestPrune_EvictsInsideAnOversizedDirectoryCache(t *testing.T) {
 func TestPrune_LeavesCachesUnderTheCapAlone(t *testing.T) {
 	root := t.TempDir()
 	l := newLocal(t, root, time.Second)
-	dir := filepath.Join(root, "caches", ".branches", "linux", "pnpm")
+	dir := filepath.Join(root, "caches", "linux", "pnpm")
 	writeSized(t, filepath.Join(dir, "entry"), 500, time.Now().Add(-500*time.Hour))
 
 	report, err := l.Prune(context.Background(), PruneOptions{MaxVolumeBytes: 1000})
@@ -144,7 +144,7 @@ func TestPrune_SkipsACacheARunIsHolding(t *testing.T) {
 	if _, err := holder.Acquire(ctx, branches("linux"), "run-1", []Request{{Name: "pnpm", Target: "/cache/pnpm"}}); err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(root, "caches", ".branches", "linux", "pnpm")
+	dir := filepath.Join(root, "caches", "linux", "pnpm")
 	writeSized(t, filepath.Join(dir, "entry"), 4000, time.Now().Add(-500*time.Hour))
 
 	report, err := pruner.Prune(ctx, PruneOptions{MaxVolumeBytes: 100})
@@ -173,13 +173,13 @@ func TestPrune_RemovesOversizedVolumesWhole(t *testing.T) {
 	if err := l.Release(ctx, branches("docker"), "run-1", []string{"gradle"}); err != nil {
 		t.Fatal(err)
 	}
-	docker.volumes["latem-cache.branches-docker-gradle"].SizeBytes = 30 << 30
+	docker.volumes[VolumeName(branches("docker"), "gradle")].SizeBytes = 30 << 30
 
 	report, err := l.Prune(ctx, PruneOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(report.VolumesEvicted) != 1 || report.VolumesEvicted[0] != "latem-cache.branches-docker-gradle" {
+	if len(report.VolumesEvicted) != 1 || report.VolumesEvicted[0] != VolumeName(branches("docker"), "gradle") {
 		t.Fatalf("VolumesEvicted = %v", report.VolumesEvicted)
 	}
 	if report.BytesReclaimed != 30<<30 {
@@ -198,7 +198,7 @@ func TestPrune_IgnoresVolumesOfUnknownSize(t *testing.T) {
 	if _, err := l.Acquire(ctx, branches("docker"), "run-1", []Request{{Name: "gradle", Target: "/cache/gradle"}}); err != nil {
 		t.Fatal(err)
 	}
-	docker.volumes["latem-cache.branches-docker-gradle"].SizeBytes = -1
+	docker.volumes[VolumeName(branches("docker"), "gradle")].SizeBytes = -1
 
 	report, err := l.Prune(ctx, PruneOptions{MaxVolumeBytes: 1})
 	if err != nil {
@@ -506,7 +506,7 @@ func TestPrune_ReportsVolumeRemovalFailures(t *testing.T) {
 	if err := l.Release(ctx, branches("docker"), "run-1", []string{"gradle"}); err != nil {
 		t.Fatal(err)
 	}
-	docker.volumes["latem-cache.branches-docker-gradle"].SizeBytes = 30 << 30
+	docker.volumes[VolumeName(branches("docker"), "gradle")].SizeBytes = 30 << 30
 
 	report, err := l.Prune(ctx, PruneOptions{})
 	if err == nil {

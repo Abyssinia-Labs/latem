@@ -37,10 +37,10 @@ jobs:
         run: ./ci/deploy.sh
 `
 
-func keepingHarness(t *testing.T) *harness {
+func keepingHarness(t *testing.T, executorName string) *harness {
 	t.Helper()
 	h := newHarness(t)
-	h.exec.name = "docker" // isolates, so a pull request's job runs unapproved
+	h.exec.name = executorName // docker isolates, so a pull request's job runs unapproved
 	h.source.registry = keepingRegistryYAML
 	h.source.warm = &fakeWarm{}
 	h.source.refs = map[string]bool{"refs/heads/main": true, "refs/tags/v1": true,
@@ -49,7 +49,7 @@ func keepingHarness(t *testing.T) *harness {
 	return h
 }
 
-// Which jobs share is decided by the ref and the run's own row. An approval of
+// Which jobs share on a Docker runner is decided by the ref and the run's own row. An approval of
 // another commit is none, and a ref that is none of the known ones shares with
 // nobody rather than with the branches.
 func TestShares_WhoSharesWithWhom(t *testing.T) {
@@ -77,9 +77,13 @@ func TestShares_WhoSharesWithWhom(t *testing.T) {
 			if tc.base != "" {
 				x.run.Workflow = &store.WorkflowRun{Local: true, Base: tc.base}
 			}
-			got, shares := x.shares()
+			docker := &Runner{Name: "mini", Executor: &fakeExecutor{name: "docker"}}
+			got, shares := x.shares(docker)
 			if got != tc.want || shares == tc.none {
 				t.Errorf("shares() = %v, %t; want %v, %t", got, shares, tc.want, !tc.none)
+			}
+			if warm, sharesWarm := x.sharesWarm(docker); warm != got || sharesWarm != shares {
+				t.Errorf("sharesWarm() = %v, %t; want the same", warm, sharesWarm)
 			}
 		})
 	}
@@ -97,7 +101,7 @@ func TestExecute_APullRequestHasCachesAndAWarmWorkspaceOfItsOwn(t *testing.T) {
 		"refs/pull/8/merge": sharing.ForPulls("app"),
 	} {
 		t.Run(ref, func(t *testing.T) {
-			h := keepingHarness(t)
+			h := keepingHarness(t, "docker")
 			req := h.request("test")
 			req.Ref = ref
 			if res := h.run(h.build(), req); res.State != protocol.StateSucceeded {
@@ -123,7 +127,7 @@ func assertPlaces(t *testing.T, h *harness, want sharing.Group) {
 
 // A changes run is under its branch's name, and shares nothing with it.
 func TestExecute_AChangesRunHasCachesAndAWarmWorkspaceOfItsOwn(t *testing.T) {
-	h := keepingHarness(t)
+	h := keepingHarness(t, "docker")
 	h.source.commits = map[string]bool{changesSHA: false}
 	o := h.build()
 	res, err := o.Execute(t.Context(), h.queueChanges("test", changesSHA, h.source.sha, changesSHA))
@@ -139,7 +143,7 @@ func TestExecute_AChangesRunHasCachesAndAWarmWorkspaceOfItsOwn(t *testing.T) {
 // An approval is for one commit, and so the job it is for starts from that
 // commit alone: no cache, and a fresh clone.
 func TestExecute_AnApprovedPullRequestSharesNoCacheAndNoWarmWorkspace(t *testing.T) {
-	h := keepingHarness(t)
+	h := keepingHarness(t, "docker")
 	o := h.build()
 	req := h.request("deploy")
 	req.Ref = "refs/pull/7/merge"
@@ -194,31 +198,36 @@ func TestExecute_APullRequestsToolCacheIsNotTheBranches(t *testing.T) {
 	}
 }
 
-// Every pair of sorts of run has two tool caches, on either executor.
-func TestToolCache_NoTwoSortsOfRunHaveTheSame(t *testing.T) {
-	for _, kind := range []string{"docker", "native"} {
-		seen := map[string]string{}
-		for _, tc := range []struct{ ref, base, repo string }{
-			{"refs/heads/main", "", "app"},
-			{"refs/pull/7/merge", "", "app"},
-			{"refs/pull/7/merge", "", "other"},
-			{"refs/heads/main", "b", "app"},
-			{"refs/heads/main", "b", "other"},
-		} {
-			x := &execution{
-				o:             &Orchestrator{cfg: &config.Config{Paths: config.Paths{ToolCache: "/home/ci/.latem/toolcache"}}},
-				workflow:      &workflow.Source{Path: ".github/workflows/ci.yml"},
-				runner:        &Runner{Name: "mini", Executor: &fakeExecutor{name: kind}},
-				refNormalized: tc.ref,
-				req:           protocol.RunRequest{Repo: tc.repo},
-				run:           store.Run{Workflow: &store.WorkflowRun{Local: tc.base != "", Base: tc.base}},
-			}
-			who := tc.repo + " " + tc.ref + " " + tc.base
-			got := x.toolCache()
-			if got == "" || seen[got] != "" {
-				t.Errorf("%s: %q and %q both have the tool cache %q", kind, who, seen[got], got)
-			}
-			seen[got] = who
+// Every pair of sorts of run has two tool caches on a Docker runner. A native
+// one has the one it always had, and none for a pull request.
+func TestToolCache_WhichRunsHaveTheSame(t *testing.T) {
+	toolCache := func(kind, ref, base, repo string) string {
+		x := &execution{
+			o:             &Orchestrator{cfg: &config.Config{Paths: config.Paths{Dir: "/home/ci/.latem"}}},
+			workflow:      &workflow.Source{Path: ".github/workflows/ci.yml"},
+			runner:        &Runner{Name: "mini", Executor: &fakeExecutor{name: kind}},
+			refNormalized: ref,
+			req:           protocol.RunRequest{Repo: repo},
+			run:           store.Run{Workflow: &store.WorkflowRun{Local: base != "", Base: base}},
+		}
+		return x.toolCache()
+	}
+	seen := map[string]string{}
+	for _, tc := range []struct{ ref, base, repo, native string }{
+		{"refs/heads/main", "", "app", "/home/ci/.latem/toolcache/mini"},
+		{"refs/pull/7/merge", "", "app", ""},
+		{"refs/pull/7/merge", "", "other", ""},
+		{"refs/heads/main", "b", "app", "/home/ci/.latem/toolcache/mini"},
+		{"refs/heads/main", "b", "other", "/home/ci/.latem/toolcache/mini"},
+	} {
+		who := tc.repo + " " + tc.ref + " " + tc.base
+		got := toolCache("docker", tc.ref, tc.base, tc.repo)
+		if got == "" || seen[got] != "" {
+			t.Errorf("docker: %q and %q both have the tool cache %q", who, seen[got], got)
+		}
+		seen[got] = who
+		if got := toolCache("native", tc.ref, tc.base, tc.repo); got != tc.native {
+			t.Errorf("native: %q has the tool cache %q, want %q", who, got, tc.native)
 		}
 	}
 }

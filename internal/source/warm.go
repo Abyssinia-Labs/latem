@@ -53,7 +53,12 @@ import (
 // because a pull request's jobs, a branch's and a changes run's each have their
 // own.
 type WarmKey struct {
-	For    sharing.Kind
+	For sharing.Kind
+	// OneGroup is a runner that keeps one group of caches, as one does that
+	// does not isolate its jobs. A branch's and a tag's workspaces have no kind
+	// in the path there, and are where they always were.
+	OneGroup bool
+
 	Runner string
 	Job    string
 }
@@ -88,8 +93,10 @@ type WarmInfo struct {
 	UsedAt time.Time `json:"used_at"`
 	// Path is the directory that holds it. Not stored.
 	Path string `json:"-"`
-	// For is whose runs keep it, and empty for an earlier latem's, which no
-	// run uses (A130). Not stored: the path says it.
+	// For is whose runs keep it (A130). It is empty for one without a kind in
+	// its path: a branch's or a tag's on a runner that does not isolate its
+	// jobs, and an earlier latem's on a Docker runner, which no run uses. Not
+	// stored: the path says it.
 	For sharing.Kind `json:"-"`
 	// InUse is set while a run holds it. Not stored.
 	InUse bool `json:"-"`
@@ -130,7 +137,8 @@ func validWarmPart(s string) bool {
 }
 
 // warmPath is where a key's warm workspace lives:
-// <WarmDir>/.<kind>/<repo>/<runner>/<job>.
+// <WarmDir>/.<kind>/<repo>/<runner>/<job>, without the kind for a branch's or a
+// tag's on a runner that keeps one group.
 func (m *Manager) warmPath(repo string, key WarmKey) (string, error) {
 	if m.cfg.WarmDir == "" {
 		return "", ErrWarmUnavailable
@@ -143,7 +151,11 @@ func (m *Manager) warmPath(repo string, key WarmKey) (string, error) {
 			return "", codeErr(protocol.ErrSource, "%q cannot name a warm workspace", part)
 		}
 	}
-	return filepath.Join(m.cfg.WarmDir, key.For.Dir(), repo, key.Runner, key.Job), nil
+	kind := key.For.Dir()
+	if key.OneGroup && key.For == sharing.Branches {
+		kind = ""
+	}
+	return filepath.Join(m.cfg.WarmDir, kind, repo, key.Runner, key.Job), nil
 }
 
 // warmGate is the turn-taking for one warm workspace among this process's
@@ -554,17 +566,11 @@ func (m *Manager) warmBusy(dir string) bool {
 // needs. A zero cutoff removes every one not in use, for a disk below its
 // floor.
 func (m *Manager) PruneWarm(cutoff time.Time) ([]WarmInfo, error) {
-	return m.removeWarm(func(info WarmInfo) bool { return cutoff.IsZero() || info.UsedAt.Before(cutoff) })
+	return m.RemoveWarm(func(info WarmInfo) bool { return cutoff.IsZero() || info.UsedAt.Before(cutoff) })
 }
 
-// RemoveUnusedWarm removes the warm workspaces an earlier latem kept, which no
-// run builds in any more (A130).
-func (m *Manager) RemoveUnusedWarm() ([]WarmInfo, error) {
-	return m.removeWarm(func(info WarmInfo) bool { return info.For == sharing.Unused })
-}
-
-// removeWarm removes the warm workspaces that goes says and no run holds.
-func (m *Manager) removeWarm(goes func(WarmInfo) bool) ([]WarmInfo, error) {
+// RemoveWarm removes the warm workspaces that goes says and no run holds.
+func (m *Manager) RemoveWarm(goes func(WarmInfo) bool) ([]WarmInfo, error) {
 	if m.readOnly {
 		return nil, errReader
 	}

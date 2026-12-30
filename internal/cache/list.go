@@ -11,53 +11,38 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/sharing"
 )
 
-// listDirs reports the caches that are host directories, an earlier latem's
-// among them.
+// listDirs reports the caches that are host directories. A Docker runner's are
+// volumes, so a directory of one is from when it was another kind of runner,
+// and no job mounts it.
 func (l *Local) listDirs() ([]Info, error) {
+	runners, err := subdirs(l.paths.caches())
+	if err != nil {
+		return nil, err
+	}
 	var out []Info
-	for _, kind := range append([]sharing.Kind{sharing.Unused}, sharing.Kinds...) {
-		root := filepath.Join(l.paths.caches(), kind.Dir())
-		runners, err := subdirs(root)
+	for _, runner := range runners {
+		names, err := subdirs(filepath.Join(l.paths.caches(), runner))
 		if err != nil {
 			return out, err
 		}
-		for _, runner := range runners {
-			if l.volumeBacked(runner) {
-				continue // its caches are volumes; this directory holds only locks
-			}
-			groups := []sharing.Group{{Kind: kind}}
-			if kind == sharing.Pulls || kind == sharing.Changes {
-				repos, err := subdirs(filepath.Join(root, runner))
-				if err != nil {
-					return out, err
-				}
-				groups = groups[:0]
-				for _, repo := range repos {
-					groups = append(groups, sharing.Group{Kind: kind, Repo: repo})
-				}
-			}
-			for _, group := range groups {
-				at := Place{Runner: runner, Group: group}
-				names, err := subdirs(filepath.Join(l.paths.caches(), group.Dir(runner)))
-				if err != nil {
-					return out, err
-				}
-				for _, name := range names {
-					dir := l.paths.cacheDir(at, name)
-					out = append(out, Info{
-						Name: name, Runner: runner, Group: group, Source: dir,
-						SizeBytes:  treeSize(dir),
-						LastUsedAt: l.lastUsed(l.paths.lockPath(at, name, false)),
-					})
-				}
-			}
+		group := sharing.ForBranches()
+		if l.volumeBacked(runner) {
+			group = sharing.Group{}
+		}
+		for _, name := range names {
+			dir := l.paths.cacheDir(runner, name)
+			out = append(out, Info{
+				Name: name, Runner: runner, Group: group, Source: dir,
+				SizeBytes:  treeSize(dir),
+				LastUsedAt: l.lastUsed(l.paths.dirLock(runner, name)),
+			})
 		}
 	}
 	return out, nil
 }
 
-// subdirs are the directories in dir that a runner, a repository or a cache
-// can be named for: none that starts with a dot, which are ours.
+// subdirs are the directories in dir that a runner or a cache can be named
+// for: none that starts with a dot, which are ours.
 func subdirs(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -91,15 +76,15 @@ func (l *Local) listVolumes(ctx context.Context) ([]Info, error) {
 			ToolCache: strings.HasPrefix(v.Name, sharing.ToolCacheVolume),
 		}
 		if !info.ToolCache {
-			info.LastUsedAt = l.lastUsed(l.paths.lockPath(info.Place(), v.Cache, true))
+			info.LastUsedAt = l.lastUsed(l.paths.lockOf(info))
 		}
 		out = append(out, info)
 	}
 	return out, nil
 }
 
-// Unused lists what an earlier latem shared between every job on a runner,
-// and no job mounts any more (A130): caches, and Docker runners' tool caches.
+// Unused lists what no job mounts any more (A130): the caches and tool caches
+// that an earlier latem shared between every job on a Docker runner.
 func (l *Local) Unused(ctx context.Context) ([]Info, error) {
 	all, err := l.List(ctx)
 	var out []Info
@@ -119,35 +104,5 @@ func (in Info) Unused() bool {
 	return in.Name != "" && in.Group.Kind == sharing.Unused
 }
 
-// RemoveUnused deletes one of [Local.Unused], whatever its runner is now. A
-// cache is deleted under its lock, as by [Local.Remove]; a volume that a
-// container still has is refused by Docker.
-func (l *Local) RemoveUnused(ctx context.Context, in Info) error {
-	if in.ToolCache {
-		if l.opts.Docker == nil {
-			return cacheErr(nil, "no docker client is configured")
-		}
-		if err := l.opts.Docker.VolumeRemove(ctx, in.Source); err != nil {
-			return cacheErr(err, "removing volume %s", in.Source)
-		}
-		return nil
-	}
-	if in.Group.Kind != sharing.Unused {
-		return cacheErr(nil, "cache %q is in use by %s", in.Name, in.Group)
-	}
-	// What it is says where it is: its runner may be another kind by now, or
-	// no longer in the config.
-	directory := filepath.IsAbs(in.Source)
-	if err := l.remove(ctx, in.Place(), in.Name, !directory); err != nil {
-		return err
-	}
-	if directory {
-		// And the lock file with it, which Remove leaves for the next run.
-		// There is none, and an empty cache would be listed for good.
-		if err := os.RemoveAll(in.Source); err != nil {
-			return cacheErr(err, "removing %s", in.Source)
-		}
-		_ = os.Remove(filepath.Dir(in.Source)) // the runner's, once it is empty
-	}
-	return nil
-}
+// isVolume reports whether the cache is a Docker volume, and not a directory.
+func (in Info) isVolume() bool { return !filepath.IsAbs(in.Source) }

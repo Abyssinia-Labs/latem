@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Abyssinia-Labs/latem/internal/executor"
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
@@ -146,6 +147,14 @@ func (l *Local) volumeBacked(runner string) bool {
 	return l.runner(runner).Executor == ExecutorDocker
 }
 
+// lockPath is the lock a run takes for one cache.
+func (l *Local) lockPath(at Place, name string) string {
+	if l.volumeBacked(at.Runner) {
+		return l.paths.volumeLock(VolumeName(at, name))
+	}
+	return l.paths.dirLock(at.Runner, name)
+}
+
 // Acquire prepares the named caches and returns their mounts.
 //
 // Each [Request] carries the mount point from the registry's caches[].path at
@@ -167,6 +176,9 @@ func (l *Local) Acquire(ctx context.Context, at Place, holder string, reqs []Req
 		return nil, cacheErr(err, "acquiring caches")
 	}
 	runner := at.Runner
+	if !l.volumeBacked(runner) && at.Group.Kind != sharing.Branches {
+		return nil, cacheErr(nil, "runner %s keeps one group of caches, and %s asked for some of their own", runner, at.Group)
+	}
 
 	targets := make(map[string]string, len(reqs))
 	modes := make(map[string]LockMode, len(reqs))
@@ -223,7 +235,7 @@ func (l *Local) Acquire(ctx context.Context, at Place, holder string, reqs []Req
 	}
 
 	for _, name := range wanted {
-		lockPath := l.paths.lockPath(at, name, volumes)
+		lockPath := l.lockPath(at, name)
 		if err := l.locks.acquire(ctx, lockPath, holder, modes[name], l.opts.LockTimeout); err != nil {
 			return fail(cacheErr(err, "cache %q on runner %s", name, runner))
 		}
@@ -243,7 +255,7 @@ func (l *Local) Acquire(ctx context.Context, at Place, holder string, reqs []Req
 // ensure creates the backing store for one cache and returns its mount source.
 func (l *Local) ensure(ctx context.Context, at Place, name string, volumes bool) (string, error) {
 	if !volumes {
-		dir := l.paths.cacheDir(at, name)
+		dir := l.paths.cacheDir(at.Runner, name)
 		// 0o700: a cache holds a repository's dependency tree and, for
 		// CocoaPods and Gradle, occasionally credentials a build wrote there.
 		// It is not other users' business on a shared machine.
@@ -288,14 +300,12 @@ func (l *Local) Release(_ context.Context, at Place, holder string, names []stri
 		// nothing to release and nothing to report.
 		return nil // see comment
 	}
-	volumes := l.volumeBacked(at.Runner)
-
 	var errs []error
 	for _, name := range names {
 		if validateName("cache", name) != nil {
 			continue
 		}
-		if err := l.locks.release(l.paths.lockPath(at, name, volumes), holder); err != nil {
+		if err := l.locks.release(l.lockPath(at, name), holder); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -333,7 +343,7 @@ func (l *Local) List(ctx context.Context) ([]Info, error) {
 		if out[i].Name != out[j].Name {
 			return out[i].Name < out[j].Name
 		}
-		return out[i].Group.Dir("") < out[j].Group.Dir("")
+		return out[i].Source < out[j].Source
 	})
 
 	if len(errs) > 0 {

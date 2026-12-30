@@ -1,17 +1,18 @@
-// Package sharing says which jobs share what a job leaves on the machine: its
-// package caches, its tool cache and its warm workspace (A130).
+// Package sharing says which jobs share what a job leaves on a Docker runner:
+// its package caches, its tool cache and its warm workspace (A130).
 //
-// Everything that outlives a run and is mounted by a later one is named here,
-// so that a volume, a directory and a lock can only be shared by jobs that
-// belong together. A pull request's jobs have their own, a branch's and a tag's
-// have theirs.
+// What outlives a run there and is mounted by a later one is named here, so
+// that a volume and its lock can only be shared by jobs that belong together. A
+// pull request's jobs have their own, a branch's and a tag's have theirs.
+//
+// A runner that does not isolate its jobs keeps one group, that of the branches,
+// in the places it always had. Only its warm workspaces have kinds.
 package sharing
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -20,8 +21,8 @@ import (
 type Kind string
 
 const (
-	// Unused is what an earlier latem made, when every job on a runner shared
-	// with every other. It is listed and removed, and no job mounts it.
+	// Unused is what no job mounts: what an earlier latem made on a Docker
+	// runner, when every job shared with every other. It is listed and removed.
 	Unused Kind = ""
 	// Branches is a branch's or a tag's jobs, of every repository on the
 	// runner.
@@ -76,8 +77,8 @@ func (g Group) Validate() error {
 	return fmt.Errorf("sharing: %q is no kind of job that shares", g.Kind)
 }
 
-// Dir is the directory of a kind, under whatever holds the things shared. It
-// starts with a dot, which no runner, repository or cache name can.
+// Dir is the directory of a kind, under the one that holds the warm
+// workspaces. It starts with a dot, which no repository's name can.
 func (k Kind) Dir() string {
 	if k == Unused {
 		return ""
@@ -85,35 +86,23 @@ func (k Kind) Dir() string {
 	return "." + string(k)
 }
 
-// Dir is the group's directory for one runner: `<runner>` for [Unused],
-// `.branches/<runner>`, `.pulls/<runner>/<repo>` and `.changes/<runner>/<repo>`.
-func (g Group) Dir(runner string) string {
-	return filepath.Join(g.Kind.Dir(), runner, g.Repo)
-}
-
-// Volume names a Docker volume: `<what>.<kind>-<runner>[-<repo>][-<name>]`.
+// Volume names a Docker volume: `<what>.<kind>-<runner>[-<repo>][-<name>]-<digest>`.
 //
 // The dot is what keeps the kinds apart, and apart from the volumes of
-// [Unused], which have a hyphen there. A pull request chooses its caches'
-// names, so with a repository in it the name ends in a digest of its parts:
-// repository a's cache b-c and repository a-b's cache c are two volumes.
+// [Unused], which have a hyphen there. The digest is what keeps the parts
+// apart: a hyphen may be in any of them, so runner mac's cache mini-pnpm and
+// runner mac-mini's cache pnpm read the same without it. It is over the parts
+// written with their lengths.
 func (g Group) Volume(what, runner, name string) string {
-	parts := []string{runner}
-	for _, p := range []string{g.Repo, name} {
-		if p != "" {
-			parts = append(parts, p)
+	vol := what + "." + string(g.Kind)
+	digest := sha256.New()
+	for _, part := range []string{runner, g.Repo, name} {
+		_, _ = fmt.Fprintf(digest, "%d:%s", len(part), part)
+		if part != "" {
+			vol += "-" + part
 		}
 	}
-	joined := strings.Join(parts, "-")
-	if g.Kind == Unused {
-		return what + "-" + joined
-	}
-	vol := what + "." + string(g.Kind) + "-" + joined
-	if g.Repo != "" {
-		sum := sha256.Sum256([]byte(runner + "/" + g.Repo + "/" + name))
-		vol += "-" + hex.EncodeToString(sum[:4])
-	}
-	return vol
+	return vol + "-" + hex.EncodeToString(digest.Sum(nil)[:6])
 }
 
 // String says whose jobs they are, for a log or a table.

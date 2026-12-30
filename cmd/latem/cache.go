@@ -15,7 +15,6 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/cache"
 	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/dockerhost"
-	"github.com/Abyssinia-Labs/latem/internal/sharing"
 	"github.com/Abyssinia-Labs/latem/internal/source"
 )
 
@@ -35,9 +34,10 @@ Caches are scoped per runner, never shared between runners, because two runs
 writing one ~/.gradle corrupt each other in ways that surface as intermittent
 build failures nobody attributes to caching (§14.3).
 
-On one runner, the jobs of branches and tags share theirs. A repository's pull
-requests have caches of their own, and so do its runs from changed files
-(RUNNER_SPEC A130).`,
+On one runner, the jobs of branches and tags share theirs. On a docker runner, a
+repository's pull requests have caches of their own, and so do its runs from
+changed files. On a native one a pull request's job uses no cache that another
+job left (RUNNER_SPEC A130).`,
 		Args: noArgs,
 		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
@@ -55,7 +55,7 @@ func newCacheLsCommand() *cobra.Command {
   NAME    RUNNER    SHARED BY    SIZE    LAST USED    SOURCE
 
 SHARED BY is whose jobs mount it. "no job" is a cache an earlier latem made for
-every job on the runner. Nothing mounts it any more: ` + "`latem cache rm --old`" + `
+every job on a docker runner. Nothing mounts it any more: ` + "`latem cache rm --old`" + `
 deletes them all.
 
 SIZE reads "unknown" for a volume whose driver cannot report one. That is not
@@ -63,6 +63,10 @@ zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
 0 B for a 20 GB volume would make a prune look like it had nothing to do.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := loadConfig()
+			if err != nil {
+				return err
+			}
 			mgr, closeFn, err := openCacheManager()
 			if err != nil {
 				return err
@@ -77,10 +81,16 @@ zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
 			if err != nil {
 				return err
 			}
+			old := 0
+			for _, w := range warm {
+				if isOldWarm(cfg, w) {
+					old++
+				}
+			}
 			if len(infos) == 0 {
 				printf(cmd.OutOrStdout(), "no caches yet — they appear the first time a job declares one\n")
-				printWarmWorkspaces(cmd.OutOrStdout(), warm)
-				printOld(cmd.OutOrStdout(), 0, warm)
+				printWarmWorkspaces(cmd.OutOrStdout(), cfg, warm)
+				printOld(cmd.OutOrStdout(), old)
 				return nil
 			}
 			sort.Slice(infos, func(i, j int) bool {
@@ -96,7 +106,6 @@ zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			printf(w, "NAME\tRUNNER\tSHARED BY\tSIZE\tLAST USED\tSOURCE\n")
 			var total int64
-			var old int
 			for _, in := range infos {
 				shared := in.Group.String()
 				if in.Unused() {
@@ -124,8 +133,8 @@ zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
 				return err
 			}
 			printf(cmd.OutOrStdout(), "\n%s, %s\n", countCaches(len(infos)), formatBytes(total))
-			printWarmWorkspaces(cmd.OutOrStdout(), warm)
-			printOld(cmd.OutOrStdout(), old, warm)
+			printWarmWorkspaces(cmd.OutOrStdout(), cfg, warm)
+			printOld(cmd.OutOrStdout(), old)
 			return nil
 		},
 	}
@@ -150,7 +159,7 @@ func listWarmWorkspaces() ([]source.WarmInfo, error) {
 // printWarmWorkspaces lists warm workspaces under the caches, when there are
 // any: they are the other thing on this machine that makes a build fast and
 // costs disk.
-func printWarmWorkspaces(out io.Writer, warm []source.WarmInfo) {
+func printWarmWorkspaces(out io.Writer, cfg *config.Config, warm []source.WarmInfo) {
 	if len(warm) == 0 {
 		return
 	}
@@ -166,7 +175,7 @@ func printWarmWorkspaces(out io.Writer, warm []source.WarmInfo) {
 			used = "in use"
 		}
 		printf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%.12s\n", in.Repo, in.Job, in.Runner,
-			sharing.Group{Kind: in.For, Repo: in.Repo}, formatBytes(size), used, in.SHA)
+			warmGroup(cfg, in), formatBytes(size), used, in.SHA)
 	}
 	_ = w.Flush()
 	printf(out, "\n%d warm, %s\n", len(warm), formatBytes(total))

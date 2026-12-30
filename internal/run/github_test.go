@@ -8,6 +8,7 @@ import (
 
 	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 	"github.com/Abyssinia-Labs/latem/internal/workflow"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
@@ -373,10 +374,10 @@ func TestExecute_AFileSecretIsRefusedWhereItsCopyWouldNotBePrivate(t *testing.T)
 // A51: a workflow job gets its runner's tool cache — a volume for docker, a
 // directory under the agent's state on the host — and a jobs.yaml job none.
 func TestToolCacheIsTheRunners(t *testing.T) {
-	cfg := &config.Config{Paths: config.Paths{Dir: "/home/ci/.latem", ToolCache: "/home/ci/.latem/toolcache"}}
+	cfg := &config.Config{Paths: config.Paths{Dir: "/home/ci/.latem"}}
 	for kind, want := range map[string]string{
-		"docker": "latem-toolcache.branches-mini",
-		"native": "/home/ci/.latem/toolcache/.branches/mini",
+		"docker": sharing.ForBranches().Volume(sharing.ToolCacheVolume, "mini", ""),
+		"native": "/home/ci/.latem/toolcache/mini",
 		"fake":   "",
 	} {
 		x := &execution{

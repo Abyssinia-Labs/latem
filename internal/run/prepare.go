@@ -259,9 +259,9 @@ func (x *execution) acquireCaches(ctx context.Context) ([]executor.CacheMount, e
 	if len(x.resolved.Caches) == 0 {
 		return nil, nil
 	}
-	group, ok := x.shares()
+	group, ok := x.shares(x.runner)
 	if !ok {
-		x.noteSharesNothing("no cache is mounted, so this is a cold build (" + describeCaches(x.resolved.Caches) + ")")
+		x.noteSharesNothing(x.runner, "no cache is mounted, so this is a cold build ("+describeCaches(x.resolved.Caches)+")")
 		return nil, nil
 	}
 	if x.o.caches == nil {
@@ -317,7 +317,7 @@ func (x *execution) prepareEnv(ctx context.Context, mounts []executor.CacheMount
 		return err
 	}
 
-	_, shares := x.shares()
+	_, shares := x.shares(x.runner)
 	runEnv := x.buildEnv()
 	path := x.takeTools(ctx, runEnv)
 	spec := executor.Spec{

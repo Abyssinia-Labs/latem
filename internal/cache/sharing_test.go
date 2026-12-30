@@ -32,38 +32,96 @@ var allGroups = []sharing.Group{
 	sharing.ForChanges("app"), sharing.ForChanges("site"),
 }
 
-// One name on one runner is as many caches as there are groups, and a run of
-// one waits for no run of another: all five are held at once here.
-func TestAcquire_EachGroupHasACacheOfItsOwn(t *testing.T) {
-	for _, runner := range []string{"linux", "docker"} {
-		t.Run(runner, func(t *testing.T) {
-			docker := newFakeDocker()
-			l := newLocal(t, t.TempDir(), time.Second, func(o *Options) { o.Docker = docker })
-			got := sources(t, l, runner, allGroups...)
-			slices.Sort(got)
-			if len(slices.Compact(got)) != len(allGroups) {
-				t.Errorf("five groups share: %q", got)
+// listed is what List finds, and fails the test when that is nothing.
+func listed(t *testing.T, l *Local) []Info {
+	t.Helper()
+	infos, err := l.List(context.Background())
+	if err != nil || len(infos) == 0 {
+		t.Fatalf("List = %+v, %v", infos, err)
+	}
+	return infos
+}
+
+// One name on one Docker runner is as many caches as there are groups, and a
+// run of one waits for no run of another: all five are held at once here.
+func TestAcquire_EachGroupHasACacheOfItsOwnOnADockerRunner(t *testing.T) {
+	docker := newFakeDocker()
+	l := newLocal(t, t.TempDir(), time.Second, func(o *Options) { o.Docker = docker })
+	got := sources(t, l, "docker", allGroups...)
+	slices.Sort(got)
+	if len(slices.Compact(got)) != len(allGroups) {
+		t.Errorf("five groups share: %q", got)
+	}
+	var groups []sharing.Group
+	for _, in := range listed(t, l) {
+		groups = append(groups, in.Group)
+		if in.LastUsedAt.IsZero() {
+			t.Errorf("%v: no last use, so its lock was looked for elsewhere", in.Group)
+		}
+	}
+	for _, g := range allGroups {
+		if !slices.Contains(groups, g) {
+			t.Errorf("the listing %v is without %v", groups, g)
+		}
+	}
+	if old, err := l.Unused(context.Background()); err != nil || len(old) != 0 {
+		t.Errorf("Unused = %+v, %v; every one is in use", old, err)
+	}
+}
+
+// Runner mac's cache mini-pnpm and runner mac-mini's cache pnpm run together
+// the same. They are two volumes with two locks: two runs hold them at once, and
+// deleting one leaves the other.
+func TestAcquire_NamesThatRunTogetherAreTwoVolumesAndTwoLocks(t *testing.T) {
+	ctx := context.Background()
+	docker := newFakeDocker()
+	l := newLocal(t, t.TempDir(), 100*time.Millisecond, func(o *Options) {
+		o.Docker = docker
+		o.Runners = map[string]RunnerConfig{"mac": {Executor: ExecutorDocker}, "mac-mini": {Executor: ExecutorDocker}}
+	})
+	var got []string
+	for _, c := range []struct{ runner, name string }{{"mac", "mini-pnpm"}, {"mac-mini", "pnpm"}} {
+		mounts, err := l.Acquire(ctx, branches(c.runner), "run-"+c.runner, []Request{{Name: c.name, Target: "/c"}})
+		if err != nil {
+			t.Fatalf("%s waited for the other runner's run: %v", c.runner, err)
+		}
+		got = append(got, mounts[0].Source)
+	}
+	if got[0] == got[1] || len(docker.volumes) != 2 {
+		t.Fatalf("two runners' caches are %q", got)
+	}
+	if err := l.Release(ctx, branches("mac"), "run-mac", []string{"mini-pnpm"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range listed(t, l) {
+		if in.Runner == "mac" {
+			if err := l.Remove(ctx, in); err != nil {
+				t.Errorf("the other runner's run holds its lock: %v", err)
 			}
-			infos, err := l.List(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
-			var listed []sharing.Group
-			for _, in := range infos {
-				listed = append(listed, in.Group)
-				if in.LastUsedAt.IsZero() {
-					t.Errorf("%v: no last use, so its lock was looked for elsewhere", in.Group)
-				}
-			}
-			for _, g := range allGroups {
-				if !slices.Contains(listed, g) {
-					t.Errorf("the listing %v is without %v", listed, g)
-				}
-			}
-			if old, err := l.Unused(context.Background()); err != nil || len(old) != 0 {
-				t.Errorf("Unused = %+v, %v; every one is in use", old, err)
-			}
-		})
+		}
+	}
+	if !slices.Equal(docker.removed, got[:1]) {
+		t.Errorf("removed %q, want %q", docker.removed, got[:1])
+	}
+}
+
+// A runner whose caches are directories keeps the ones it always had, and has
+// none for anybody else.
+func TestAcquire_ADirectoryBackedRunnerKeepsOneGroupWhereItWas(t *testing.T) {
+	root := t.TempDir()
+	l := newLocal(t, root, time.Second)
+	was := filepath.Join(root, "caches", "linux", "bun")
+	writeSized(t, filepath.Join(was, "pkg"), 3, time.Now())
+	if got := sources(t, l, "linux", sharing.ForBranches()); got[0] != was {
+		t.Errorf("a branch's cache is at %s, and was at %s", got[0], was)
+	}
+	if in := listed(t, l); len(in) != 1 || in[0].Unused() || in[0].Group != sharing.ForBranches() {
+		t.Errorf("it is listed as %+v", in)
+	}
+	for _, g := range allGroups[1:] {
+		if _, err := l.Acquire(context.Background(), at("linux", g), "r", []Request{{Name: "bun", Target: "/bun"}}); err == nil {
+			t.Errorf("%v was given a cache", g)
+		}
 	}
 }
 
@@ -82,37 +140,21 @@ func TestAcquire_RefusesACallerThatDoesNotSayWhoseJobItIs(t *testing.T) {
 	}
 }
 
-// seedOld leaves what a latem before A130 did: a directory for the native
-// runner, and for the Docker one a cache's volume and two tool caches, one of
-// them in use by this latem.
-func seedOld(t *testing.T, root string, docker *fakeDocker) (dir string) {
-	t.Helper()
-	dir = filepath.Join(root, "caches", "linux", "bun")
-	if err := os.MkdirAll(filepath.Join(dir, "pkg"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range []string{"pkg/blob", lockFileName} {
-		if err := os.WriteFile(filepath.Join(dir, f), []byte("old"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	docker.volumes["latem-cache-docker-bun"] = &VolumeInfo{Name: "latem-cache-docker-bun", Runner: "docker", Cache: "bun", SizeBytes: 5}
-	docker.volumes["latem-toolcache-docker-0123456789ab"] = &VolumeInfo{Name: "latem-toolcache-docker-0123456789ab", SizeBytes: 7}
-	docker.volumes["latem-toolcache.branches-docker-0123456789ab"] = &VolumeInfo{Name: "latem-toolcache.branches-docker-0123456789ab", SizeBytes: 7}
-	return dir
-}
-
-// What an earlier latem shared between all jobs is mounted for none, listed as
-// old, and deleted only when somebody asks for that.
-func TestUnused_AnEarlierLatemsCachesAreMountedByNobodyAndRemovedOnlyWhenAsked(t *testing.T) {
+// What an earlier latem shared between all jobs of a Docker runner is mounted
+// for none, listed as old, and deleted only when somebody asks for that.
+func TestUnused_AnEarlierLatemsVolumesAreMountedByNobodyAndRemovedOnlyWhenAsked(t *testing.T) {
 	ctx := context.Background()
-	root, docker := t.TempDir(), newFakeDocker()
-	dir := seedOld(t, root, docker)
-	l := newLocal(t, root, time.Second, func(o *Options) { o.Docker = docker })
+	docker := newFakeDocker()
+	l := newLocal(t, t.TempDir(), time.Second, func(o *Options) { o.Docker = docker })
+	want := []string{"latem-cache-docker-bun", "latem-toolcache-docker-0123456789ab"}
+	docker.volumes[want[0]] = &VolumeInfo{Name: want[0], Runner: "docker", Cache: "bun", SizeBytes: 5}
+	docker.volumes[want[1]] = &VolumeInfo{Name: want[1], SizeBytes: 7}
+	tools := sharing.ForBranches().Volume(sharing.ToolCacheVolume, "docker", "") + "-0123456789ab"
+	docker.volumes[tools] = &VolumeInfo{Name: tools, SizeBytes: 7}
 
-	used := append(sources(t, l, "linux", allGroups...), sources(t, l, "docker", allGroups...)...)
+	used := append(sources(t, l, "docker", allGroups...), sources(t, l, "linux", sharing.ForBranches())...)
 	for _, s := range used {
-		if s == dir || s == "latem-cache-docker-bun" {
+		if s == want[0] {
 			t.Errorf("a job was given the old cache %s", s)
 		}
 	}
@@ -129,65 +171,99 @@ func TestUnused_AnEarlierLatemsCachesAreMountedByNobodyAndRemovedOnlyWhenAsked(t
 		got = append(got, in.Source)
 	}
 	slices.Sort(got)
-	want := []string{dir, "latem-cache-docker-bun", "latem-toolcache-docker-0123456789ab"}
-	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("Unused = %q, want %q: the prune, or using the new ones, deleted some", got, want)
 	}
 
 	for _, in := range old {
-		if err := l.RemoveUnused(ctx, in); err != nil {
+		if err := l.Remove(ctx, in); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if left, err := l.Unused(ctx); err != nil || len(left) != 0 {
-		t.Errorf("still there: %+v, %v", left, err)
+	slices.Sort(docker.removed)
+	if !slices.Equal(docker.removed, want) {
+		t.Errorf("volumes removed: %q", docker.removed)
+	}
+	if len(docker.volumes) != len(allGroups)+1 {
+		t.Errorf("a volume in use went too: %v", docker.volumes)
+	}
+}
+
+// What is listed is deleted where it was found. A runner can have become
+// another kind since, in either direction, or have gone from the config.
+func TestRemove_DeletesWhatWasListedWhateverItsRunnerIsNow(t *testing.T) {
+	kinds := map[string]map[string]RunnerConfig{
+		"docker": {"mini": {Executor: ExecutorDocker}}, "native": {"mini": {Executor: ExecutorNative}}, "gone": {},
+	}
+	for was, now := range map[string]string{"docker": "native", "native": "docker"} {
+		for _, now := range []string{now, "gone"} {
+			t.Run(was+" to "+now, func(t *testing.T) {
+				ctx := context.Background()
+				root, docker := t.TempDir(), newFakeDocker()
+				of := func(kind string) *Local {
+					return newLocal(t, root, time.Second, func(o *Options) { o.Docker, o.Runners = docker, kinds[kind] })
+				}
+				before := of(was)
+				source := sources(t, before, "mini", sharing.ForBranches())[0]
+				if err := before.Release(ctx, branches("mini"), "run-"+sharing.ForBranches().String(), []string{"bun"}); err != nil {
+					t.Fatal(err)
+				}
+				if was == "native" {
+					writeSized(t, filepath.Join(source, "pkg"), 3, time.Now())
+				}
+				after := of(now)
+				in := listed(t, after)
+				if len(in) != 1 || in[0].Source != source {
+					t.Fatalf("listed %+v, want %s", in, source)
+				}
+				if err := after.Remove(ctx, in[0]); err != nil {
+					t.Fatal(err)
+				}
+				_, there := docker.volumes[source]
+				if _, err := os.Stat(filepath.Join(source, "pkg")); err == nil || there {
+					t.Errorf("%s was said to be removed, and is still there", source)
+				}
+			})
+		}
+	}
+}
+
+// A directory no run uses goes whole, with its lock file, or it would be listed
+// for good.
+func TestRemove_AnOldDirectoryGoesWithItsLockFile(t *testing.T) {
+	root := t.TempDir()
+	l := newLocal(t, root, time.Second)
+	dir := filepath.Join(root, "caches", "docker", "bun")
+	writeSized(t, filepath.Join(dir, "pkg"), 3, time.Now())
+	writeSized(t, filepath.Join(dir, lockFileName), 1, time.Now())
+	in := listed(t, l)
+	if len(in) != 1 || !in[0].Unused() {
+		t.Fatalf("a Docker runner's directory is listed as %+v, want one no job uses", in)
+	}
+	if err := l.Remove(context.Background(), in[0]); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Dir(dir)); !os.IsNotExist(err) {
 		t.Errorf("the old runner's directory is still there: %v", err)
 	}
-	slices.Sort(docker.removed)
-	if !slices.Equal(docker.removed, []string{"latem-cache-docker-bun", "latem-toolcache-docker-0123456789ab"}) {
-		t.Errorf("volumes removed: %q", docker.removed)
-	}
-	for _, s := range used {
-		if filepath.IsAbs(s) {
-			if _, err := os.Stat(s); err != nil {
-				t.Errorf("a cache in use went too: %v", err)
-			}
-		}
-	}
 }
 
-// A cache in use is not one to clear away, whoever asks.
-func TestRemoveUnused_RefusesACacheInUse(t *testing.T) {
-	ctx := context.Background()
-	l := newLocal(t, t.TempDir(), time.Second)
-	sources(t, l, "linux", sharing.ForBranches())
-	infos, err := l.List(ctx)
-	if err != nil || len(infos) != 1 {
-		t.Fatalf("List = %+v, %v", infos, err)
-	}
-	if err := l.RemoveUnused(ctx, infos[0]); err == nil {
-		t.Error("it was removed")
-	}
-}
-
-// A Docker runner that has become a native one, or has gone from the config,
-// still has its old volumes to clear away.
-func TestRemoveUnused_WorksForARunnerThatIsAnotherKindNow(t *testing.T) {
-	ctx := context.Background()
-	docker := newFakeDocker()
-	l := newLocal(t, t.TempDir(), time.Second, func(o *Options) { o.Docker = docker })
-	docker.volumes["latem-cache-linux-bun"] = &VolumeInfo{Name: "latem-cache-linux-bun", Runner: "linux", Cache: "bun"}
-	old, err := l.Unused(ctx)
-	if err != nil || len(old) != 1 {
-		t.Fatalf("Unused = %+v, %v", old, err)
-	}
-	if err := l.RemoveUnused(ctx, old[0]); err != nil {
+// Go's module cache is read-only, directories too. It is evicted like any
+// other, and its bytes are counted only once it is gone.
+func TestPrune_EvictsAnEntryWhoseDirectoriesAreReadOnly(t *testing.T) {
+	root := t.TempDir()
+	l := newLocal(t, root, time.Second)
+	entry := filepath.Join(root, "caches", "linux", "go-mod", "mod")
+	writeSized(t, filepath.Join(entry, "pkg", "file"), 500, time.Now())
+	if err := os.Chmod(filepath.Join(entry, "pkg"), 0o500); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(docker.removed, []string{"latem-cache-linux-bun"}) {
-		t.Errorf("removed %q", docker.removed)
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(entry, "pkg"), 0o700) })
+	report, err := l.Prune(context.Background(), PruneOptions{MaxVolumeBytes: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(entry); !os.IsNotExist(err) || report.BytesReclaimed != 500 {
+		t.Errorf("reclaimed %d bytes, and the entry is still there: %v", report.BytesReclaimed, err == nil)
 	}
 }

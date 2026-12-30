@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
@@ -202,9 +203,9 @@ func TestIntegration_ConcurrentRunsDoNotCorruptASharedCache(t *testing.T) {
 	nonce := fmt.Sprintf("it%d", time.Now().UnixNano()%1e9)
 	m := newMachine(t, machineOptions{jobs: cacheJobs(nonce), concurrency: runs})
 	t.Cleanup(func() {
-		// The runner is named "it" in the harness, so §14.1's
-		// latem-cache.branches-<runner>-<cache> is this.
-		_, _ = execDocker(t, "volume", "rm", "-f", "latem-cache.branches-it-"+nonce)
+		// The runner is named "it" in the harness, and its volumes as §14.1
+		// says.
+		_, _ = execDocker(t, "volume", "rm", "-f", sharing.ForBranches().Volume(sharing.CacheVolume, "it", nonce))
 	})
 
 	ids := make([]string, runs)

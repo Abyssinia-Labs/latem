@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -106,7 +107,7 @@ func TestAcquire_DirectoryBackedRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(root, "caches", ".branches", "linux", "pnpm")
+	want := filepath.Join(root, "caches", "linux", "pnpm")
 	if mounts[0].Source != want {
 		t.Errorf("Source = %q, want %q", mounts[0].Source, want)
 	}
@@ -148,11 +149,11 @@ func TestAcquire_VolumeBackedRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mounts[0].Source != "latem-cache.branches-docker-gradle" {
+	if mounts[0].Source != VolumeName(branches("docker"), "gradle") {
 		t.Errorf("Source = %q, want the §14.1 volume name", mounts[0].Source)
 	}
 
-	v := docker.volumes["latem-cache.branches-docker-gradle"]
+	v := docker.volumes[VolumeName(branches("docker"), "gradle")]
 	if v == nil {
 		t.Fatal("no volume was created")
 	}
@@ -205,10 +206,10 @@ func TestList_ReportsBothBackends(t *testing.T) {
 	if _, err := l.Acquire(ctx, branches("docker"), "run-1", []Request{{Name: "gradle", Target: "/cache/gradle"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "caches", ".branches", "linux", "pnpm", "blob"), make([]byte, 512), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "caches", "linux", "pnpm", "blob"), make([]byte, 512), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	docker.volumes["latem-cache.branches-docker-gradle"].SizeBytes = 4096
+	docker.volumes[VolumeName(branches("docker"), "gradle")].SizeBytes = 4096
 
 	infos, err := l.List(ctx)
 	if err != nil {
@@ -374,7 +375,8 @@ func TestWithTargets(t *testing.T) {
 }
 
 func TestVolumeName(t *testing.T) {
-	if got := VolumeName(branches("mac-mini"), "derived-data"); got != "latem-cache.branches-mac-mini-derived-data" {
+	got := VolumeName(branches("mac-mini"), "derived-data")
+	if !strings.HasPrefix(got, "latem-cache.branches-mac-mini-derived-data-") {
 		t.Errorf("VolumeName = %q", got)
 	}
 }
