@@ -196,7 +196,7 @@ var providers = map[string]provider{
 	"ruby/setup-ruby":               {Ruby, "ruby-version"},
 	"gradle/actions/setup-gradle":   {Gradle, "gradle-version"},
 	"dtolnay/rust-toolchain":        {Rust, "toolchain"},
-	"pnpm/action-setup":             {Node, ""},
+	pnpmAction:                      {Node, ""},
 }
 
 // silent actions need nothing of the machine that the job does not already.

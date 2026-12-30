@@ -157,8 +157,11 @@ func TestParse_Refusals(t *testing.T) {
 		{"jdk", "say which JDK: jdk-17", false},
 		{"jdk-17.0.2", "JDK takes one number: jdk-17", false},
 		{"jdk-017", "one number", false},
-		{"node-24", "takes the whole version a project pins, node-24.9.0, or none: node", false},
-		{"rust-1.100", "rust-1.100.1", false},
+		{"node-lts", "takes the whole version a project pins, node-24.9.0, a line, node-24, or none: node", false},
+		{"node-24.x", "a line, node-24", false},
+		{"bun-1", "a line, bun-1.4", false},
+		{"go-1", "a line, go-1.27", false},
+		{"rust-1", "a line, rust-1.100", false},
 		{"rust-v1.100.1", "rust-1.100.1", false},
 		{"rust-01.100.1", "rust-1.100.1", false},
 		{"rust-1.100.1/../..", "rust-1.100.1", false},
@@ -191,6 +194,18 @@ func TestForProject(t *testing.T) {
 		}
 		if want && (len(c.Tool.Version.Pins) == 0 || c.Tool.Version.From == "") {
 			t.Errorf("%s says neither where a pin is read nor where it comes from", name)
+		}
+	}
+}
+
+// A line is a name of its own, and neither a machine's nor an exact version
+// (A127).
+func TestLine(t *testing.T) {
+	for name, want := range map[string]bool{"node-22": true, "node-22.18": true, "bun-1.3": true, "go-1.27": true, "rust-1.100": true,
+		"node-22.18.0": false, "node": false, "jdk-17": false, "android-sdk-36": false} {
+		c, err := Parse(name)
+		if err != nil || c.Line() != want || want && c.ForProject() || c.Name() != name {
+			t.Errorf("%s: Line = %t, ForProject = %t, %v", name, c.Line(), c.ForProject(), err)
 		}
 	}
 }

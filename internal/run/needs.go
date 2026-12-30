@@ -16,53 +16,71 @@ import (
 // would otherwise have to work out from a build tool's error, and decides
 // nothing — the run goes ahead exactly as it would have.
 func (x *execution) noteNeeds(reg *registry.Registry, runner *Runner) {
-	if x.o.toolchains == nil || runner == nil || x.ws == nil {
+	if runner == nil || x.ws == nil {
 		return
 	}
-	tc := x.o.toolchains()
-	job := reg.Jobs[x.req.Job]
-	if tc == nil || job == nil {
+	x.needs = x.jobNeeds(reg)
+	tc := x.toolchains()
+	if tc == nil {
 		return
 	}
 	if executorName(runner) == "native" {
 		v := tc.XcodeVersions()
 		x.xcodeAtStart = &v
 	}
+	if x.needs == nil {
+		return
+	}
+	native := executorName(runner) == needs.ExecutorNative
+	for _, g := range needs.Gaps(*x.needs, *tc, executorName(runner)) {
+		if !native || !hasVersions(g.Requirement.Key) {
+			x.noteGap(g)
+		}
+	}
+}
+
+func (x *execution) noteGap(g needs.Gap) {
+	msg := "this job needs " + g.Missing
+	if g.Have != "" {
+		msg += "; this runner has " + g.Have
+	}
+	x.note("%s", msg)
+}
+
+// jobNeeds reads what the job needs of its machine from the checkout, or nil.
+func (x *execution) jobNeeds(reg *registry.Registry) *needs.Report {
+	job := reg.Jobs[x.req.Job]
+	if job == nil {
+		return nil
+	}
 	root, err := os.OpenRoot(x.ws.Path)
 	if err != nil {
-		return
+		return nil
 	}
 	defer func() { _ = root.Close() }()
 	fsys := root.FS()
 
-	var r needs.Report
-	if x.workflow != nil {
-		data, err := fs.ReadFile(fsys, x.workflow.Path)
-		if err != nil {
-			return
-		}
-		wf, err := workflow.Parse(data, x.workflow.Path)
-		if err != nil {
-			return
-		}
-		// A called workflow's job is read from its own file (A82).
-		declaredIn, key, err := workflow.CalledJob(fsys, wf, x.req.Job)
-		if err != nil {
-			return
-		}
-		leg := needs.Leg{Labels: job.RunsOn}
-		_ = json.Unmarshal(x.req.Matrix, &leg.Matrix)
-		r = needs.Job(fsys, declaredIn, key, leg)
-	} else {
-		r = needs.RegistryJob(fsys, job)
+	if x.workflow == nil {
+		r := needs.RegistryJob(fsys, job)
+		return &r
 	}
-	for _, g := range needs.Gaps(r, *tc, executorName(runner)) {
-		msg := "this job needs " + g.Missing
-		if g.Have != "" {
-			msg += "; this runner has " + g.Have
-		}
-		x.note("%s", msg)
+	data, err := fs.ReadFile(fsys, x.workflow.Path)
+	if err != nil {
+		return nil
 	}
+	wf, err := workflow.Parse(data, x.workflow.Path)
+	if err != nil {
+		return nil
+	}
+	// A called workflow's job is read from its own file (A82).
+	declaredIn, key, err := workflow.CalledJob(fsys, wf, x.req.Job)
+	if err != nil {
+		return nil
+	}
+	leg := needs.Leg{Labels: job.RunsOn}
+	_ = json.Unmarshal(x.req.Matrix, &leg.Matrix)
+	r := needs.Job(fsys, declaredIn, key, leg)
+	return &r
 }
 
 // noteXcodeChanged says, as a job on a native runner ends, that the machine's

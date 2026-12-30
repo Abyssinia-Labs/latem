@@ -357,3 +357,33 @@ func TestBuild_AnUnmatchedRunsOnIsAnItemOfItsKind(t *testing.T) {
 	}
 	item(t, k, "label-alias-blacksmith-6vcpu-macos-26")
 }
+
+// A127: another version than a repository asks for is said and stops nothing,
+// and a tool that latem has a copy of for the job is not missing.
+func TestBuild_AnotherVersion(t *testing.T) {
+	mac := system.Host{OS: "macOS", Arch: "arm64"}
+	tc := system.Toolchains{Host: mac, Tools: map[string]bool{"bun": true}}
+	job := Job{Ref: "app web.yml test", Repo: "app", Labels: []string{"macos"}, Runner: "mac",
+		Report: needs.Report{Platform: "macOS", Kind: needs.KindMacOS, Requires: []needs.Requirement{req(needs.Bun), req(needs.Node)}},
+		Copied: []string{needs.Node},
+		Versions: []needs.Gap{{Requirement: needs.Requirement{Key: needs.Bun, Version: "1.3.3"}, Missing: "Bun 1.3.3", Have: "1.4.5",
+			File: ".bun-version", Fix: [][]string{{"latem", "setup", "apply", "bun-1.3.3"}}}}}
+	in := Input{Machine: "mini", Host: mac, Toolchains: tc, Jobs: []Job{job},
+		Runners: []Runner{{Name: "mac", Executor: needs.ExecutorNative, Labels: []string{"macos"}, Toolchains: tc}}}
+	k := kind(t, Build(in), needs.KindMacOS)
+	it := item(t, k, "version-bun-1.3.3")
+	if !it.Soft || it.Title != "Bun 1.3.3" || it.Have != "another version, 1.4.5; .bun-version asks" || len(it.Run) != 1 {
+		t.Errorf("%+v", it)
+	}
+	if len(k.Items) != 1 || k.Blocking() != 0 {
+		t.Errorf("items %q", titles(k))
+	}
+	in.Jobs[0].Copied = nil
+	if k = kind(t, Build(in), needs.KindMacOS); k.Blocking() != 1 {
+		t.Errorf("without a copy: %q", titles(k))
+	}
+	out := advertItem(it, 1)
+	if out.Title != "Bun 1.3.3" || out.Have == "" || !out.Soft {
+		t.Errorf("told %+v", out)
+	}
+}

@@ -602,7 +602,7 @@ func (b *Broker) Report(ctx context.Context, runID string, u protocol.Update) er
 		b.mu.Unlock()
 	}
 
-	ack, err := b.request(ctx, frame{Kind: kindUpdate, Update: &updateFrame{RunID: runID, Update: u}})
+	ack, err := b.request(ctx, frame{Kind: kindUpdate, Update: &updateFrame{RunID: runID, Update: b.updateForPeer(u)}})
 	if err != nil {
 		// No answer: the link failed, the request timed out, or the control
 		// plane threw while handling it and sent nothing back, which is what
@@ -953,6 +953,17 @@ func (b *Broker) healthForPeer(h protocol.MachineHealth) protocol.MachineHealth 
 		h.Tools = nil
 	}
 	return h
+}
+
+// updateForPeer is u without what an older control plane does not know: it
+// decodes an update strictly, and would refuse the whole of it (2.13, A127).
+func (b *Broker) updateForPeer(u protocol.Update) protocol.Update {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !versionAtLeast(b.peerVersion, 2, 13) {
+		u.Versions = nil
+	}
+	return u
 }
 
 // versionAtLeast compares a "major.minor" protocol version.

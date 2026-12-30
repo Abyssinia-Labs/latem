@@ -60,6 +60,10 @@ files pin it, or the one --repo names. It comes from the tool's maker, only
 their jobs find it, and the machine's own version stays as it is. node, bun,
 go and rust have them.
 
+A line, node-22 or bun-1.3, is the newest exact version its maker has of it.
+Every job whose commit asks for that line gets it, and no other. It moves to a
+newer one when you type this again, and never by itself.
+
 Otherwise each id is an item's, from the plan. A name that is both is the
 tool, which closes the item too; with --kind it is the item.
 

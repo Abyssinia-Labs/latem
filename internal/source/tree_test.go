@@ -86,3 +86,44 @@ func TestChanged(t *testing.T) {
 		}
 	}
 }
+
+// A job's versions are read from its commit: the root's own regular files,
+// whatever a link or a later commit says (A127).
+func TestRootFiles_ReadsNamedFilesOfACommit(t *testing.T) {
+	f := newFixture(t)
+	f.up.commit(".bun-version", "1.3.3\n", "pin")
+	f.up.commit("sub/.nvmrc", "22\n", "another project's")
+	f.up.commit("go.mod", strings.Repeat("x", 300), "big")
+	if err := os.Symlink("sub/.nvmrc", filepath.Join(f.up.dir, ".nvmrc")); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, f.up.dir, "add", "--", ".nvmrc")
+	runGit(t, f.up.dir, "commit", "-q", "-m", "link")
+	sha := runGit(t, f.up.dir, "rev-parse", "HEAD")
+	f.up.commit(".bun-version", "1.4.5\n", "after the job's commit")
+
+	mirror := f.fetch()
+	fsys, err := mirror.RootFiles(t.Context(), sha, []string{".bun-version", ".nvmrc", "go.mod", ".tool-versions"}, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := fs.ReadFile(fsys, ".bun-version"); err != nil || string(data) != "1.3.3\n" {
+		t.Errorf(".bun-version = %q, %v", data, err)
+	}
+	for _, name := range []string{".nvmrc", "go.mod", ".tool-versions"} {
+		if data, err := fs.ReadFile(fsys, name); err == nil {
+			t.Errorf("%s = %q, want it unread", name, data)
+		}
+	}
+	for _, name := range []string{"sub/.nvmrc", "../x", ""} {
+		if _, err := mirror.RootFiles(t.Context(), sha, []string{name}, 200); err == nil {
+			t.Errorf("%q was taken as a file at the root", name)
+		}
+	}
+	// None of them there is no error.
+	if fsys, err = mirror.RootFiles(t.Context(), sha, []string{".ruby-version"}, 200); err != nil {
+		t.Errorf("no such file: %v", err)
+	} else if _, err := fs.ReadFile(fsys, ".ruby-version"); err == nil {
+		t.Error(".ruby-version was read")
+	}
+}

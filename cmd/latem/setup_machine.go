@@ -20,6 +20,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/capacity"
 	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/dockerhost"
+	"github.com/Abyssinia-Labs/latem/internal/jobtools"
 	"github.com/Abyssinia-Labs/latem/internal/readiness"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
 	"github.com/Abyssinia-Labs/latem/internal/system"
@@ -141,6 +142,7 @@ func (m *machineView) planFor(ctx context.Context, cfg *config.Config) (readines
 					Labels: j.labels, Report: *j.needs, Runner: j.carrier, Unisolated: j.unisolated,
 					Moving: j.moving, NotAllowed: j.notAllowed, Secrets: j.secrets, Env: j.environment,
 					Vars: j.vars, FromVault: j.fromVault, Aliases: j.aliases,
+					Copied: j.copied(), Versions: jobtools.Gaps(nil, j.tools),
 				})
 			}
 		}

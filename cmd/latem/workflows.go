@@ -23,6 +23,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Abyssinia-Labs/latem/internal/config"
+	"github.com/Abyssinia-Labs/latem/internal/jobtools"
 	"github.com/Abyssinia-Labs/latem/internal/needs"
 	"github.com/Abyssinia-Labs/latem/internal/readiness"
 	"github.com/Abyssinia-Labs/latem/internal/registry"
@@ -465,7 +466,10 @@ type finding struct {
 type jobReport struct {
 	// needs is what the job needs of a machine, read from it as written
 	// (A59); nil when it could not be read at all.
-	needs     *needs.Report
+	needs *needs.Report
+	// tools are what it would get of the tools its repository pins, on the
+	// runner that takes it when that is a native one (A127).
+	tools     []jobtools.Tool
 	key, name string
 	runner    string // the runner that takes it, when one does
 	// carrier is the runner whose labels it carries: runner, or the native
@@ -679,6 +683,7 @@ func analyzeWorkflows(ctx context.Context, cfg *config.Config, t checkTarget, st
 	if data, err := fs.ReadFile(fsys, registry.Path); err == nil {
 		rep.workflows = append(rep.workflows, checkRegistry(cfg, t, inv, fsys, data))
 	}
+	checkVersions(ctx, cfg, t, fsys, &rep)
 	return rep, nil
 }
 

@@ -172,6 +172,11 @@ type Job struct {
 	Report needs.Report
 	// Runner is the runner here that its labels reach, or "".
 	Runner string
+	// Copied are the needs that a copy of latem's own meets on that runner,
+	// whatever the machine lacks, and Versions the tools that are there in
+	// another version than its repository asks for (A127).
+	Copied   []string
+	Versions []needs.Gap
 	// Unisolated: it uses remote actions, which a native runner refuses
 	// until [actions] allow_unisolated says otherwise.
 	Unisolated bool
@@ -293,7 +298,10 @@ const (
 	// ItemVaultInstall is the vault's command, wanted and not here (A110).
 	ItemVaultInstall = "vault-install"
 	itemCollection   = "vault-collection-"
-	oldVaultPrefix   = "openvault-"
+	// itemVersion is followed by the tool and the version a repository asks
+	// for (A127).
+	itemVersion    = "version-"
+	oldVaultPrefix = "openvault-"
 )
 
 // CurrentID is the id an item has now for id, and whether id was one it had
@@ -649,7 +657,16 @@ func gapItems(jobs []Job, readings []reading) []Item {
 	var out []Item
 	at := map[string]int{}
 	for i, rd := range readings {
-		for _, g := range needs.Gaps(rd.report, rd.tc, rd.executor) {
+		gaps := needs.Gaps(rd.report, rd.tc, rd.executor)
+		if i < len(jobs) {
+			gaps = slices.DeleteFunc(gaps, func(g needs.Gap) bool { return slices.Contains(jobs[i].Copied, g.Requirement.Key) })
+			for _, v := range jobs[i].Versions {
+				if !slices.ContainsFunc(gaps, func(g needs.Gap) bool { return g.Requirement.Key == v.Requirement.Key }) {
+					gaps = append(gaps, v)
+				}
+			}
+		}
+		for _, g := range gaps {
 			n, seen := at[g.Missing]
 			if !seen {
 				n = len(out)
@@ -658,7 +675,13 @@ func gapItems(jobs []Job, readings []reading) []Item {
 				if have == "" && rd.other != "" {
 					have = "on the " + rd.other + " runner"
 				}
-				out = append(out, Item{ID: g.Missing, Title: titleOf(g.Missing), Have: have, Run: g.Fix, Yours: g.Yours, Manual: g.Manual})
+				it := Item{ID: g.Missing, Title: titleOf(g.Missing), Have: have, Run: g.Fix, Yours: g.Yours, Manual: g.Manual}
+				if g.File != "" {
+					// The job runs with what is there, as it did before.
+					it.ID = itemVersion + strings.ReplaceAll(strings.ToLower(g.Missing), " ", "-")
+					it.Have, it.Soft = "another version, "+g.Have+"; "+g.File+" asks", true
+				}
+				out = append(out, it)
 			}
 			if i < len(jobs) && !slices.Contains(out[n].Jobs, jobs[i].Ref) {
 				out[n].Jobs = append(out[n].Jobs, jobs[i].Ref)
