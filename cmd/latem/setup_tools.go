@@ -340,14 +340,9 @@ func (t *toolSetup) lookCommand(c tools.Choice, p place) toolLook {
 	return l
 }
 
-// usable reports whether a program that is there is the tool a job wants, and
-// not one macOS keeps in its place: its own Ruby 2.6, which today's gems do
-// not install on, or the python3 that only offers the Command Line Tools.
+// usable reports whether a program that is there is the tool a job wants.
 func (t *toolSetup) usable(c tools.Choice, bin string) bool {
-	if t.deps.host().Linux() || filepath.Dir(bin) != "/usr/bin" {
-		return true
-	}
-	return c.Tool.Name != tools.Ruby && (c.Tool.Name != tools.Python || t.deps.lineTools(t.ctx))
+	return !c.Tool.StandIn(t.deps.host(), bin, func() bool { return t.deps.lineTools(t.ctx) })
 }
 
 func lookJDK(c tools.Choice, p place, tc system.Toolchains) toolLook {

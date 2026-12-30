@@ -32,6 +32,25 @@ type MachineHealth struct {
 	// only to a control plane that says 2.5. Like Toolchains it explains:
 	// nothing routes on it, and nothing on the far side can act on it.
 	Readiness *Readiness `json:"readiness,omitempty"`
+	// Tools are those of latem's own list this machine has (A125, 2.12), sent
+	// only to a control plane that says 2.12. It explains, as Toolchains does,
+	// and nothing on the far side can install one.
+	Tools *Tools `json:"tools,omitempty"`
+}
+
+// Tools are the tools of the list `latem setup --tools` installs from that
+// are on a machine already. Have is there when it is empty: this machine
+// looked and has none, which is not the same as one that has yet to look.
+type Tools struct {
+	Have []Tool `json:"have"`
+}
+
+// Tool is one of them, by the name `latem setup --tools` takes.
+type Tool struct {
+	Name string `json:"name"` // "go", "jdk-17", "rust-1.100.1"
+	// Repos are the keys of the repositories an exact version is for, whose
+	// jobs alone find it. A tool without them is every job's.
+	Repos []string `json:"repos,omitempty"`
 }
 
 // Readiness is each kind of build in a machine's repositories, where it

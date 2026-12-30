@@ -1,6 +1,7 @@
 package system
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -86,6 +87,9 @@ func TestToolchains_AMac(t *testing.T) {
 	}
 	if !tc.Tools["xcodebuild"] || !tc.Tools["xcodegen"] || tc.Tools["pod"] || tc.Tools["notexec"] {
 		t.Errorf("tools = %v", tc.Tools)
+	}
+	if want := map[string]string{"xcodebuild": bin + "/xcodebuild", "xcodegen": bin + "/xcodegen", "brew": bin + "/brew"}; !maps.Equal(tc.StepTools, want) || !tc.LineTools {
+		t.Errorf("a step finds %v, line tools %v", tc.StepTools, tc.LineTools)
 	}
 	if tc.PasswordlessSudo {
 		t.Error("a sudo that wants a password read as passwordless")

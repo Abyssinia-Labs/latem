@@ -755,6 +755,12 @@ func (a *Agent) health(ctx context.Context) protocol.MachineHealth {
 	// The remote broker sends it only to a control plane that says 2.2.
 	if tc := a.toolchains.Load(); tc != nil {
 		h.Toolchains = toolchainsAdvert(*tc)
+		// A125: which of latem's own list that comes to. Sent only to a
+		// control plane that says 2.12, and once Docker has been asked too: the
+		// first beats would say there is none.
+		if m := a.machine.Load(); m != nil || a.opts.MeasureMachine == nil {
+			h.Tools = toolsAdvert(*tc, m != nil && m.Docker != nil, a.current())
+		}
 	}
 	// A63: its size and each runner's recommended concurrency, worked out
 	// against the config as it is now. Sent only to a control plane that

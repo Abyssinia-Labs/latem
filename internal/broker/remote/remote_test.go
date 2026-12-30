@@ -760,3 +760,35 @@ func TestReport_DeliveredTransitionsLeaveTheReplaySet(t *testing.T) {
 		t.Errorf("Unreported after a REFUSED report = %+v; a state the control plane declined would be sent again for ever", rows)
 	}
 }
+
+// A125: a heartbeat's tools go to a control plane that says 2.12, and an
+// older one, which would refuse the whole heartbeat over the field, gets the
+// rest without them.
+func TestTools_OnlyToAControlPlaneThatSays212(t *testing.T) {
+	health := protocol.MachineHealth{MachineID: "m", Readiness: &protocol.Readiness{},
+		Tools: &protocol.Tools{Have: []protocol.Tool{{Name: "go"}}}}
+	for _, c := range []struct {
+		version string
+		want    bool
+	}{{"2.11", false}, {"2.12", true}, {"2.5", false}} {
+		h := newHarness(t, nil)
+		h.CP.SetHello(&helloFrame{Version: c.version})
+		h.CP.Partition()
+		h.CP.Await(t, "the partition", func() bool { return !h.Connected() })
+		h.CP.Heal()
+		h.AwaitConnected(t)
+		h.CP.Await(t, "the hello", func() bool { return h.speaksTools() == c.want && h.speaksReadiness() })
+
+		if err := h.Heartbeat(t.Context(), health); err != nil {
+			t.Fatalf("%q: Heartbeat: %v", c.version, err)
+		}
+		h.CP.Await(t, "the beat", func() bool { return len(h.CP.Heartbeats()) > 0 })
+		beats := h.CP.Heartbeats()
+		if last := beats[len(beats)-1]; (last.Tools != nil) != c.want || last.Readiness == nil {
+			t.Errorf("hello %q: tools sent %v, want %v", c.version, last.Tools != nil, c.want)
+		}
+	}
+	if health.Tools == nil {
+		t.Error("stripping for an old control plane wrote the caller's heartbeat")
+	}
+}

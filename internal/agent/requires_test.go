@@ -1,9 +1,13 @@
 package agent
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
+	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/needs"
 	"github.com/Abyssinia-Labs/latem/internal/system"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
@@ -37,5 +41,29 @@ func TestToolchainsAdvert(t *testing.T) {
 	if !slices.Equal(got.Xcode, []string{"27.0"}) || !got.IOSSimulator || !got.AndroidSDK ||
 		!slices.Equal(got.Tools, []string{"bun", "xcodegen"}) || !slices.Equal(got.JDK, []int{17}) {
 		t.Errorf("toolchainsAdvert = %+v", got)
+	}
+}
+
+// Which of latem's own tools this machine has (A125): names, never a path,
+// and an exact version only once it is in the store, with whose it is.
+func TestToolsAdvert(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "rust-1.100.1", "bin")
+	if err := os.MkdirAll(bin, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "cargo"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Paths: config.Paths{Tools: dir}, Repos: map[string]*config.Repo{
+		"kist": {Tools: []string{"rust-1.100.1", "node-24.9.0"}}, "a": {Tools: []string{"rust-1.100.1"}}, "b": {},
+	}}
+	tc := system.Toolchains{JDKs: []int{17}, StepTools: map[string]string{"go": "/opt/homebrew/bin/go"}}
+	b, err := json.Marshal(toolsAdvert(tc, true, cfg))
+	if want := `{"have":[{"name":"go"},{"name":"jdk-17"},{"name":"docker"},{"name":"rust-1.100.1","repos":["a","kist"]}]}`; err != nil || string(b) != want {
+		t.Errorf("%s, %v\nwant %s", b, err, want)
+	}
+	if b, _ := json.Marshal(toolsAdvert(system.Toolchains{}, false, &config.Config{})); string(b) != `{"have":[]}` {
+		t.Errorf("none: %s", b)
 	}
 }
