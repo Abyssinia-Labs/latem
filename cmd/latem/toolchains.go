@@ -162,7 +162,9 @@ func runInstall(ctx context.Context, argv []string, w io.Writer) error {
 	// or a docker pull of a configured image.
 	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	c.Env = append(os.Environ(), "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1",
-		"HOMEBREW_NO_ENV_HINTS=1", "NONINTERACTIVE=1")
+		"HOMEBREW_NO_ENV_HINTS=1", "NONINTERACTIVE=1",
+		// What is here stays at its version, and its old one on disk (A125).
+		"HOMEBREW_NO_INSTALL_UPGRADE=1", "HOMEBREW_NO_INSTALL_CLEANUP=1")
 	c.Stdin = nil
 	c.Stdout, c.Stderr = w, w
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

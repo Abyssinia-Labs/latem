@@ -61,10 +61,11 @@ their jobs find it, and the machine's own version stays as it is. node, bun,
 go and rust have them.
 
 Otherwise each id is an item's, from the plan. A name that is both is the
-tool, which closes the item too; with --kind it is the item. --kind K is every item of the kind K,
-and then the kind itself: once nothing is in the way, its check runs in a
-step's environment, and the runner gains the kind's label only if the check
-passes. With ids as well, --kind K only says to find them in K, since an id
+tool, which closes the item too; with --kind it is the item.
+
+--kind K is every item of the kind K, and then the kind itself: once nothing
+is in the way, its check runs in a step's environment, and the runner gains
+the kind's label only if the check passes. With ids as well, --kind K only says to find them in K, since an id
 can be in more than one kind, and K is not switched on: --kind K alone does
 that, once its items are closed.
 
