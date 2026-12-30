@@ -14,6 +14,7 @@ import (
 	"github.com/docker/docker/api/types/container"
 
 	"github.com/Abyssinia-Labs/latem/internal/executor"
+	"github.com/Abyssinia-Labs/latem/internal/release/releasetest"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
@@ -607,5 +608,24 @@ func TestPrepare_ARunsOwnToolCacheIsNoVolume(t *testing.T) {
 	}
 	if !slices.Contains(f.execOpts[0].Env, "RUNNER_TOOL_CACHE="+want) {
 		t.Errorf("a step's environment is %q", f.execOpts[0].Env)
+	}
+}
+
+// A129's table says who chose each variable of a released job. The rest of
+// them come from internal/run, which has a test of its own.
+func TestExec_WhatItAddsForAReleasedJobIsThisMachinesOwn(t *testing.T) {
+	f := &fakeAPI{envFileMissing: true}
+	env := prepared(t, f, executor.Spec{RunID: "run-1", Workspace: t.TempDir(), OwnToolCache: true, Event: []byte("{}")})
+	if _, err := env.Exec(context.Background(), executor.Step{Name: "s", Run: "true"}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	sources := releasetest.Sources(t)
+	for _, kv := range f.execOpts[0].Env {
+		if name, _, _ := strings.Cut(kv, "="); sources[name] != releasetest.Machine {
+			t.Errorf("a released job's step gets %s from docker, which A129's table has as %q", name, sources[name])
+		}
+	}
+	if len(f.execOpts[0].Env) < 10 {
+		t.Errorf("the exec's environment is %q", f.execOpts[0].Env)
 	}
 }

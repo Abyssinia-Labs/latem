@@ -181,6 +181,10 @@ show what changes and ask, `--off` too: a branch that `allowed_refs` also matche
 again afterwards. A pattern that takes in a branch `allowed_refs` names, such as `main`, is refused,
 because `main` would then wait for a signature too.
 
+Each of these ends with exit `1` when `config.toml` is written and the running agent did not
+take it, for example because another line of the file is wrong. **Until it does, the agent goes
+by what it had**: a key you removed still releases. The message says what to type.
+
 When a job's release may not be used, the run ends with `E_RELEASE` and says why. You cannot
 approve that run: start the job again and release the new one. If the reason names a time, look
 at this machine's clock first.

@@ -82,7 +82,7 @@ text and leave the rest of the file, comments included, as you wrote it.
 
 A fix that an agent makes ships from its own branch. In `allowed_refs` every job of
 that branch would be trusted like `main`'s. **`release_refs` is for such branches**: their jobs
-build on an isolated runner, and one deploys only when you signed that exact
+build on a docker runner, and one deploys only when you signed that exact
 job with your passkey (A129).
 
 ```toml
@@ -106,14 +106,17 @@ latem repo release-refs myapp '*-incident-fix-*'
 asks. A job on such a branch that asks for a secret, an environment, a token that can
 write or a native runner waits for `latem approve`, unless it comes with a release.
 The two are different in what they give: a release gives that job the secrets of its
-environment alone, on a docker or tart runner, and `latem approve` gives it all it asks for.
+environment alone, on a docker runner, and `latem approve` gives it all it asks for.
 
 - `release_refs` wins over `allowed_refs`. A branch that both match is held.
 - Its jobs share no cache with other jobs, so each one installs its packages again.
 - The release names the repository as GitHub does. When `url` is not a github.com one, write
   `github = "owner/name"` under `[repos.myapp]`.
 - An older latem refuses a config that has either setting. Before you go back to one:
-  `latem release-key remove`, and `latem repo release-refs myapp --off`.
+  `latem release-key remove`, and `latem repo release-refs myapp --off` for each repository
+  that has the list. A repository with `release_refs` and nothing else needs another rule
+  first, or none of its refs could run: `--off` then changes nothing and says which lines to
+  choose from.
 
 `latem doctor` says what is still missing.
 

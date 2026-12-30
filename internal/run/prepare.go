@@ -274,8 +274,7 @@ func (x *execution) acquireCaches(ctx context.Context) ([]executor.CacheMount, e
 	if len(x.resolved.Caches) == 0 {
 		return nil, nil
 	}
-	// Every job on the runner shares a cache, and a deploy would run what one
-	// nobody released left there (A129).
+	// A released job has only what its own run fetched (A129).
 	if x.releaseRef {
 		x.note("no cache is mounted for a job on a ref in release_refs, so this is a cold build: %s",
 			describeCaches(x.resolved.Caches))

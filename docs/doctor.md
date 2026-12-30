@@ -62,8 +62,8 @@ Among the checks worth knowing about:
 - **Every configured repo, reachable with the credentials this machine has.**
   An agent started by launchd does not inherit your interactive ssh agent.
 - **What a release still needs** (`repo.<key>.release_refs`, A129), for each repository
-  with `release_refs`: a pinned passkey, the repository's name on GitHub, a runner that isolates
-  its jobs. It shows the passkey's fingerprint, to compare with Gatherd's, and warns when a
+  with `release_refs`: a pinned passkey, the repository's name on GitHub, a docker
+  runner. It shows the passkey's fingerprint, to compare with Gatherd's, and warns when a
   pattern takes in a branch such as `main`.
 - **Clock skew against the broker**, because token validation fails
   confusingly otherwise. A release is refused on a clock that is off as well.
