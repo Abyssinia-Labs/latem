@@ -89,8 +89,8 @@ func TestGaps_SpeakTheHostsPackageManager(t *testing.T) {
 		jdk  string
 		node string
 	}{
-		{system.Host{OS: "Linux", Family: system.FamilyArch}, "sudo pacman -S --needed jdk17-openjdk", "sudo pacman -S --needed nodejs"},
-		{system.Host{OS: "Linux", Family: system.FamilyDebian}, "sudo apt-get install -y openjdk-17-jdk", "sudo apt-get install -y nodejs"},
+		{system.Host{OS: "Linux", Family: system.FamilyArch}, "sudo pacman -S --needed jdk17-openjdk", "sudo pacman -S --needed nodejs npm"},
+		{system.Host{OS: "Linux", Family: system.FamilyDebian}, "sudo apt-get install -y openjdk-17-jdk", "sudo apt-get install -y nodejs npm"},
 		{system.Host{OS: "Linux", Family: system.FamilyFedora}, "sudo dnf install -y java-17-openjdk-devel", "sudo dnf install -y nodejs"},
 	} {
 		gs := Gaps(r, system.Toolchains{Host: c.host, JDKs: []int{27}, Tools: map[string]bool{}}, ExecutorNative)

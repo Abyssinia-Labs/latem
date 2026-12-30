@@ -145,7 +145,8 @@ latem/
 │   ├── config/                 # config.toml
 │   ├── store/                  # sqlite; migrations embedded
 │   ├── metrics/                # loopback-only expvar handler (§20)
-│   └── system/                 # platform detection, service install
+│   ├── system/                 # platform detection, service install
+│   └── tools/                  # the tools latem installs by name (A125)
 ├── pkg/protocol/               # wire types shared with the control plane
 ├── docs/
 ├── examples/
@@ -533,6 +534,10 @@ url          = "git@github.com:me/myapp.git"
 allowed_refs = ["main", "release/*"]   # expanded to refs/heads/* — INV-5
 require_approval_otherwise = true
 approval_ttl = "24h"
+
+# `tools` are exact versions this repository's jobs have on a native runner, in
+# front of the machine's own. `latem setup apply rust-1.100.1` writes it (A125).
+# tools = ["rust-1.100.1"]
 
 [repos.api]
 url          = "ssh://git@forgejo.internal/me/api.git"
@@ -1078,6 +1083,7 @@ Being the default raises the stakes on everything below rather than lowering the
 - Every step runs `bash -lc` as a **new process**, so the login environment (Homebrew paths, rbenv, nvm) is present and, per §9, nothing else carries between steps.
 - **`LANG=en_US.UTF-8` is set in the step's environment** (§9, amendment A33), below the run environment so a job can override it. The hole this leaves is worth stating: `-lc` is a *login* shell, and a profile runs after execve, so an `export LC_ALL=C` in `~/.bash_profile` still wins. `latem doctor` therefore probes the locale by running this same shell the same way rather than by reading the executor's code — the only answer that accounts for the profile is the one the shell gives.
 - **The runner's `[runner.native]` `env` and `path_prepend`** (amendment A60) lie beneath the run environment, with `LANG`: `env` is set unless the job or step sets the name, and `path_prepend` goes in front of the PATH the step inherits from the agent — a job that sets PATH replaces both, and `$GITHUB_PATH` additions go in front of them. They say where a toolchain lives that launchd's PATH does not reach, which on a Mac is every keg-only Homebrew install.
+- **The exact versions in `[repos.<key>] tools`** (amendment A125) go in front of `path_prepend`, for that repository's runs only. A login shell's profile is followed by one assignment that puts them first again, because macOS's `path_helper` moves them behind the system's.
 - **`[docker] host` is set as `DOCKER_HOST`** (amendment A111), beneath the runner's `env` and the job's: a native step that runs `docker` or `docker buildx` reaches the daemon the agent's docker runners use. With no `[docker] host`, the step inherits the agent's own `DOCKER_HOST`, if it has one, as before.
 - Workspace is the run's clone directly; no copy. Because §12 produces a self-contained repository, the workspace looks identical here and inside a container.
 - Disk floor defaults to 60 GB.
@@ -1330,7 +1336,8 @@ The original argument survives for what it did cover: the runner still invokes `
 ## 19. Local trigger and CLI
 
 ```
-latem setup [--url U] [--repo owner/name …] [--like HOST|FILE] [--code XXXX-XXXX] [--no-register] [--no-service]   config, repositories, register, service, doctor; idempotent (A54, A57). --like copies another machine's allowlist, and at a terminal its aliases and the two settings (A102). --code registers with a code the web app minted, approved on that page (A118)
+latem setup [--url U] [--repo owner/name …] [--like HOST|FILE] [--code XXXX-XXXX] [--tools a,b] [--no-register] [--no-service]   config, repositories, register, service, doctor; idempotent (A54, A57). --like copies another machine's allowlist, and at a terminal its aliases and the two settings (A102). --code registers with a code the web app minted, approved on that page (A118). --tools installs tools by name once the machine is approved (A125)
+latem setup apply <tool>... [--repo R]   Install tools by name, and check that a job's step finds each: go, jdk-17; rust-1.100.1 for the repositories that pin it. A person's step exits 4 (A125)
 latem setup apply <item-id>... [--kind K] [--json]   Close what `setup --json` says is in the way, as the setup screen would, without it; a person's item, or one of the two settings that give something up off a terminal, exits 4 (A94). A secret or variable no store holds is closed where it will be read, OpenVault first (A97)
 latem agent                          Run the daemon (foreground; service wrappers in §23)
 latem run <repo> <job> [--ref R] [--input k=v] [--follow | --wait | --detach]   Follows the run's log on a terminal and exits with its result; for a script, or with --detach, queues it and prints its id (A81)
@@ -6007,3 +6014,114 @@ toolchain, self-update) and `src/dist/download.rs` (sha256); its book on
 [environment variables](https://rust-lang.github.io/rustup/environment-variables.html). Here:
 `cmd/latem/toolchains.go` (`runInstall`), `cmd/latem/repo.go` (`pullRequestRefs`),
 `internal/needs/gaps.go`, `internal/run/pullrequest.go` and `internal/run/workflowrun.go` (`pin`).
+
+### Amendment from naming the tools latem installs
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A125 | §4, §8, §13.3, §19, §20, A60, A74, A94, PROTOCOL.md §2.2, §4.5 | **`latem setup apply go jdk-17` and `latem setup --tools go,jdk-17` install tools by name, and check that a job's step finds each. An exact version, `rust-1.100.1`, is only for the jobs of the repositories that pin it (`[repos.<key>] tools`). Protocol 2.12: a heartbeat says which of the listed tools a machine has. One list, `internal/tools`, names every tool latem installs, says which versions each takes, and says for each system which command latem runs and which step is a person's. The gaps of A60 read their commands from it. The names are a contract: `test/conformance/testdata/tools.json` is the list as latem.dev tests against it, and a name on it is never renamed or reused** | LAT-53: latem.dev is to write one command that sets a machine up with the tools its owner ticked, and to say in a build's failure which tool closes it. Both sides have to mean the same tool by the same word, and until now the tools were rows of a map inside the gap planner, named by whatever a job lacked: `python3`, `JDK 17`, `an Android SDK` |
+
+**The names.** `node`, `bun`, `python`, `go`, `rust`, `ruby`, `jdk-17`, `android-sdk`,
+`android-emulator`, `cocoapods`, `fastlane`, `xcodegen`, `ios-simulator`, `docker`. The order is
+the order of installing: what one needs comes before it. CocoaPods, XcodeGen and the iOS simulator
+are for a Mac only.
+
+**A version follows the name after a hyphen, in one of two forms.**
+
+- *One number*, for what lives side by side on a machine: `jdk-17`, which has no name without its
+  number, and `android-sdk-36`, which is the SDK and that platform. It is the machine's, for every
+  job.
+- *Three numbers*, for the exact version a project pins: `node-24.9.0`, `bun-1.4.2`, `go-1.27.5`,
+  `rust-1.100.1`. It is only for the jobs of the repositories that pin it, comes from its maker and
+  not from Homebrew, and leaves the machine's own version as it is. The list says which files at a
+  repository's root are its pin.
+
+No leading zero, no `v`, no range, no `latest`: one version has one name. `node-24` is refused
+rather than guessed at, because Homebrew's answer to it changes by the day and a project that means
+Node 24 takes `node`. The other tools go by their name alone.
+
+**What stays a person's.** A60's rules, now data: every step of the list says whose it is, and a
+test holds that no step latem runs is sudo, a licence or Xcode, for any tool on any system. So on
+Linux nearly every tool is a line for a person to type, in their distribution's own words. On a Mac
+Docker is a person's, since every way to have it is an app with terms of its own to accept. The
+Android SDK's tools are latem's to install, and the first package is a person's, because
+`sdkmanager` asks them to accept the licence there. Homebrew and Xcode are not tools of the list
+but what some of them need first, and both are a person's.
+
+**What changed in the gaps.** `bun` comes from Homebrew's own formula, since Homebrew refuses a tap
+nobody trusted. Debian's and Arch's `nodejs` has no `npm`, so the line now names both packages.
+Docker's gap says all three steps a Linux package leaves, not only the first.
+
+**The two commands.** `latem setup apply <name>...` installs tools whether or not a job here needs
+them, in the list's order, each once. `latem setup --tools a,b` does the same in the first setup: the
+order is then config, repositories, register, tools, service, doctor, so nothing is installed on a
+machine whose person did not approve it in the browser, and no question is asked about toolchains.
+Names are read before anything is done, and one that is not on the list refuses the whole command
+with the list (exit 2). A tool that is here already is said, and is not an error. One that fails
+stops only those that need it.
+
+| | `setup apply` | `setup --tools` |
+|---|---|---|
+| here, or installed | 0 | 0 |
+| the rest is a person's | 4, as for an item (A94) | 0, and listed under "yours to do" with the command that goes on from there |
+| failed | 1 | 1, after the service and doctor steps have run |
+
+**A name that is an item's id too is the tool.** `node`, `bun`, `go`, `ruby`, `fastlane` and `xcodegen`
+are both, since a gap's id is what is missing (A94). The tool wins: the item is that tool missing, so
+the same command closes it, and the tool's check says more. With `--kind`, every name is an item's,
+as before. Every other id works as it did. An id that is neither is refused with both lists.
+
+**What makes a tool a job's.** Installing is half of it: `openjdk@17` and `ruby` are keg-only, Bun's
+and Rust's own installers use `~/.bun/bin` and `~/.cargo/bin`, and none of these is on the PATH the
+agent has. So after each install, or for a tool found there already, the native runner gets the
+`path_prepend`, `JAVA_HOME` or `ANDROID_HOME` that a step needs (A60). One that somebody set is
+theirs and stays, and a second JDK is said with the `JAVA_HOME` a job would set for it. Then the check:
+the tool is run in GitHub's shell with a step's environment and nothing else, the service's PATH and
+the runner's `path_prepend` and `env`. A tool that only the person's own shell finds has failed. A
+login shell (§9) is asked as well, and a different answer is a note, because what a profile puts
+first is its owner's to say. macOS's own `/usr/bin/ruby` is not Ruby here, and its `/usr/bin/python3`
+is not Python without a developer directory: it opens a window that offers one.
+
+**What is here keeps its version.** `brew install` upgrades a formula that is installed and out of
+date, and now and then removes old versions of all of them. Every install latem runs now has
+`HOMEBREW_NO_INSTALL_UPGRADE` and `HOMEBREW_NO_INSTALL_CLEANUP`, beside A60's variables. What it asks for
+can still need a newer version of something it depends on, and Homebrew then upgrades that:
+`fastlane` can move `ruby`, so A60's sentence that one install "cannot upgrade the JDK or Ruby a
+working build relies on" holds for what is named and not for what that needs. A `brew.env` file of the
+owner's own is read after these variables and wins. Both are left as they are here because a person
+typed the command, as they would have typed `brew`. An install nobody at the machine asked for needs
+more than this, and nothing in this amendment starts one.
+
+**Exact versions.** `rust-1.100.1` is for the repositories on this machine whose files pin that
+version, or the one `--repo` names. No repository pinning it is a refusal that says what they do pin.
+It is downloaded from its maker over HTTPS, checked against the SHA-256 the maker publishes, unpacked
+as this user without running anything of it, and renamed into place at `~/.latem/tools/rust-1.100.1`
+once it is whole. Rust comes with clippy, rustfmt and the targets its `rust-toolchain.toml` names. Then
+it is written down, as text, and the agent reads it on reload:
+
+```toml
+[repos.kist]
+tools = ["rust-1.100.1"]
+```
+
+A run of that repository on a native runner has the version's `bin` in front of its PATH, and no other
+run does. `$GITHUB_PATH` additions still come first, and a job that sets `PATH` replaces all of it
+(§13.3). A login shell needs one line more: `/etc/profile` on a Mac runs `path_helper`, which moves the
+system's directories and Homebrew's in front of what it is given, so the step puts the version's
+directory first again after the profile and before the script, on the script's own first line. The run's log
+says which versions it has, and which are written down and not there: that is no failure, since the
+job may install its own. One of each tool: a new one replaces the old in the list, and stays on disk.
+On a docker runner a job has what its image has, and `tools` does nothing.
+
+**The heartbeat, protocol 2.12.** `tools.have` is the listed tools this machine has, by the names
+above: `jdk-17` and `jdk-21`, `android-sdk` and `android-sdk-36`, and an exact version with the keys of
+its repositories. Names and never a path. It is the same notion as the commands': what a step's PATH
+finds and not what is installed somewhere, so latem.dev never offers what `setup apply` would call
+missing, except that it does not run the tool. `have` is `[]` on a machine that looked and has none, and
+`tools` is absent until it has looked. It explains, as `toolchains` does (A61): nothing routes on it.
+The agent sends it only to a control plane whose `hello` said 2.12. **Nothing in this amendment lets
+latem.dev start an install.** Whether it may is A124's question.
+
+**Older latem.** One from before this amendment refuses a config.toml with `tools` under a
+repository, as it refuses any key it does not know (§8). Going back means taking those lines out
+first. A machine that has no exact version has no such line.

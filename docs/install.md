@@ -164,6 +164,31 @@ that is already done, so it is safe to run again:
    restarts it when the config or the registration just changed.
 6. **doctor** — checks the result and names the fix for anything wrong.
 
+**With tools, in one command.** `--tools` installs what you name, and asks
+nothing about toolchains:
+
+```console
+$ latem setup --code BCDF-GHJK --tools node,go,ios-simulator
+…
+3/6 register
+…
+4/6 tools
+  ✓ Node           already here, 24.9.0
+  ✓ Go             brew install go  41s
+  ! iOS simulator  needs Xcode first  yours
+
+5/6 service
+…
+yours to do
+  1  iOS simulator
+       install Xcode from the App Store and open it once
+     then run:  latem setup apply ios-simulator
+```
+
+Nothing is installed before you approve the machine in the browser. Each tool
+is checked in a job's step, and one that fails does not stop setup, which then
+exits `1`. [Commands](commands.md#latem-setup-apply-tools-by-name) has the names.
+
 Then allow more repositories, see what of each this machine can run — read
 from GitHub, no checkout needed — and give them what their workflows read:
 

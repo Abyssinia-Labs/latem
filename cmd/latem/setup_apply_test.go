@@ -234,7 +234,7 @@ func TestSetupApply_RunsAnItemsCommands(t *testing.T) {
 	m.dirs["xcodegen"], m.dirs["ruby"] = "/nowhere", "/nowhere"
 	m.gives["brew install xcodegen"] = [2]string{"xcodegen", "/usr/local/bin"}
 
-	_, stderr, err := applyIn(t, dir, "xcodegen")
+	_, stderr, err := applyIn(t, dir, "xcodegen", "--kind", "xcode")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, stderr)
 	}
@@ -246,7 +246,7 @@ func TestSetupApply_RunsAnItemsCommands(t *testing.T) {
 
 	// ruby's install fails in this fake; what comes after is not tried.
 	m.dirs["xcodegen"] = "/nowhere"
-	_, stderr, err = applyIn(t, dir, "ruby", "xcodegen")
+	_, stderr, err = applyIn(t, dir, "ruby", "xcodegen", "--kind", "xcode")
 	if exitCode(err) != ExitFailure {
 		t.Fatalf("exit %d (%v)\n%s", exitCode(err), err, stderr)
 	}
@@ -264,7 +264,7 @@ func TestSetupApply_AProgramNotInstalled(t *testing.T) {
 	rec.machine.dirs["xcodegen"] = "/nowhere"
 	rec.machine.notInstalled["brew"] = true
 
-	_, stderr, err := applyIn(t, dir, "xcodegen")
+	_, stderr, err := applyIn(t, dir, "xcodegen", "--kind", "xcode")
 	if exitCode(err) != ExitFailure || len(rec.machine.installs) != 0 ||
 		!strings.Contains(stderr, "it needs brew, which is not installed") {
 		t.Errorf("exit %d, installs %q\n%s", exitCode(err), rec.machine.installs, stderr)
@@ -425,8 +425,8 @@ func TestSetupApply_UsageErrors(t *testing.T) {
 		args []string
 		want string
 	}{
-		{nil, "name an item by its id, or a kind with --kind"},
-		{[]string{"java-home", "jdk-home"}, "jdk-home is not an item here. The ids there are, by kind: ios: Xcode; android: java-home, android-home"},
+		{nil, "an item by its id, or a kind with --kind"},
+		{[]string{"java-home", "jdk-home"}, "Nor is it an item here. The ids there are, by kind: ios: Xcode; android: java-home, android-home"},
 		{[]string{"java-home", "--kind", "ios"}, "java-home is not an item here. The ids there are, by kind: ios: Xcode"},
 		{[]string{"--kind", "windows"}, "--kind windows: this machine's plan has no such kind. It has ios, android, linux"},
 	}

@@ -344,6 +344,11 @@ type Repo struct {
 	// github.com already says it, and only a URL that does not — a local
 	// path, another host — needs it written down. See [Repo.GitHubRepository].
 	GitHub string `toml:"github"`
+	// Tools are the exact versions this repository pins, as `latem setup
+	// apply` names them, "rust-1.100.1" (A125): kept under the config
+	// directory, and in front of the PATH of this repository's steps on a
+	// native runner. One version of each tool.
+	Tools []string `toml:"tools"`
 	// Vars is what a workflow reads as ${{ vars.NAME }}: values, not
 	// secrets, so they may appear in a compiled job and in its log (A50).
 	Vars map[string]string `toml:"vars"`

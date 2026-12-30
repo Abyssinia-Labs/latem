@@ -47,6 +47,12 @@ type Toolchains struct {
 	AndroidLicensed      bool
 	// Tools is each probed command, and whether a step's PATH finds it.
 	Tools map[string]bool
+	// StepTools is where a step's PATH alone finds each of them, for the ones
+	// it does: a Bun in ~/.bun/bin is installed, and no step finds it (A125).
+	StepTools map[string]string
+	// LineTools reports that a Mac has a developer directory, Xcode's or the
+	// Command Line Tools'. Without one /usr/bin/python3 only offers them.
+	LineTools bool
 	// PasswordlessSudo reports whether `sudo -n true` succeeds.
 	PasswordlessSudo bool
 }
@@ -160,7 +166,7 @@ var toolchainTools = []string{
 // service's, not this shell's, since a command typed here inherits a login
 // profile the agent never reads.
 func (s *System) Toolchains(ctx context.Context, stepPath string) Toolchains {
-	t := Toolchains{Host: s.Host(), Tools: map[string]bool{}}
+	t := Toolchains{Host: s.Host(), Tools: map[string]bool{}, StepTools: map[string]string{}}
 	// Where the tools that install themselves for one user put their
 	// binaries. A job's own script commonly puts these on its PATH, as
 	// GitHub's images do: a tool there is installed, if not on the
@@ -170,14 +176,18 @@ func (s *System) Toolchains(ctx context.Context, stepPath string) Toolchains {
 		filepath.Join(s.home, ".local", "bin"), filepath.Join(s.home, "go", "bin"),
 	}, string(filepath.ListSeparator))
 	for _, name := range toolchainTools {
-		t.Tools[name] = lookIn(name, stepPath) != "" || lookIn(name, userBins) != ""
+		if at := lookIn(name, stepPath); at != "" {
+			t.StepTools[name] = at
+		}
+		t.Tools[name] = t.StepTools[name] != "" || lookIn(name, userBins) != ""
 	}
 	if s.IsMacOS() {
 		t.Xcodes = s.xcodeInstalls(ctx)
-		if len(t.Xcodes) > 0 {
+		if out, err := s.Exec(ctx, "xcode-select", "-p"); err == nil {
+			t.LineTools = true
 			// Only where there is an Xcode to select: with none, the gap is
 			// installing one.
-			if out, err := s.Exec(ctx, "xcode-select", "-p"); err == nil {
+			if len(t.Xcodes) > 0 {
 				t.DeveloperDir = firstLine(out)
 			}
 		}

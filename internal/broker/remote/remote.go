@@ -916,6 +916,14 @@ func (b *Broker) speaksReadiness() bool {
 	return versionAtLeast(b.peerVersion, 2, 5)
 }
 
+// speaksTools reports whether the control plane said 2.12, so takes a
+// heartbeat's tools (A125).
+func (b *Broker) speaksTools() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return versionAtLeast(b.peerVersion, 2, 12)
+}
+
 // healthForPeer is h without 2.2's toolchains, for a control plane that has
 // not said 2.2.
 func (b *Broker) healthForPeer(h protocol.MachineHealth) protocol.MachineHealth {
@@ -939,6 +947,10 @@ func (b *Broker) healthForPeer(h protocol.MachineHealth) protocol.MachineHealth 
 	// heartbeat over.
 	if !b.speaksReadiness() {
 		h.Readiness = nil
+	}
+	// And 2.12's tools.
+	if !b.speaksTools() {
+		h.Tools = nil
 	}
 	return h
 }

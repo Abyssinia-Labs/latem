@@ -217,6 +217,13 @@ type Spec struct {
 	// the runner that sets up a tool.
 	ToolCache string
 
+	// PathPrepend are host directories in front of the PATH of every step of
+	// the run: the exact versions its repository pins (A125). Only for an
+	// executor that runs on the host, and nothing to any other. A runner's
+	// own path_prepend comes behind them, and $GITHUB_PATH additions and a
+	// PATH the job sets in front.
+	PathPrepend []string
+
 	// Event is the event that started a workflow run, as JSON, written to
 	// a file named by $GITHUB_EVENT_PATH (A52). It is data: nothing reads it
 	// but a step that asks. Nil writes nothing and leaves the variable unset.

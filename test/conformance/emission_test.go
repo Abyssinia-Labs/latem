@@ -150,6 +150,12 @@ func TestConformance_AgentEmissions(t *testing.T) {
 			},
 			Unread: 1, Unclassified: 3,
 		},
+		// A125: which tools of latem's own list are here, by the names
+		// tools.json has, and whose an exact version is.
+		Tools: &protocol.Tools{Have: []protocol.Tool{
+			{Name: "bun"}, {Name: "jdk-17"}, {Name: "jdk-21"}, {Name: "android-sdk"}, {Name: "android-sdk-36"}, {Name: "docker"},
+			{Name: "rust-1.100.1", Repos: []string{"myapp"}},
+		}},
 	}); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
@@ -161,6 +167,8 @@ func TestConformance_AgentEmissions(t *testing.T) {
 	if err := b.Heartbeat(ctx, protocol.MachineHealth{
 		MachineID: "mac-mini-01", AgentVer: "0.4.1", OS: "linux", Arch: "amd64",
 		DiskFreeGB: 0, Draining: true,
+		// It looked and has none of the tools: `[]`, never null or absent.
+		Tools: &protocol.Tools{Have: []protocol.Tool{}},
 	}); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}

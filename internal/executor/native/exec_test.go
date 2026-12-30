@@ -956,3 +956,39 @@ func loginShellKeepsPathOrder(t *testing.T) bool {
 	probe := strings.Index(string(out), "/opt/latem-probe:")
 	return err == nil && tail != "" && probe >= 0 && probe < strings.LastIndex(string(out), tail)
 }
+
+// A125: the versions a repository pins are what its steps run, in GitHub's
+// shells and in §9's login shell, whose profile moves the system's and
+// Homebrew's directories in front of any PATH it is handed. What an earlier
+// step added still comes first, and a job that sets PATH has it as it set it.
+func TestExec_ProjectToolsComeFirst(t *testing.T) {
+	bin := t.TempDir()
+	for _, name := range []string{"ls", "latem-test-tool"} { // ls: one the system has too
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\necho ours\n"), 0o755); err != nil { //nolint:gosec // a test's own script
+			t.Fatal(err)
+		}
+	}
+	for _, shell := range []executor.Shell{executor.ShellLatem, executor.ShellGitHub, executor.ShellGitHubSh} {
+		env, _ := live(t, executor.Spec{RunID: "run-" + string(shell), PathPrepend: []string{bin}}, Options{PathPrepend: []string{"/opt/runners-own"}})
+		if code, out, errOut := run(t, env, executor.Step{Shell: shell, Run: "ls; latem-test-tool"}); code != 0 || out != "ours\nours\n" {
+			t.Errorf("shell %q: exit %d, %q %q", shell, code, out, errOut)
+		}
+		plain, _ := live(t, executor.Spec{RunID: "run-plain-" + string(shell)}, Options{})
+		_, want, _ := run(t, plain, executor.Step{Shell: shell, Run: "true\necho $LINENO"})
+		if _, out, _ := run(t, env, executor.Step{Shell: shell, Run: "true\necho $LINENO"}); out != want {
+			t.Errorf("shell %q: a script's second line is line %q, and %q without the versions", shell, out, want)
+		}
+		run(t, env, executor.Step{Shell: shell, Run: `echo /opt/added-by-a-step >> "$GITHUB_PATH"`})
+		if _, out, _ := run(t, env, executor.Step{Shell: shell, Run: `echo "$PATH"`}); !strings.HasPrefix(out, "/opt/added-by-a-step:"+bin+":") || !strings.Contains(out, "/opt/runners-own") {
+			t.Errorf("shell %q: PATH = %s", shell, out)
+		}
+	}
+
+	env, _ := live(t, executor.Spec{RunID: "run-own-path", PathPrepend: []string{bin}, Env: map[string]string{"PATH": "/usr/bin:/bin"}}, Options{})
+	if _, out, _ := run(t, env, executor.Step{Shell: executor.ShellGitHub, Run: `echo "$PATH"; ls /dev/null`}); out != "/usr/bin:/bin\n/dev/null\n" {
+		t.Errorf("a job's own PATH came out as %q", out)
+	}
+	if _, out, _ := run(t, env, executor.Step{Run: `ls /dev/null`}); out != "/dev/null\n" {
+		t.Errorf("a login step with its own PATH ran %q", out)
+	}
+}

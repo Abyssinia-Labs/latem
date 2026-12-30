@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -287,7 +288,7 @@ func (e *Executor) Prepare(_ context.Context, spec executor.Spec) (executor.Env,
 		summaryFile: filepath.Join(dir, SummaryFileName),
 		tempDir:     filepath.Join(dir, TempDirName),
 		toolCache:   spec.ToolCache,
-		runner:      runnerLayer(e.opts.Env, e.opts.PathPrepend, e.opts.DockerHost),
+		runner:      runnerLayer(e.opts.Env, slices.Concat(spec.PathPrepend, e.opts.PathPrepend), e.opts.DockerHost),
 		grace:       e.grace,
 		drain:       e.drain,
 		carried:     map[string]string{},

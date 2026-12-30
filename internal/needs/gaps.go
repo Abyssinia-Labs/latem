@@ -1,11 +1,11 @@
 package needs
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/Abyssinia-Labs/latem/internal/system"
+	"github.com/Abyssinia-Labs/latem/internal/tools"
 )
 
 // Gap is something a job needs that the runner it would run on does not have
@@ -40,20 +40,9 @@ func commandLines(argvs [][]string) []string {
 	return out
 }
 
-var plainWord = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
-
 // CommandLine renders argv as one line to type, quoting what a shell would
 // otherwise read: sdkmanager "platforms;android-36".
-func CommandLine(argv []string) string {
-	words := make([]string, len(argv))
-	for i, a := range argv {
-		words[i] = a
-		if !plainWord.MatchString(a) {
-			words[i] = `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`, "`", "\\`").Replace(a) + `"`
-		}
-	}
-	return strings.Join(words, " ")
-}
+func CommandLine(argv []string) string { return tools.CommandLine(argv) }
 
 // Executors, as a runner's config names them.
 const (
@@ -62,91 +51,48 @@ const (
 	ExecutorTart   = "tart"
 )
 
-// toolFixes is what installs a tool on a Mac, and on Linux, when there is one
-// command for it: an argv, or — where the only way is a pipe into a shell —
-// a line for a person.
-var toolFixes = map[string]struct {
-	tool       string
-	mac, linux []string
-	byHand     string
-}{
-	XcodeGen:  {tool: "xcodegen", mac: brew("xcodegen")},
-	CocoaPods: {tool: "pod", mac: brew("cocoapods")},
-	Fastlane:  {tool: "fastlane", mac: brew("fastlane")},
-	Bundler:   {tool: "bundle", mac: []string{"gem", "install", "bundler"}, linux: []string{"gem", "install", "bundler"}},
-	Ruby:      {tool: "ruby", mac: brew("ruby")},
-	Brew:      {tool: "brew", byHand: "install Homebrew, from https://brew.sh"},
-	Python:    {tool: "python3", mac: brew("python")},
-	Node:      {tool: "node", mac: brew("node")},
-	Bun:       {tool: "bun", mac: brew("oven-sh/bun/bun"), byHand: "curl -fsSL https://bun.sh/install | bash"},
-	Go:        {tool: "go", mac: brew("go")},
-	Rust:      {tool: "cargo", mac: brew("rust")},
+// bundlerPackages is Bundler in each Linux family's packages. It is not on
+// latem's own list (A125): it comes with a Ruby.
+var bundlerPackages = map[string]string{
+	system.FamilyArch: "ruby-bundler", system.FamilyDebian: "ruby-bundler", system.FamilyFedora: "rubygem-bundler",
 }
 
-func brew(args ...string) []string { return append([]string{"brew", "install"}, args...) }
-
-// packages names what installs a tool in each Linux family's packages.
-var packages = map[string]map[string]string{
-	Node:    {system.FamilyArch: "nodejs", system.FamilyDebian: "nodejs", system.FamilyFedora: "nodejs"},
-	Ruby:    {system.FamilyArch: "ruby", system.FamilyDebian: "ruby-full", system.FamilyFedora: "ruby"},
-	Bundler: {system.FamilyArch: "ruby-bundler", system.FamilyDebian: "ruby-bundler", system.FamilyFedora: "rubygem-bundler"},
-	Python:  {system.FamilyArch: "python", system.FamilyDebian: "python3", system.FamilyFedora: "python3"},
-	Go:      {system.FamilyArch: "go", system.FamilyDebian: "golang-go", system.FamilyFedora: "golang"},
-	Rust:    {system.FamilyArch: "rust", system.FamilyDebian: "cargo", system.FamilyFedora: "cargo"},
-	// Docker's own engine, under each family's name for it.
-	DockerDaemon: {system.FamilyArch: "docker", system.FamilyDebian: "docker.io", system.FamilyFedora: "moby-engine"},
-}
-
-// packageInstall is the command that installs pkg on a family, for a person
-// to type: it wants sudo.
-func packageInstall(family, pkg string) []string {
-	switch family {
-	case system.FamilyArch:
-		return []string{"sudo", "pacman", "-S", "--needed", pkg}
-	case system.FamilyDebian:
-		return []string{"sudo", "apt-get", "install", "-y", pkg}
-	case system.FamilyFedora:
-		return []string{"sudo", "dnf", "install", "-y", pkg}
+// gapOf is a gap closed by steps of latem's list.
+func gapOf(q Requirement, missing, have string, steps []tools.Step) Gap {
+	g := Gap{Requirement: q, Missing: missing, Have: have}
+	for _, s := range steps {
+		switch {
+		case len(s.Argv) > 0 && s.Person:
+			g.Yours = append(g.Yours, s.Argv)
+		case len(s.Argv) > 0:
+			g.Fix = append(g.Fix, s.Argv)
+		case s.Line != "":
+			g.Manual = append(g.Manual, s.Line)
+		}
+		if s.Words != "" {
+			g.Manual = append(g.Manual, s.Words)
+		}
 	}
-	return nil
+	return g
 }
 
 // InstallLine is the command that installs a requirement on host, for doctor
 // to say: a package on Linux, Homebrew on a Mac. "" when latem knows none.
 func InstallLine(host system.Host, key, version string) string {
-	if !host.Linux() {
-		switch key {
-		case JDK:
-			return CommandLine(brew("openjdk@" + version))
-		case Ruby:
-			return CommandLine(brew("ruby"))
-		}
+	t, ok := tools.ForNeed(key)
+	if !ok {
 		return ""
 	}
-	pkg := packages[key][host.Family]
-	if key == JDK {
-		pkg = jdkPackage(host.Family, version)
+	steps, _ := tools.Choice{Tool: t, Version: version}.Steps(host)
+	if len(steps) == 0 {
+		return ""
 	}
-	if argv := packageInstall(host.Family, pkg); pkg != "" && argv != nil {
-		return CommandLine(argv)
-	}
-	return ""
+	return CommandLine(steps[0].Argv)
 }
 
 // PackageLine is the line that installs a package a family calls name.
-func PackageLine(family, name string) string { return CommandLine(packageInstall(family, name)) }
-
-// jdkPackage names a JDK in a family's packages.
-func jdkPackage(family, major string) string {
-	switch family {
-	case system.FamilyArch:
-		return "jdk" + major + "-openjdk"
-	case system.FamilyDebian:
-		return "openjdk-" + major + "-jdk"
-	case system.FamilyFedora:
-		return "java-" + major + "-openjdk-devel"
-	}
-	return ""
+func PackageLine(family, name string) string {
+	return CommandLine(tools.PackageInstall(family, name))
 }
 
 // AndroidJDK is the JDK an Android job gets when it does not name one, which
@@ -189,7 +135,11 @@ func Gaps(r Report, t system.Toolchains, executor string) []Gap {
 	}
 	// The machine says, when it has been asked; a report's platform is what
 	// the job's labels hoped for.
-	linux := t.Host.Linux() || (t.Host.OS == "" && r.Platform == "Linux")
+	host := t.Host
+	if host.OS == "" && r.Platform == "Linux" {
+		host.OS = r.Platform
+	}
+	linux := host.Linux()
 	for _, q := range r.Requires {
 		switch q.Key {
 		case DockerDaemon:
@@ -229,20 +179,12 @@ func Gaps(r Report, t system.Toolchains, executor string) []Gap {
 				if len(t.JDKs) > 0 {
 					have = "JDK " + joinInts(t.JDKs)
 				}
-				v := strconv.Itoa(want)
 				if want == 0 {
-					v = strconv.Itoa(AndroidJDK)
+					want = AndroidJDK
 				}
-				g := Gap{Requirement: q, Missing: "JDK " + v, Have: have}
-				switch p := jdkPackage(t.Host.Family, v); {
-				case linux && p != "":
-					g.Yours = [][]string{packageInstall(t.Host.Family, p)}
-				case linux:
-					g.Manual = []string{"install JDK " + v + " with your distribution's package manager"}
-				default:
-					g.Fix = [][]string{brew("openjdk@" + v)}
-				}
-				gaps = append(gaps, g)
+				c := toolFor(JDK, strconv.Itoa(want))
+				steps, _ := c.Steps(host)
+				gaps = append(gaps, gapOf(q, c.Title(), have, steps))
 			}
 		case AndroidSDK:
 			gaps = append(gaps, androidGaps(q, t, linux)...)
@@ -253,11 +195,21 @@ func Gaps(r Report, t system.Toolchains, executor string) []Gap {
 			}
 		case DockerDaemon:
 			if !t.Tools["docker"] {
-				g := Gap{Requirement: q, Missing: "Docker", Manual: []string{"install Docker and start its daemon"}}
-				if argv := packageInstall(t.Host.Family, packages[q.Key][t.Host.Family]); argv != nil && linux {
-					g.Yours = [][]string{argv}
-				}
-				gaps = append(gaps, g)
+				steps, _ := toolFor(DockerDaemon, "").Steps(host)
+				gaps = append(gaps, gapOf(q, "Docker", "", steps))
+			}
+		case Bundler:
+			if t.Tools["bundle"] {
+				continue
+			}
+			if argv := tools.PackageInstall(host.Family, bundlerPackages[host.Family]); linux && argv != nil {
+				gaps = append(gaps, Gap{Requirement: q, Missing: "bundle", Yours: [][]string{argv}})
+				continue
+			}
+			add(q, "bundle", "", [][]string{{"gem", "install", "bundler"}})
+		case Brew:
+			if !t.Tools["brew"] {
+				add(q, "brew", "", nil, tools.Prerequisites()[0].Steps[0].Words)
 			}
 		case Sudo:
 			if !t.PasswordlessSudo {
@@ -265,25 +217,12 @@ func Gaps(r Report, t system.Toolchains, executor string) []Gap {
 					"the job runs sudo, and the agent has no terminal to type a password at")
 			}
 		default:
-			f, ok := toolFixes[q.Key]
-			if !ok || t.Tools[f.tool] {
+			tool, ok := tools.ForNeed(q.Key)
+			if !ok || t.Tools[tool.Command] {
 				continue
 			}
-			fix := f.mac
-			if linux {
-				fix = f.linux
-			}
-			argv := packageInstall(t.Host.Family, packages[q.Key][t.Host.Family])
-			switch {
-			case linux && argv != nil && packages[q.Key][t.Host.Family] != "":
-				gaps = append(gaps, Gap{Requirement: q, Missing: f.tool, Yours: [][]string{argv}})
-			case fix != nil:
-				add(q, f.tool, "", [][]string{fix})
-			case f.byHand != "":
-				add(q, f.tool, "", nil, f.byHand)
-			default:
-				add(q, f.tool, "", nil)
-			}
+			steps, _ := tools.Choice{Tool: tool}.Steps(host)
+			gaps = append(gaps, gapOf(q, tool.Command, "", steps))
 		}
 	}
 	return gaps
@@ -316,12 +255,12 @@ func androidGaps(q Requirement, t system.Toolchains, linux bool) []Gap {
 	licences := "accept the SDK's licences first, by hand: sdkmanager --licenses"
 	switch {
 	case t.AndroidSDK == "" && !linux:
-		return add(Gap{Missing: "an Android SDK", Fix: [][]string{brew("--cask", "android-commandlinetools")},
+		return add(Gap{Missing: "an Android SDK", Fix: [][]string{sdkSteps(system.Host{OS: "macOS"})},
 			Manual: []string{"or install the SDK with Android Studio, and set ANDROID_HOME for the agent"}})
 	case t.AndroidSDK == "" || (linux && t.SDKManager == "" && !t.Tools["sdkmanager"]):
 		// No package gives this on every distribution, and the ones that do
 		// put it where only root can install into it.
-		return add(Gap{Missing: "the Android command-line tools", Fix: [][]string{{"latem", "setup", "android-sdk"}}})
+		return add(Gap{Missing: "the Android command-line tools", Fix: [][]string{sdkSteps(system.Host{OS: "Linux"})}})
 	}
 	if t.SDKManager != "" {
 		sdkmanager := func(args ...string) []string {
@@ -364,6 +303,19 @@ func androidGaps(q Requirement, t system.Toolchains, linux bool) []Gap {
 			Manual: []string{licences}})
 	}
 	return nil
+}
+
+// toolFor is the tool of latem's list that meets key, which has one.
+func toolFor(key, version string) tools.Choice {
+	t, _ := tools.ForNeed(key)
+	return tools.Choice{Tool: t, Version: version}
+}
+
+// sdkSteps is what puts the command-line tools on host, the first step of the
+// SDK's: the rest depends on what is there, which androidGaps reads.
+func sdkSteps(host system.Host) []string {
+	steps, _ := toolFor(AndroidSDK, "").Steps(host)
+	return steps[0].Argv
 }
 
 func xcodeName(version string) string {

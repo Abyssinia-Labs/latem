@@ -87,6 +87,12 @@ first in each scope, so a value set once in the vault reaches every machine
 that reads it (A96); see
 [Variables](secrets.md#variables) for moving them there.
 
+**`tools` under a repository are exact versions only its jobs have**, on a
+native runner: `latem setup apply rust-1.100.1` downloads the version to
+`~/.latem/tools` and writes `tools = ["rust-1.100.1"]` for each repository whose
+files pin it. They come before the machine's own on the job's PATH. An older
+latem than this refuses the key, so take the line out before going back to one.
+
 **Edit `config.toml` by hand for anything else**, then tell the running
 agent, or the edit does nothing:
 
@@ -100,7 +106,7 @@ be fatal at load rather than forty minutes into somebody's build, and until it
 re-reads the file it is running what it loaded — so a repo you have just added
 is still `E_UNKNOWN_REPO` to a run. `service reload` checks the file first,
 sends nothing if it does not load, and prints what the agent applied: repos
-(with their refs, vars and environments), `[label_aliases]`, `[actions]` and
+(with their refs, vars, environments and tools), `[label_aliases]`, `[actions]` and
 `log_retention`. Anything else it read — a `[[runner]]` above all — is listed
 as needing `latem service restart`. A file that fails to load is refused and
 the agent keeps the config it had.
