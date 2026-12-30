@@ -229,19 +229,22 @@ func (b *Broker) onConnect(ctx context.Context) error {
 		return err
 	}
 	b.mu.Lock()
-	h, has := b.health, b.hasHB
+	has := b.hasHB
 	b.mu.Unlock()
 
 	b.log.Info("connected to the control plane", "url", b.url, "machine_id", b.MachineID())
 
+	// Without one, an agent that has just started is about to send its first.
 	if has {
 		// Publishing the last known health immediately means a machine that was
 		// away for ten minutes is current the moment it returns, rather than
 		// looking idle until the next fifteen-second beat.
-		h = b.healthForPeer(h)
-		if err := b.send(ctx, frame{Kind: kindHeartbeat, Heartbeat: &h}); err != nil {
+		if err := b.sendHealth(ctx); err != nil {
 			return err
 		}
+	}
+	if err := b.awaitTurn(ctx, kindUpdate); err != nil {
+		return err
 	}
 
 	b.replayReports(ctx)
@@ -509,7 +512,7 @@ func (b *Broker) redeliverEnds(ctx context.Context) {
 // refusal is an answer (A119) and comes back wrapping [errRefused]; anything
 // else that fails is no answer, and the transition is still owed.
 func (b *Broker) reportOnce(ctx context.Context, runID string, u protocol.Update) error {
-	ack, err := b.request(ctx, frame{Kind: kindUpdate, Update: &updateFrame{RunID: runID, Update: b.updateForPeer(u)}})
+	ack, err := b.sendUpdate(ctx, runID, u)
 	if err != nil {
 		return err
 	}
@@ -586,6 +589,7 @@ func (b *Broker) handleHello(h helloFrame) {
 	}
 	b.mu.Lock()
 	b.peerVersion = h.Version
+	closeOnce(b.heard)
 	// Only the live connection's reader dispatches, and a session ends before
 	// the next one opens, so this hello is the current connection's.
 	b.sessionVersion = h.Version
@@ -733,32 +737,48 @@ func (b *Broker) send(ctx context.Context, f frame) error {
 // it: a frame is never abandoned halfway, and none goes out after its caller
 // was told it did not.
 func (b *Broker) sendOnSession(ctx context.Context, session <-chan struct{}, f frame) error {
-	data, err := encode(f)
-	if err != nil {
-		return err
-	}
+	return b.sendBuilt(ctx, session, f.Kind, func(string) (frame, error) { return f, nil })
+}
 
+// sendBuilt is [Broker.sendOnSession] for a frame that is made once it has the
+// link to itself, from the version that the connection it goes out on has
+// said, "" while it has said none (A132). build may read and may not wait.
+func (b *Broker) sendBuilt(
+	ctx context.Context, session <-chan struct{}, kind frameKind, build func(version string) (frame, error),
+) error {
 	select {
 	case b.writer <- struct{}{}:
 	case <-ctx.Done():
-		return fmt.Errorf("remote: writing %s frame: %w", f.Kind, ctx.Err())
+		return fmt.Errorf("remote: writing %s frame: %w", kind, ctx.Err())
 	}
 	defer func() { <-b.writer }()
 	// A select picks at random between cases that are both ready, so the
 	// writer may have been taken for a caller that had already given up.
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("remote: writing %s frame: %w", f.Kind, err)
+		return fmt.Errorf("remote: writing %s frame: %w", kind, err)
 	}
 
 	b.mu.Lock()
-	conn, live, revoked := b.conn, b.live, b.revoked
+	conn, live, revoked, version := b.conn, b.live, b.revoked, b.sessionVersion
 	current := session == nil || session == (<-chan struct{})(b.session)
+	turn, resumed, beaten := b.turn(kind), b.resumed, b.beaten
 	b.mu.Unlock()
 	switch {
 	case revoked:
 		return ErrRevoked
 	case conn == nil, !current:
 		return ErrDisconnected
+	case turn != nil:
+		// The connection it waited for has been replaced, and this one is new.
+		return fmt.Errorf("%w: the connection was replaced, and a %s frame has to wait on the new one", ErrDisconnected, kind)
+	}
+	f, err := build(version)
+	if err != nil {
+		return err
+	}
+	data, err := encode(f)
+	if err != nil {
+		return err
 	}
 
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), b.silence)
@@ -767,9 +787,17 @@ func (b *Broker) sendOnSession(ctx context.Context, session <-chan struct{}, f f
 		if wctx.Err() != nil {
 			b.giveUp(conn, live,
 				fmt.Sprintf("could not write a frame to the control plane in %s, reconnecting", b.silence),
-				"kind", f.Kind)
+				"kind", kind)
 		}
-		return fmt.Errorf("remote: writing %s frame: %w", f.Kind, err)
+		return fmt.Errorf("remote: writing %s frame: %w", kind, err)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch kind {
+	case kindResume:
+		closeOnce(resumed)
+	case kindHeartbeat:
+		closeOnce(beaten)
 	}
 	return nil
 }
@@ -792,6 +820,13 @@ func (b *Broker) request(ctx context.Context, f frame) (protocol.Ack, error) {
 // replaced since, the waiter's session has ended and the call fails as a
 // dropped link does, rather than sending on a connection nobody asked.
 func (b *Broker) requestIf(ctx context.Context, f frame, speaks func(string) bool) (protocol.Ack, error) {
+	return b.requestBuilt(ctx, f.Kind, func(string) (frame, error) { return f, nil }, speaks)
+}
+
+// requestBuilt is [Broker.requestIf] for a frame that [Broker.sendBuilt] makes.
+func (b *Broker) requestBuilt(
+	ctx context.Context, kind frameKind, build func(version string) (frame, error), speaks func(string) bool,
+) (protocol.Ack, error) {
 	ch := make(chan protocol.Ack, 1)
 	w := &waiter{ch: ch, speaks: speaks}
 	id, session, err := b.register(w)
@@ -799,13 +834,19 @@ func (b *Broker) requestIf(ctx context.Context, f frame, speaks func(string) boo
 		return protocol.Ack{}, err
 	}
 	defer b.forget(id)
-
-	f.ID = id
-	if speaks != nil {
-		err = b.sendOnSession(ctx, session, f)
-	} else {
-		err = b.send(ctx, f)
+	if err := b.awaitTurn(ctx, kind); err != nil {
+		return protocol.Ack{}, err
 	}
+
+	held := session
+	if speaks == nil {
+		held = nil // on whichever connection there is
+	}
+	err = b.sendBuilt(ctx, held, kind, func(version string) (frame, error) {
+		f, err := build(version)
+		f.ID = id
+		return f, err
+	})
 	if err != nil {
 		return protocol.Ack{}, err
 	}
@@ -818,7 +859,7 @@ func (b *Broker) requestIf(ctx context.Context, f frame, speaks func(string) boo
 	case <-session:
 		return protocol.Ack{}, ErrDisconnected
 	case <-timer.C:
-		return protocol.Ack{}, fmt.Errorf("remote: the control plane did not answer a %s frame within %s", f.Kind, b.reqTimeout)
+		return protocol.Ack{}, fmt.Errorf("remote: the control plane did not answer a %s frame within %s", kind, b.reqTimeout)
 	case <-ctx.Done():
 		return protocol.Ack{}, ctx.Err()
 	case <-b.done:
@@ -894,6 +935,32 @@ func (b *Broker) openSession(conn *websocket.Conn, live *liveness) {
 	// which the resume in onConnect relies on; a gate that must hold for this
 	// connection reads sessionVersion instead.
 	b.sessionVersion = ""
+	// Its hello has a while to come. After that it is taken for one that says
+	// none, until it does.
+	heard := make(chan struct{})
+	b.heard = heard
+	b.resumed, b.beaten = make(chan struct{}), make(chan struct{})
+	time.AfterFunc(b.helloWait, func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		closeOnce(heard)
+	})
+}
+
+// closeOnce closes a channel that b.mu guards, unless it is closed.
+func closeOnce(ch chan struct{}) {
+	if !isClosed(ch) {
+		close(ch)
+	}
+}
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 // closeSession drops the connection and releases every waiter on it.

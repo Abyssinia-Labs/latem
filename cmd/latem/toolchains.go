@@ -560,36 +560,36 @@ func configureInstall(out io.Writer, cfg *config.Config, r *config.Runner, argv 
 // env, and returns the lines it wrote. A name the env already sets otherwise
 // is its owner's: left as it is, and returned in kept (A60).
 func wireRunner(cfg *config.Config, r *config.Runner, prepend []string, env map[string]string) (lines, kept []string, err error) {
-	list := slices.Clone(r.NativePathPrepend())
-	for _, dir := range prepend {
-		if !slices.Contains(list, dir) {
-			list = append(list, dir)
+	_, err = editConfigNow(cfg.Paths, func(body string, now *config.Config) (string, error) {
+		cur, ok := now.Runner(r.Name)
+		if !ok {
+			return "", fmt.Errorf("config.toml has no runner %q", r.Name)
 		}
-	}
-	var set []string
-	for _, k := range sortedStrings(env) {
-		switch r.NativeEnv()[k] {
-		case env[k]:
-		case "":
-			set = append(set, k)
-		default:
-			kept = append(kept, k)
+		list := slices.Clone(cur.NativePathPrepend())
+		for _, dir := range prepend {
+			if !slices.Contains(list, dir) {
+				list = append(list, dir)
+			}
 		}
-	}
-	if len(list) == len(r.NativePathPrepend()) && len(set) == 0 {
-		return nil, kept, nil
-	}
-	_, err = editConfig(cfg.Paths, func(body string) (string, error) {
-		lines = nil
+		var set []string
+		for _, k := range sortedStrings(env) {
+			switch cur.NativeEnv()[k] {
+			case env[k]:
+			case "":
+				set = append(set, k)
+			default:
+				kept = append(kept, k)
+			}
+		}
 		var err error
-		if len(list) > len(r.NativePathPrepend()) {
-			if body, err = setRunnerKey(body, cfg, r.Name, []string{"native"}, "path_prepend", tomlStringList(list)); err != nil {
+		if len(list) > len(cur.NativePathPrepend()) {
+			if body, err = setRunnerKey(body, now, r.Name, []string{"native"}, "path_prepend", tomlStringList(list)); err != nil {
 				return "", err
 			}
 			lines = append(lines, "path_prepend = "+tomlStringList(list))
 		}
 		for _, k := range set {
-			if body, err = setRunnerKey(body, cfg, r.Name, []string{"native", "env"}, k, tomlString(env[k])); err != nil {
+			if body, err = setRunnerKey(body, now, r.Name, []string{"native", "env"}, k, tomlString(env[k])); err != nil {
 				return "", err
 			}
 			lines = append(lines, k+" = "+tomlString(env[k]))

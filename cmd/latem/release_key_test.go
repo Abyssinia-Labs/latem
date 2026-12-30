@@ -43,7 +43,7 @@ func TestReleaseKey_APersonPinsItAtATerminalAfterComparingTheFingerprint(t *test
 		t.Fatalf("%v\n%s\n%s", err, screen, stderr)
 	}
 	lacks(t, screen, "fingerprint  "+shown, "https://gatherd.dev", "Copy its public key from Gatherd")
-	lacks(t, stderr, "pinned "+shown, "no repository has release_refs yet")
+	lacks(t, stderr, "pinned "+shown, "no repository needs a release yet")
 	if got, want := loadConfigIn(t, dir).ReleaseKey, (config.ReleaseKey{PublicKey: key, Origin: release.DefaultOrigin}); got != want {
 		t.Errorf("release_key = %+v, want %+v", got, want)
 	}
@@ -71,6 +71,32 @@ func TestReleaseKey_APersonPinsItAtATerminalAfterComparingTheFingerprint(t *test
 	lacks(t, screen, "replaces     "+shown)
 	if n := strings.Count(readConfigFile(t, dir), "[release_key]"); n != 1 {
 		t.Errorf("%d [release_key] tables", n)
+	}
+}
+
+// The question names the key that this one replaces, so it is about no other.
+func TestReleaseKey_ReplacesOnlyTheOneItShowed(t *testing.T) {
+	dir := configDirWith(t, baseConfig)
+	noAgentRunning(t)
+	key, during := releasetest.New(t).PublicKey(), baseConfig+pinnedKey(t)
+	s := pinning(key, fingerprintOf(t, key)[:4])
+	// The first question comes after the config was read.
+	s.meanwhile = func() { writeConfigFile(t, dir, during) }
+	if _, _, err := atTerminal(t, s, "release-key", "set", "--config-dir", dir); err == nil || readConfigFile(t, dir) != during {
+		t.Errorf("another one was pinned meanwhile: %v\n%s", err, readConfigFile(t, dir))
+	}
+}
+
+// It says that the key is pinned only of the file as it is once the key was
+// given.
+func TestReleaseKey_IsNotPinnedAlreadyOnceItWasRemoved(t *testing.T) {
+	key := releasetest.New(t).PublicKey()
+	dir := configDirWith(t, baseConfig+"\n[release_key]\npublic_key = \""+key+"\"\norigin = \""+release.DefaultOrigin+"\"\n")
+	noAgentRunning(t)
+	s := terminalSession{prompt: askedForKey, answer: key, meanwhile: func() { writeConfigFile(t, dir, baseConfig) }}
+	_, stderr, err := atTerminal(t, s, "release-key", "set", "--config-dir", dir)
+	if err == nil || !strings.Contains(err.Error(), "nothing was pinned") || strings.Contains(stderr, "pinned already") || readConfigFile(t, dir) != baseConfig {
+		t.Errorf("%v\n%s", err, stderr)
 	}
 }
 

@@ -64,6 +64,10 @@ Among the checks worth knowing about:
   with `release_refs`: a pinned passkey, the repository's name on GitHub, a docker
   runner. It shows the passkey's fingerprint, to compare with Gatherd's, and warns when a
   pattern takes in a branch such as `main`.
+- **The same for environments only you deploy to** (`repo.<key>.release_environments`, A132), and
+  what an earlier job may have left running because its clean-up failed. The agent looks again
+  every minute. When its runner can't answer any more, look yourself, and then:
+  `latem repo release-environments <owner/name> --close`.
 - **Clock skew against the broker**, because token validation fails
   confusingly otherwise. A release is refused on a clock that is off as well.
 - **Whether an App Store Connect credential set agrees with itself**, under
@@ -71,7 +75,9 @@ Among the checks worth knowing about:
   key that signs the token, and whether Apple accepts it. Every way of getting
   that wrong produces the same 401 from `fastlane pilot upload`, two minutes
   in, after a full archive and export. Verified on a laptop holding four
-  `AuthKey_*.p8` files, all valid, one of them the right one.
+  `AuthKey_*.p8` files, all valid, one of them the right one. When the machine's own set is
+  incomplete, a repository's jobs may still have all three. The check says for which repository and
+  environment, and fails when no job gets the whole set.
 - **Whether the vault's service answers**, when `[secrets] vault = true`,
   and which configured repositories this machine holds no collection for, by
   name: checks `vault.service`, `vault.collections` and
@@ -89,6 +95,12 @@ Among the checks worth knowing about:
   schemes to `xcuserdata/` by default and nobody commits that, so this works on
   every developer's machine and fails on every runner — where every run is a
   fresh clone.
+
+- **Stored secrets that no job is given** (A131), because the name they are
+  stored under can be read as two different ones, each with the command that
+  renames it. Silent when there is none, and only names are read. A name that
+  is in order by itself, and not what a workflow means by it, is
+  `latem workflows check`'s to find. See [Where secret values live](secrets.md).
 
 `latem doctor --secrets` also resolves every locally-known secret name — names
 only, never values — and warns about any short enough that the redactor will

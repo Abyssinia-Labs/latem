@@ -65,6 +65,7 @@ import (
 	"maps"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -79,6 +80,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/idtoken"
 	"github.com/Abyssinia-Labs/latem/internal/install"
 	"github.com/Abyssinia-Labs/latem/internal/metrics"
+	"github.com/Abyssinia-Labs/latem/internal/release"
 	"github.com/Abyssinia-Labs/latem/internal/repovars"
 	"github.com/Abyssinia-Labs/latem/internal/run"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
@@ -96,6 +98,12 @@ const (
 	// DefaultHeartbeatInterval is §20's fifteen seconds. A control plane marks
 	// a machine offline after three missed beats.
 	DefaultHeartbeatInterval = 15 * time.Second
+	// DefaultReleasesInterval is how often a run that waits with a release is
+	// looked at, to end it with the release's hour, and
+	// DefaultCleanupsInterval how often a runner is asked about what a run may
+	// have left running (A132).
+	DefaultReleasesInterval = 5 * time.Second
+	DefaultCleanupsInterval = time.Minute
 
 	// DefaultPreflightInterval is §20's rolling check. Five minutes is long
 	// enough that probing Docker is free and short enough that a daemon
@@ -235,6 +243,8 @@ type Options struct {
 
 	// Intervals. Zero takes the corresponding Default above.
 	HeartbeatInterval   time.Duration
+	ReleasesInterval    time.Duration
+	CleanupsInterval    time.Duration
 	PreflightInterval   time.Duration
 	MaintenanceInterval time.Duration
 	ToolchainsInterval  time.Duration
@@ -262,9 +272,13 @@ type Agent struct {
 	log     *slog.Logger
 	version string
 	now     func() time.Time
-	opts    Options
+	// began is when this agent began, by that clock (A132).
+	began func() time.Time
+	opts  Options
 
 	heartbeatEvery   time.Duration
+	releasesEvery    time.Duration
+	cleanupsEvery    time.Duration
 	preflightEvery   time.Duration
 	maintenanceEvery time.Duration
 	claimEvery       time.Duration
@@ -313,6 +327,10 @@ type Agent struct {
 	// draining is a decision to stop for good, and this is a pause that has to
 	// end even when the thing it was waiting for failed (§20, selfupdate.go).
 	paused atomic.Bool
+
+	// beat asks for a heartbeat now, for a change that a control plane should
+	// not be fifteen seconds behind on.
+	beat chan struct{}
 
 	// wake is the doorbell: a run command arriving on a broker nudges the pool
 	// rather than handing it the work, because the work is already in sqlite.
@@ -382,8 +400,12 @@ func New(opts Options) (*Agent, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
+	began := release.Started()
 	if opts.Now == nil {
 		opts.Now = time.Now
+	} else {
+		at := opts.Now() // a test's clock has no monotonic half
+		began = func() time.Time { return at }
 	}
 	if opts.NewExecutor == nil {
 		opts.NewExecutor = ExecutorsFor(opts.Config)
@@ -404,6 +426,10 @@ func New(opts Options) (*Agent, error) {
 		now:              opts.Now,
 		opts:             opts,
 		heartbeatEvery:   orDuration(opts.HeartbeatInterval, DefaultHeartbeatInterval),
+		releasesEvery:    orDuration(opts.ReleasesInterval, DefaultReleasesInterval),
+		cleanupsEvery:    orDuration(opts.CleanupsInterval, DefaultCleanupsInterval),
+		began:            began,
+		beat:             make(chan struct{}, 1),
 		preflightEvery:   orDuration(opts.PreflightInterval, DefaultPreflightInterval),
 		maintenanceEvery: orDuration(opts.MaintenanceInterval, DefaultMaintenanceInterval),
 		toolchainsEvery:  orDuration(opts.ToolchainsInterval, DefaultToolchainsInterval),
@@ -483,6 +509,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.spawn(&wg, func() { a.watchLoop(workCtx) })
 	a.spawn(&wg, func() { a.updateLoop(workCtx) })
 	a.spawn(&wg, func() { a.homebrewLoop(workCtx) })
+	a.spawn(&wg, func() { a.releasesLoop(workCtx) })
+	a.spawn(&wg, func() { a.cleanupsLoop(workCtx) })
 
 	pool := a.startPool(workCtx)
 	a.startReloads()
@@ -780,12 +808,16 @@ func (a *Agent) health(ctx context.Context) protocol.MachineHealth {
 	// which is how an event on GitHub finds the machines that can plan it.
 	cfg := a.current()
 	repos := cfg.Repos
+	locked := a.lockedEnvironments(ctx, cfg)
 	for _, key := range slices.Sorted(maps.Keys(repos)) {
 		info := protocol.RepoInfo{
 			Key: key, Vars: a.heartbeatVars(key, repos[key]), ReleaseRefs: repos[key].ReleaseRefs,
 		}
 		if slug, ok := repos[key].GitHubRepository(); ok {
 			info.GitHub = slug
+			// A132: by the name, so another key of the repository has them too.
+			// Sent only to a control plane that says 2.17.
+			info.ReleaseEnvironments = locked[strings.ToLower(slug)]
 		}
 		h.Repos = append(h.Repos, info)
 	}
@@ -835,6 +867,10 @@ func (a *Agent) heartbeatLoop(ctx context.Context) {
 			// Heartbeats continue while draining, with Draining set: a machine
 			// that stops beating and a machine that is shutting down have to
 			// look different to whoever is watching (§20).
+			hctx, cancel := context.WithTimeout(ctx, a.heartbeatEvery)
+			a.publishHealth(hctx)
+			cancel()
+		case <-a.beat:
 			hctx, cancel := context.WithTimeout(ctx, a.heartbeatEvery)
 			a.publishHealth(hctx)
 			cancel()

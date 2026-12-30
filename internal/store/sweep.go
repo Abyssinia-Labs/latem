@@ -31,7 +31,8 @@ var sweepSQL = `
 	       error_code = CASE state WHEN ? THEN ? ELSE ? END,
 	       error_message = CASE state WHEN ? THEN ? ELSE ? END,
 	       finished_at = ?,
-	       expires_at = NULL
+	       expires_at = NULL,
+	       began = 0
 	 WHERE ` + waitingPredicate + `
 	   AND expires_at IS NOT NULL
 	   AND expires_at <= ?

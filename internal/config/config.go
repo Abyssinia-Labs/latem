@@ -346,6 +346,12 @@ type Repo struct {
 	// It wins over AllowedRefs. A person sets it at the machine's terminal,
 	// with `latem repo release-refs`.
 	ReleaseRefs []string `toml:"release_refs"`
+	// ReleaseEnvironments are the environments that no job deploys to without
+	// its owner's release, whichever ref it is on and whoever sent it (A132).
+	// Another entry of the same repository on GitHub is held to it too: see
+	// [Config.ReleaseEnvironmentsOf]. A person sets it at the machine's
+	// terminal, with `latem repo release-environments`.
+	ReleaseEnvironments []string `toml:"release_environments"`
 	// RequireApprovalOtherwise sends a non-matching ref to awaiting_approval.
 	// The false default is the safe one: a non-matching ref is rejected
 	// outright rather than queued for someone to rubber-stamp.

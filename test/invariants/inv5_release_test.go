@@ -69,7 +69,10 @@ func TestINV5_AControlPlaneCarriesAReleaseAndCannotMakeOne(t *testing.T) {
 	git(t, m.repo, "checkout", "-q", "main")
 
 	file := sha256.Sum256([]byte(shipWorkflow))
-	intent := releasetest.NewIntent(time.Now()).With("machineId", "mch_invariants").With("ref", "refs/heads/fix-1").
+	// Shown by a clock 90 seconds ahead of this machine's, which it allows for:
+	// the agent has only just started, and a release from before it had run for
+	// a minute counts for nothing (A132).
+	intent := releasetest.NewIntent(time.Now().Add(90*time.Second)).With("machineId", "mch_invariants").With("ref", "refs/heads/fix-1").
 		With("sha", sha).With("workflowPath", shipPath).With("workflowSha256", hex.EncodeToString(file[:])).With("jobKey", "ship")
 
 	send := func(id, job string, r *protocol.Release) (protocol.RunState, protocol.ErrorCode, string) {

@@ -192,6 +192,14 @@ func (a *Agent) start(ctx context.Context) error {
 		a.log.Error("reconciliation did not complete; some resources may still be orphaned", "err", err)
 	}
 
+	// Which environments need a release, after the runs of the last agent are
+	// over and before one of this agent's begins. Without it this machine
+	// could not say since when, so it doesn't start (A132).
+	if err := a.db.SyncReleaseEnvironments(ctx, a.releaseList(a.cfg)); err != nil {
+		return wrapStartup("the environments that need a release", err)
+	}
+	a.endLateReleases(ctx)
+
 	a.startMetrics()
 	return nil
 }
@@ -335,6 +343,7 @@ func (a *Agent) buildOrchestrator() error {
 		Artifacts:    artifact.NewCollector(a.cfg.Paths.Artifacts),
 		Runners:      runners,
 		Now:          a.now,
+		Started:      a.began,
 		Toolchains:   a.toolchains.Load,
 		IDTokens:     a.idtokens,
 		Setups:       a.setupRuns(),
@@ -401,6 +410,7 @@ func (a *Agent) startRemoteBroker() error {
 		Setup:     a.acceptSetup,
 		QueueTTL:  a.queueTTL(),
 		LogMode:   remote.LogMode(a.cfg.Agent.RemoteLogs),
+		Clock:     func() (now, started time.Time) { return a.now(), a.began() },
 		Logger:    a.log,
 	})
 	if err != nil {

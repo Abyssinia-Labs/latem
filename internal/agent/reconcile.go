@@ -7,6 +7,7 @@ import (
 
 	"github.com/Abyssinia-Labs/latem/internal/broker"
 	"github.com/Abyssinia-Labs/latem/internal/executor"
+	"github.com/Abyssinia-Labs/latem/internal/store"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
@@ -58,9 +59,12 @@ func (r Reconciliation) Empty() bool {
 //
 // # The order matters
 //
-//  1. Interrupt the runs a crash left mid-flight. This must happen first,
-//     because it is what makes them terminal, and therefore what makes their
-//     containers and workspaces reapable in step 3.
+//  0. Write down which of the runs in flight may have left something running
+//     (A132). It goes before the run is over, so that this start may die too,
+//     and stays until its runner has said that nothing is left.
+//  1. Interrupt the runs a crash left mid-flight. This must happen before the
+//     reap, because it is what makes them terminal, and therefore what makes
+//     their containers and workspaces reapable in step 3.
 //  2. Sweep expired waiting runs (§11). An agent that was off for a week comes
 //     back to a queue full of runs nobody wants any more.
 //  3. Reap, with a liveness predicate read after steps 1 and 2, so a run this
@@ -135,6 +139,11 @@ func (a *Agent) interruptCrashed(ctx context.Context) ([]string, error) {
 	now := a.now()
 	for _, r := range rows {
 		if !crashed(r.State) {
+			continue
+		}
+		if err := a.recordCrashed(ctx, r); err != nil {
+			// Still in flight, and the next start's to do.
+			errs = append(errs, fmt.Errorf("agent: reconcile: %s: %w", r.ID, err))
 			continue
 		}
 		u := protocol.Update{
@@ -251,24 +260,34 @@ func (a *Agent) liveSet(ctx context.Context) (func(string) bool, error) {
 //
 // Every runner is asked, including unavailable ones, because a Docker daemon
 // that is unreachable now was reachable when it created the container and will
-// be again. A runner with no executor at all is skipped: there is nothing to
-// ask.
+// be again. A runner with no executor at all can't be asked.
+//
+// One that can't say that nothing is left is written down as open: whose runs
+// left what isn't known then, so it counts for every repository (A132).
 func (a *Agent) reapExecutors(ctx context.Context, live func(string) bool) ([]executor.Reaped, error) {
-	var (
-		all  []executor.Reaped
-		errs []error
-	)
+	open, err := a.db.OpenCleanups(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("agent: reconcile: %w", err)
+	}
+	open = over(open, live)
+	all, silent := a.askRunners(ctx, live, func(string) bool { return true })
+	var errs []error
 	for _, r := range a.runners {
-		if !r.usable() {
+		reason, ok := silent[r.name]
+		if !ok {
 			continue
 		}
-		reaped, err := r.ex.Reap(ctx, live)
-		all = append(all, reaped...)
-		if err != nil {
+		if r.usable() {
+			errs = append(errs, fmt.Errorf("agent: reaping runner %q: %w", r.name, reason))
+		}
+		if err := a.db.RecordCleanup(ctx, store.OpenCleanup{
+			RunID: store.RunnerCleanup(r.name), Runner: r.name, At: a.now(),
+			What: "runner " + r.name + " could not say what earlier jobs left: " + reason.Error(),
+		}); err != nil {
 			errs = append(errs, fmt.Errorf("agent: reaping runner %q: %w", r.name, err))
 		}
 	}
-	return all, errors.Join(errs...)
+	return all, errors.Join(append(errs, a.closeAnswered(ctx, open, silent))...)
 }
 
 // reapWorkspaces deletes the clones under work/ whose runs are finished.

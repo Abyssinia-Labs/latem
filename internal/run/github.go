@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/executor/docker"
 	"github.com/Abyssinia-Labs/latem/internal/repovars"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
@@ -26,13 +27,28 @@ const (
 // The config key is the fallback, which is what github.repository was before
 // A50: a repository reached by a local path has no owner/name to read, and
 // the key is still more use to a step than nothing. ok reports which one it is.
+//
+// It is what the config said as the run was let in: a run is one repository's
+// for as long as it goes, and a reload that gives its key another name doesn't
+// change whose (A132).
 func (x *execution) githubRepository() (slug string, ok bool) {
-	if r, found := x.o.config().Repos[x.req.Repo]; found {
-		if s, isGitHub := r.GitHubRepository(); isGitHub {
-			return s, true
-		}
+	if !x.named {
+		x.named = true
+		x.slug = gitHubName(x.o.config(), x.req.Repo)
 	}
-	return x.req.Repo, false
+	if x.slug == "" {
+		return x.req.Repo, false
+	}
+	return x.slug, true
+}
+
+// gitHubName is a config key's repository on GitHub, or "".
+func gitHubName(cfg *config.Config, key string) string {
+	if r := cfg.Repos[key]; r != nil {
+		slug, _ := r.GitHubRepository()
+		return slug
+	}
+	return ""
 }
 
 // refParts splits a fully-qualified ref into GitHub's ref_name and ref_type.

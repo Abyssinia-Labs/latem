@@ -129,6 +129,21 @@ func (c *Chain) ResolveFrom(ctx context.Context, name string) (Value, string, er
 	return c.ResolveInFrom(ctx, nil, name)
 }
 
+// ResolveStored asks the stores of flat names for one as it is stored,
+// whichever scope it is of: for `latem doctor`, which reads names off a
+// store. A job's secret is never looked up like this.
+func (c *Chain) ResolveStored(ctx context.Context, stored string) (Value, error) {
+	for _, p := range c.providers {
+		if _, scoped := p.(ScopedProvider); scoped {
+			continue
+		}
+		if v, _, err := resolveStored(ctx, p, stored); !errors.Is(err, ErrNotFound) {
+			return v, err
+		}
+	}
+	return nil, fmt.Errorf("secrets: no provider holds %s: %w", stored, ErrNotFound)
+}
+
 // ResolveIn returns name under scope's parts, a repository and then its
 // environment, from the first provider that holds it.
 func (c *Chain) ResolveIn(ctx context.Context, scope []string, name string) (Value, error) {
@@ -139,15 +154,14 @@ func (c *Chain) ResolveIn(ctx context.Context, scope []string, name string) (Val
 // ResolveInFrom is [Chain.ResolveIn] plus where the value was found.
 //
 // A [ScopedProvider] is asked with the scope's parts; every other provider
-// with [ScopedName]'s flat name. A scope that flattens into no usable name — a
-// repository key starting with a digit — is skipped by the flat providers
-// alone, since the scoped ones may still hold it.
+// with the flat name it is stored under ([StoredName]). A scope that flattens
+// into no usable name — a repository key starting with a digit — is skipped by
+// the flat providers alone, since the scoped ones may still hold it.
 func (c *Chain) ResolveInFrom(ctx context.Context, scope []string, name string) (Value, string, error) {
 	if err := validName(name); err != nil {
 		return nil, "", err
 	}
-	flat := ScopedName(name, scope...)
-	flatErr := validName(flat)
+	l := Lookup{Scope: scope, Name: name}
 	if len(c.providers) == 0 {
 		return nil, "", fmt.Errorf("secrets: no providers configured: %w", ErrNotFound)
 	}
@@ -157,22 +171,9 @@ func (c *Chain) ResolveInFrom(ctx context.Context, scope []string, name string) 
 		if err := ctx.Err(); err != nil {
 			return nil, "", err
 		}
-		var (
-			v   Value
-			err error
-		)
-		sp, scoped := p.(ScopedProvider)
-		switch {
-		case scoped:
-			v, err = sp.ResolveIn(ctx, scope, name)
-		case flatErr != nil:
-			err = fmt.Errorf("%s: %w: %w", p.Name(), flatErr, ErrNotFound)
-		default:
-			v, err = p.Resolve(ctx, flat)
-		}
+		v, source, err := resolveLookup(ctx, p, l)
 		switch {
 		case err == nil:
-			source := p.Name()
 			if l, ok := p.(locator); ok && len(scope) > 0 {
 				if where := l.Where(scope, name); where != "" {
 					source += " as " + where
@@ -189,7 +190,7 @@ func (c *Chain) ResolveInFrom(ctx context.Context, scope []string, name string) 
 			return nil, p.Name(), err
 		}
 	}
-	return nil, "", fmt.Errorf("secrets: no provider holds %s: %w (%w)", flat, ErrNotFound, misses)
+	return nil, "", fmt.Errorf("secrets: no provider holds %s: %w (%w)", l, ErrNotFound, misses)
 }
 
 // Options configures the standard §15 chain.

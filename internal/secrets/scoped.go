@@ -3,7 +3,6 @@ package secrets
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/Abyssinia-Labs/latem/internal/logstream"
@@ -17,7 +16,9 @@ import (
 const ScopeSeparator = "__"
 
 // ScopedName is name under the given scope parts, each reduced to the
-// characters a secret name may hold. With no parts it is name itself.
+// characters a secret name may hold. With no parts it is name itself. It can
+// be the same for two of them; what a store holds a value under is
+// [StoredName].
 func ScopedName(name string, parts ...string) string {
 	if len(parts) == 0 {
 		return name
@@ -40,14 +41,14 @@ func ScopedName(name string, parts ...string) string {
 
 // Lookup is one place a secret is looked for: Name under Scope's parts, a
 // repository and then its environment (A50). A store keyed by one flat name
-// reads it as [Lookup.String]; a [ScopedProvider] reads the parts.
+// holds it as [Lookup.String]; a [ScopedProvider] reads the parts.
 type Lookup struct {
 	Scope []string
 	Name  string
 }
 
 // String is the flat name the Keychain and secrets.env hold this under.
-func (l Lookup) String() string { return ScopedName(l.Name, l.Scope...) }
+func (l Lookup) String() string { return StoredName(l.Name, l.Scope...) }
 
 // LookupNames is each lookup's flat name, for a log line saying what was
 // tried.
@@ -177,9 +178,7 @@ func ResolveAs(
 }
 
 // resolveLookup asks p for l: with its parts when p reads them, and otherwise
-// by the flat name. A scope whose parts make no usable flat name (a
-// repository key starting with a digit) is a miss for a flat store, not a
-// failure: the next, wider scope may still answer.
+// by the flat name it is stored under.
 func resolveLookup(ctx context.Context, p Provider, l Lookup) (Value, string, error) {
 	switch s := p.(type) {
 	case *Chain:
@@ -188,9 +187,5 @@ func resolveLookup(ctx context.Context, p Provider, l Lookup) (Value, string, er
 		v, err := s.ResolveIn(ctx, l.Scope, l.Name)
 		return v, p.Name(), err
 	}
-	flat := l.String()
-	if err := validName(flat); err != nil {
-		return nil, "", fmt.Errorf("%w: %w", err, ErrNotFound)
-	}
-	return resolveFrom(ctx, p, flat)
+	return resolveFlat(ctx, p, l)
 }

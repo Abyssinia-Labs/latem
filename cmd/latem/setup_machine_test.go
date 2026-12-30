@@ -116,6 +116,23 @@ func TestApplyChanges_RefusesARunnerItDoesNotHave(t *testing.T) {
 	}
 }
 
+// A person agreed to an alias for a label that had none.
+func TestApplyChanges_LeavesAnAliasThatIsThere(t *testing.T) {
+	dir := linuxMachine(t)
+	useConfigDir(t, dir)
+	alias := func(to string) []readiness.Change {
+		return []readiness.Change{{What: readiness.ChangeLabelAlias, Key: "big", Labels: []string{to}}}
+	}
+	for range 2 { // the same one again changes nothing
+		if err := applyChanges(alias("linux")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := applyChanges(alias("docker")); err == nil || !slices.Equal(loadConfigIn(t, dir).LabelAliases["big"], []string{"linux"}) {
+		t.Errorf("%v, and the alias is %q", err, loadConfigIn(t, dir).LabelAliases["big"])
+	}
+}
+
 // --json is the plan and nothing else, and it changes nothing: a script reads
 // it, and a person may run it to see.
 func TestSetup_JSONIsThePlanAndTouchesNothing(t *testing.T) {

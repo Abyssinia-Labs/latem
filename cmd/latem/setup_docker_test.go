@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Abyssinia-Labs/latem/internal/agent"
 	"github.com/Abyssinia-Labs/latem/internal/config"
@@ -352,6 +353,29 @@ func TestServiceInstall_CarriesAHandAddedDOCKER_HOSTToConfig(t *testing.T) {
 	out.Reset()
 	if err := carryDockerHost(sys, &out, false); err != nil || readConfigFile(t, dir) != before || out.Len() != 0 {
 		t.Errorf("a second carry: %v, %q", err, out.String())
+	}
+
+	// And one that another command writes while the install waits for its turn.
+	const theirs = "unix:///Users/me/.orbstack/run/docker.sock"
+	dir = macConfigDir(t, true)
+	global.configDir = dir
+	held, done := make(chan struct{}), make(chan error)
+	body := readConfigFile(t, dir)
+	go func() {
+		done <- changeConfig(config.DerivePaths(dir), func() error {
+			close(held)
+			time.Sleep(200 * time.Millisecond) // the install has read the config by then
+			writeConfigFile(t, dir, body+"\n[docker]\nhost = \""+theirs+"\"\n")
+			return nil
+		})
+	}()
+	<-held
+	err := carryDockerHost(sys, &out, false)
+	if herr := <-done; err != nil || herr != nil {
+		t.Fatal(err, herr)
+	}
+	if got := loadConfigIn(t, dir).Docker.Host; got != theirs || out.Len() != 0 {
+		t.Errorf("over another command's: [docker] host = %q\n%s", got, out.String())
 	}
 }
 

@@ -403,69 +403,43 @@ func (s *storeChecker) resolver() (secretResolver, error) {
 	if err != nil {
 		return nil, err
 	}
-	scopes := [][]string{nil}
-	if s.repoKey != "" {
-		scopes = [][]string{{s.repoKey}, nil}
-		if s.env != "" {
-			scopes = append([][]string{{s.repoKey, s.env}}, scopes...)
-		}
-	}
-	return scopedResolver{secretResolver: chain, scopes: scopes}, nil
+	return scopedResolver{secretResolver: chain, job: secrets.Reader{Repo: s.repoKey, Env: s.env}}, nil
 }
 
-// scopedResolver answers a bare name from the most specific scope that has it.
+// scopedResolver answers a bare name as a job of the repository gets it.
 type scopedResolver struct {
 	secretResolver
-	scopes [][]string
+	job secrets.Reader
 }
 
 func (r scopedResolver) Resolve(ctx context.Context, name string) (secrets.Value, error) {
-	scoped, _ := r.secretResolver.(secrets.ScopedProvider)
-	for _, scope := range r.scopes {
-		var (
-			value secrets.Value
-			err   error
-		)
-		if scoped != nil {
-			// The chain flattens the name for the stores that want it, and
-			// gives OpenVault the repository's own collection (A86).
-			value, err = scoped.ResolveIn(ctx, scope, name)
-		} else {
-			candidate := secrets.ScopedName(name, scope...)
-			if secrets.ValidName(candidate) != nil {
-				continue // a repository key no store can scope a name with
-			}
-			value, err = r.secretResolver.Resolve(ctx, candidate)
-		}
-		switch {
-		case errors.Is(err, secrets.ErrNotFound):
-			continue
-		case err != nil:
-			return nil, err
-		case len(value) == 0:
-			continue
-		}
-		return value, nil
+	value, found, err := r.job.Read(ctx, r.secretResolver, name)
+	if err == nil && !found.Held {
+		return nil, secrets.ErrNotFound
 	}
-	return nil, secrets.ErrNotFound
+	return value, err
 }
 
 // checkNames says which of names this machine can answer, and nothing else: a
 // value is resolved, measured and zeroed here.
 func (s *storeChecker) checkNames(ctx context.Context, chain secretResolver, id string, names []string) check {
 	const title = "secrets"
-	var missing, unreadable []string
+	var missing, unreadable, refused, fixes []string
 	for _, name := range names {
 		value, err := chain.Resolve(ctx, name)
 		value.Zero()
+		var unclear *secrets.UnclearNameError
 		switch {
+		case errors.As(err, &unclear):
+			refused = append(refused, fmt.Sprintf("%s (stored as %s)", name, unclear.Stored))
+			fixes = append(fixes, unclear.Fixes()...)
 		case errors.Is(err, secrets.ErrNotFound):
 			missing = append(missing, name)
 		case err != nil:
 			unreadable = append(unreadable, name)
 		}
 	}
-	if len(missing) == 0 && len(unreadable) == 0 {
+	if len(missing)+len(unreadable)+len(refused) == 0 {
 		return pass(id, title, fmt.Sprintf("%d of %d resolve here", len(names), len(names)))
 	}
 	var parts []string
@@ -475,7 +449,10 @@ func (s *storeChecker) checkNames(ctx context.Context, chain secretResolver, id 
 	if len(unreadable) > 0 {
 		parts = append(parts, "could not read "+strings.Join(unreadable, ", "))
 	}
-	c := fail(id, title, strings.Join(parts, "; "))
+	if len(refused) > 0 {
+		parts = append(parts, "a name that can be read as another secret too, which no job is given: "+strings.Join(refused, ", "))
+	}
+	c := fail(id, title, strings.Join(parts, "; "), fixes...)
 	for _, name := range missing {
 		c.Fix = append(c.Fix, s.setCommand(name))
 	}

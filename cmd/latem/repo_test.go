@@ -6,6 +6,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Abyssinia-Labs/latem/internal/config"
+	"github.com/Abyssinia-Labs/latem/internal/tools"
 )
 
 // lsRemoteCall is one probe the fake saw.
@@ -203,9 +207,9 @@ func TestRepoList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "KEY\tREPOSITORY\tALLOWED REFS\tURL\tRELEASE REFS\n" +
-		"app\tme/app\tmain\thttps://github.com/me/app.git\t-\n" +
-		"local\t-\tmain (+approval)\t/srv/git/local.git\t*-incident-fix-*\n"
+	want := "KEY\tREPOSITORY\tALLOWED REFS\tURL\tRELEASE REFS\tRELEASE ENVIRONMENTS\n" +
+		"app\tme/app\tmain\thttps://github.com/me/app.git\t-\t-\n" +
+		"local\t-\tmain (+approval)\t/srv/git/local.git\t*-incident-fix-*\t-\n"
 	if out != want {
 		t.Errorf("repo list =\n%s\nwant\n%s", out, want)
 	}
@@ -291,5 +295,75 @@ func TestServiceGitEnv(t *testing.T) {
 	}
 	if !slices.Contains(serviceGitEnv(true), "SSH_AUTH_SOCK=/tmp/agent.sock") {
 		t.Error("keepAgent did not keep the agent")
+	}
+}
+
+// While a command waits for its turn, another one can file the repository
+// under another key and give the old key away.
+func TestRepoCommands_FindTheEntryOnceItIsTheirTurn(t *testing.T) {
+	entry := func(key, name, more string) string {
+		return "\n[repos." + key + "]\nurl = \"https://github.com/me/" + name + ".git\"\nallowed_refs = [\"main\"]\n" + more
+	}
+	rest := strings.Replace(baseConfig, "[repos.app]\nurl          = \"https://github.com/me/app.git\"\nallowed_refs = [\"main\"]\n", "", 1)
+	const vars = "\n[repos.app.vars]\nV = \"theirs\"\n"
+	moved := rest + entry("app", "other", vars) + entry("mine", "app", "\n[repos.mine.vars]\nV = \"1\"\n")
+	gone := rest + entry("app", "other", vars)
+	for name, args := range map[string][]string{
+		"repo remove": {"repo", "remove", "me/app"},
+		"vars set":    {"vars", "set", "--repo", "me/app", "V", "2"},
+		"vars rm":     {"vars", "rm", "--repo", "me/app", "V"},
+	} {
+		during := func(t *testing.T, changed string) (*config.Config, error) {
+			dir := configDirWith(t, baseConfig)
+			noAgentRunning(t)
+			paths := loadConfigIn(t, dir).Paths
+			held, done := make(chan struct{}), make(chan error)
+			go func() {
+				done <- changeConfig(paths, func() error {
+					close(held)
+					time.Sleep(200 * time.Millisecond) // the command has read the config by then
+					writeConfigFile(t, dir, changed)
+					return nil
+				})
+			}()
+			<-held
+			_, err := latemIn(t, dir, "", args...)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			cfg := loadConfigIn(t, dir)
+			if app := cfg.Repos["app"]; app == nil || app.Vars["V"] != "theirs" {
+				t.Errorf("me/other's entry is %+v", app)
+			}
+			return cfg, err
+		}
+		t.Run(name, func(t *testing.T) {
+			cfg, err := during(t, moved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mine := cfg.Repos["mine"]; mine != nil && mine.Vars["V"] == "1" || mine == nil && args[1] != "remove" {
+				t.Errorf("me/app's entry is %+v", mine)
+			}
+			if _, err := during(t, gone); err == nil || !strings.Contains(err.Error(), `no repo "me/app"`) {
+				t.Errorf("me/app is gone: %v", err)
+			}
+		})
+	}
+
+	// By its key, it is the entry that had the key when the command began.
+	dir := configDirWith(t, baseConfig)
+	before := loadConfigIn(t, dir)
+	writeConfigFile(t, dir, moved)
+	if _, err := editRepo(before, "app", func(string, string) (string, error) { return "", nil }); err == nil ||
+		!strings.Contains(err.Error(), "given to another repository meanwhile") || readConfigFile(t, dir) != moved {
+		t.Errorf("by its key: %v", err)
+	}
+	bun, err := tools.Parse("bun-1.2.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := giveRepoTool(before, "app", bun); err == nil || readConfigFile(t, dir) != moved {
+		t.Errorf("a tool for another repository: %v", err)
 	}
 }

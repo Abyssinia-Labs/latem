@@ -76,7 +76,15 @@ func (x *execution) runSteps(ctx context.Context, budget time.Duration) outcome 
 			out     outcome
 			outputs map[string]string
 		)
+		refusal, may := outcome{}, x.began
+		if !may {
+			// The last look at the list, the release and the clock. Nothing goes
+			// between it and the step, of whichever kind (A132).
+			refusal, may = x.begin(ctx, label, budget)
+		}
 		switch {
+		case !may:
+			out = refusal
 		case s.Artifact != nil:
 			// Performed by the agent, not an executor: it is a copy between
 			// the workspace and this run's artifact store, both of which the
@@ -98,7 +106,7 @@ func (x *execution) runSteps(ctx context.Context, budget time.Duration) outcome 
 
 		x.note("step %d/%d: %s %s", i+1, total, label,
 			stepEnding(out, x.o.now().Sub(start).Round(time.Millisecond)))
-		forgiven := !out.ok() && s.ContinueOnError && !stopsTheRun(out)
+		forgiven := may && !out.ok() && s.ContinueOnError && !stopsTheRun(out)
 		x.recordResult(s.ID, resultOf(out, forgiven))
 		x.res.StepEnd(stepOutcome(out), forgiven, out.exitCode, x.redact(out.msg))
 		if forgiven {
@@ -109,7 +117,7 @@ func (x *execution) runSteps(ctx context.Context, budget time.Duration) outcome 
 			continue
 		}
 		if !out.ok() {
-			if stopsTheRun(out) {
+			if !may || stopsTheRun(out) {
 				return x.settle(out, first)
 			}
 			status = statusAfter(status, out)
@@ -263,6 +271,7 @@ func (x *execution) runStep(
 	if abandoned {
 		x.note("step %q did not stop within %s of cancellation; abandoning it",
 			label, x.o.cancelGrace)
+		_ = x.recordLeft(ctx, fmt.Sprintf("step %q did not stop", label))
 		stdout.abandon()
 		stderr.abandon()
 	} else {

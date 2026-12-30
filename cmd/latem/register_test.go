@@ -475,8 +475,8 @@ concurrency = 1
 	}
 	// And no temporary file was left behind.
 	entries, _ := os.ReadDir(dir)
-	if len(entries) != 1 {
-		t.Errorf("the config directory holds %d entries after a refused write", len(entries))
+	if len(entries) != 2 || entries[0].Name() != "config.lock" {
+		t.Errorf("the config directory holds %v after a refused write", entries)
 	}
 }
 

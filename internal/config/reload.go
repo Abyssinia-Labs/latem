@@ -107,8 +107,9 @@ func (c *Config) InstallToolsNow() bool {
 //   - [secrets] — the resolution chain is built once, with its commands
 //     parsed, and every run resolves through that chain (A54).
 //
-// Everything else reloads: the repo allowlist and each repo's refs, vars and
-// environments (the common case — adding a repo should not need downtime),
+// Everything else reloads: the repo allowlist and each repo's refs, vars,
+// environments and release_environments (the common case — adding a repo should
+// not need downtime),
 // [release_key], [label_aliases], [actions], and log retention.
 //
 // The second half of that list was longer before A54, and wrong: it named the

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -49,7 +50,8 @@ type fakeAPI struct {
 	createErr      error
 	startErr       error
 	removeErr      error
-	execExitCodes  []int // consumed one per exec, defaulting to 0
+	keep           string // the one container that can't be removed
+	execExitCodes  []int  // consumed one per exec, defaulting to 0
 	execStdout     []string
 	execStderr     []string
 	blockExec      bool // exec output never arrives until the attach is closed
@@ -162,7 +164,11 @@ func (f *fakeAPI) ContainerCreate(
 	f.createdConfigs = append(f.createdConfigs, config)
 	f.createdHosts = append(f.createdHosts, hostConfig)
 	f.createdNames = append(f.createdNames, name)
-	return container.CreateResponse{ID: "container-id"}, nil
+	id := "container-id"
+	if n := len(f.createdNames); n > 1 {
+		id += "-" + strconv.Itoa(n)
+	}
+	return container.CreateResponse{ID: id}, nil
 }
 
 func (f *fakeAPI) ContainerStart(context.Context, string, container.StartOptions) error {
@@ -195,6 +201,9 @@ func (f *fakeAPI) ContainerRemove(_ context.Context, id string, _ container.Remo
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.removed = append(f.removed, id)
+	if f.keep != "" && id == f.keep {
+		return errors.New("it will not go")
+	}
 	return f.removeErr
 }
 

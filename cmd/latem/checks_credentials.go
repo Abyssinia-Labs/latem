@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,18 +38,31 @@ func (d *doctor) checkCredentials(ctx context.Context) []check {
 		return nil // checkSecrets has already reported the chain itself
 	}
 
-	creds, resolved, missing, unreadable := resolveAppStore(ctx, chain)
+	// As a job of the whole machine: a repository's own are `latem store
+	// check`'s to look at.
+	creds, resolved, missing, unreadable := resolveAppStore(ctx, scopedResolver{secretResolver: chain})
 	defer creds.zero()
 
+	of, but := "", ""
+	if len(resolved) > 0 && len(unreadable) == 0 && len(missing) > 0 {
+		of, but = d.appStoreSetOf(ctx, chain, resolved)
+	}
 	switch {
 	case len(resolved) == 0 && len(unreadable) == 0:
 		// No iOS signing credentials on this machine. Not a fault: a Linux
 		// runner, or a Mac that only builds simulator smoke jobs.
 		return nil
+	case of != "":
+		return []check{warn("secret.asc.set", "App Store Connect set",
+			appStoreSetDetail(resolved, missing, nil)+" for the whole machine, and a job of a repository here gets all three",
+			"latem store check"+of)}
 	case len(missing) > 0 || len(unreadable) > 0:
+		fix := fmt.Sprintf("# add the missing names to %s", d.cfg.Paths.SecretsEnv)
+		if but != "" {
+			fix = "latem secrets list   # where that job's are stored"
+		}
 		return []check{fail("secret.asc.set", "App Store Connect set",
-			appStoreSetDetail(resolved, missing, unreadable),
-			fmt.Sprintf("# add the missing names to %s", d.cfg.Paths.SecretsEnv)).
+			appStoreSetDetail(resolved, missing, unreadable)+but, fix).
 			withNotes("All three are needed together. A partial set fails at upload with the same " +
 				"generic authentication error as a wrong one, having first spent the build.")}
 	}
@@ -230,6 +245,64 @@ type appStoreSecrets struct {
 	p8       []byte
 
 	held []secrets.Value
+}
+
+// appStoreSetOf is the repository and environment, as flags of `latem store
+// check`, whose jobs get the whole set, or "". It is asked name by name, as a
+// job does: parts that no one job gets are no set. everyJobs are the names that
+// the whole machine has, which every job gets but a released one.
+//
+// The stores' listings say which jobs to look at, and chain whether each value
+// is there: a command in [secrets.commands] is listed whatever it prints. When
+// no job gets all three, but is what one of them doesn't get that is listed.
+func (d *doctor) appStoreSetOf(ctx context.Context, chain secretResolver, everyJobs []string) (of, but string) {
+	if d.stores == nil {
+		return "", ""
+	}
+	stores, err := d.stores(d.cfg.Paths)
+	if err != nil {
+		return "", ""
+	}
+	inv, err := secretInventory(ctx, d.cfg, stores)
+	if err != nil {
+		return "", ""
+	}
+	entries := inv.entries(d.cfg, secretScope{})
+	for _, key := range slices.Sorted(maps.Keys(d.cfg.Repos)) {
+		envs := []string{""}
+		for _, e := range entries {
+			if !e.unclear && e.scope.repo == key && !slices.Contains(envs, e.scope.env) {
+				envs = append(envs, e.scope.env)
+			}
+		}
+		slug, _ := d.cfg.Repos[key].GitHubRepository()
+		for _, env := range envs {
+			job := secrets.Reader{Repo: key, Env: env, Released: d.cfg.NeedsRelease(slug, env)}
+			if slices.ContainsFunc([]string{appstore.SecretKeyID, appstore.SecretIssuerID, appstore.SecretP8}, func(name string) bool {
+				found, err := inv.find(ctx, job, name)
+				return err != nil || !found.Held && (job.Released || !slices.Contains(everyJobs, name))
+			}) {
+				continue
+			}
+			creds, _, empty, unreadable := resolveAppStore(ctx, scopedResolver{secretResolver: chain, job: job})
+			creds.zero()
+			scope := secretScope{repo: key, env: env}
+			if len(empty)+len(unreadable) == 0 {
+				return " " + strings.TrimSpace(scopeArgs(scope, "")), ""
+			}
+			if but == "" {
+				var parts []string
+				if len(empty) > 0 {
+					parts = append(parts, strings.Join(empty, ", ")+" came back empty")
+				}
+				if len(unreadable) > 0 {
+					parts = append(parts, strings.Join(unreadable, ", ")+" could not be read")
+				}
+				but = fmt.Sprintf("; for a job of %s, %s", scope, strings.Join(parts, " and "))
+			}
+		}
+	}
+	return "", but
 }
 
 func (a *appStoreSecrets) credentials() appstore.Credentials {

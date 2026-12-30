@@ -71,7 +71,7 @@ Exit codes are contract:
 | `1` | failure — a check failed, a run failed, an operation did not complete |
 | `2` | usage — an unknown flag, a missing argument, an unknown subcommand |
 | `3` | no agent is listening (`E_AGENT_DOWN`) |
-| `4` | a person has to act: `latem approve` with no terminal on stdin or stdout, or `latem setup apply` naming something that is a person's to do, `install-tools` with no terminal among it, or `latem release-key set` or `latem repo release-refs` with no terminal |
+| `4` | a person has to act: `latem approve` with no terminal on stdin or stdout, or `latem setup apply` naming something that is a person's to do, `install-tools` with no terminal among it, or `latem release-key set`, `latem repo release-refs` or `latem repo release-environments` with no terminal |
 
 Three is the interesting one. A `latem run` finding no agent to wait for is
 not the same event as a build that failed, and a script has to be able to tell
@@ -158,7 +158,7 @@ terminal**: without one they change nothing and exit `4`.
 
 ```console
 $ latem release-key set
-Whoever holds this passkey can deploy, on this machine, a branch in release_refs.
+Whoever holds this passkey can deploy on this machine: a branch in release_refs, and to release_environments.
 Copy its public key from Gatherd, and from nowhere else.
 
 public key: pQECAyYgASFYIG6ynhGL38HTkv74FIAouPs35YJt8_amdgnqFfc0WMKEIlggaWt-2EPsh2iqw2wYxo8_FZyF-6ereibB6Pxe6Rs02zI
@@ -179,7 +179,8 @@ Gatherd's.
 were. Quote a pattern, or your shell reads it as file names. `--off` takes them all away. Both
 show what changes and ask, `--off` too: a branch that `allowed_refs` also matches is trusted
 again afterwards. A pattern that takes in a branch `allowed_refs` names, such as `main`, is refused,
-because `main` would then wait for a signature too.
+because `main` would then wait for a signature too. When another command changed the repository's
+entry while this one asked, nothing is written: type it again.
 
 Each of these ends with exit `1` when `config.toml` is written and the running agent did not
 take it, for example because another line of the file is wrong. **Until it does, the agent goes
@@ -188,6 +189,41 @@ by what it had**: a key you removed still releases. The message says what to typ
 When a job's release may not be used, the run ends with `E_RELEASE` and says why. You cannot
 approve that run: start the job again and release the new one. If the reason names a time, look
 at this machine's clock first.
+
+## `latem repo release-environments`: what only you deploy to
+
+`latem repo release-environments <key|owner/name> <environment>…` lists environments that a job
+deploys to only when you signed that very job (A132), from `main` too. **It needs you at the
+machine's terminal**, shows what changes and asks:
+
+```console
+$ latem repo release-environments me/myapp production
+me/myapp, repos.myapp
+  needs a release, new  production
+
+Every job that names one of these will be refused here without your passkey: each push to main,
+and `latem run` too. A released job runs on a docker runner, with the secrets stored for its
+environment alone.
+
+Write this to config.toml? [y/N] y
+wrote release_environments of repos.myapp
+the agent (pid 4711) reloaded config.toml
+
+still running, and begun before this applied:
+  r_6f1c0e2a9b7d4c3e8a5f1b2d  deploy of .github/workflows/deploy.yml, on linux
+Until these are over, Latem Cloud sends this machine no job of the repository. `latem cancel <id>` stops one.
+```
+
+New names are added to the ones there are. `--off <environment>…` takes them away, and asks as
+well. Both change those names and no other, also when another command changed the list meanwhile.
+When the entry has no name on GitHub, it asks for one first. Like `release-refs`, it ends with
+exit `1` when the running agent did not take the change.
+
+`--close` is for a job whose clean-up failed, on a runner that is gone or that doesn't answer. It
+lists what may still run. Look on the machine, and answer `y` once nothing of it is left.
+
+[Configuration](configuration.md#environments-only-you-deploy-to) has what the list does and what
+it doesn't.
 
 ## `latem setup apply`: tools by name
 
@@ -369,6 +405,8 @@ Kist yet (A104, A113, A115):
 | `vault-collection-R` | this device holds no collection `R` | the person's, on an admin device: `kist scope <this device> R read` |
 | `secrets-R`, `vars-R` | the collection lacks a name a job reads | the person's, on a device that may write `R`: `kist set R/E/NAME --secret`, or `--var` |
 | `secrets-R`, `vars-R` | no vault on this machine | the person's: `latem secrets set`, or `latem vars set` |
+| `machine-secrets` | a job of `.latem/jobs.yaml` reads a name that is not stored for the whole machine, vault or not | the person's: `latem secrets set NAME`, here (A131) |
+| `secret-refused-R-NAME` | a run of the job is refused at that secret, for example because its stored name can be read in two ways | the person's: what the item says, after a look at which secret it is (A131) |
 
 These were `openvault-on`, `openvault-service`, `openvault-join` and
 `openvault-collection-R` until A104, and `setup apply` takes those ids for one

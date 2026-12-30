@@ -99,6 +99,15 @@ type Run struct {
 	// Setup is set on a run that installs tools instead of building (A124),
 	// and nil on every other.
 	Setup *SetupRun
+
+	// Began is whether the run's first step was let through (A132): false is
+	// proof that nothing of it ran. Nil is a run that waits, or one that a
+	// latem had which does not record it.
+	Began *bool
+
+	// GitHub is the repository that a run which began was started for (A132),
+	// by its name on GitHub in lower case. Empty is not known.
+	GitHub string
 }
 
 // WorkflowRunOf is the part of a run request [WorkflowRun] keeps, or nil for
@@ -222,6 +231,9 @@ type Store interface {
 	// means a human has to look at it again, and an approval that survived the
 	// park would be an approval of a commit nobody is being shown.
 	Transition(ctx context.Context, runID string, to protocol.RunState, u protocol.Update) error
+	// TransitionFrom does it only while the run is in from, and reports
+	// whether it was.
+	TransitionFrom(ctx context.Context, runID string, from, to protocol.RunState, u protocol.Update) (bool, error)
 
 	// Approve records a local approval and moves the run awaiting_approval →
 	// queued, atomically, returning the row as it now stands (amendment A27).
@@ -317,6 +329,25 @@ type Store interface {
 	// [ErrReleaseSpent] when another run has it.
 	SpendRelease(ctx context.Context, r SpentRelease) error
 
+	// Begin records, on disk, that a run's first step may start, and Facts is
+	// what a run's last report says of that and of its release (A132).
+	Begin(ctx context.Context, runID, github string) error
+	Facts(ctx context.Context, runID string) (RunFacts, error)
+
+	// SyncReleaseEnvironments and ReleaseEnvironments keep which environments
+	// need a release, since when, and whether they are ready (A132).
+	SyncReleaseEnvironments(ctx context.Context, e ReleaseEnvironments) error
+	ReleaseEnvironments(ctx context.Context) ([]ReleaseEnvironmentState, error)
+
+	// WaitingReleases are the waiting runs that came with a release (A129).
+	WaitingReleases(ctx context.Context) ([]Run, error)
+
+	// RecordCleanup, OpenCleanups and CloseCleanups keep what may have been
+	// left running (A132).
+	RecordCleanup(ctx context.Context, c OpenCleanup) error
+	OpenCleanups(ctx context.Context) ([]OpenCleanup, error)
+	CloseCleanups(ctx context.Context, runIDs []string) (int, error)
+
 	RecordArtifacts(ctx context.Context, runID string, refs []protocol.ArtifactRef) error
 	Artifacts(ctx context.Context, runID string) ([]protocol.ArtifactRef, error)
 
@@ -370,6 +401,36 @@ func (NotImplemented) SpendRelease(context.Context, SpentRelease) error {
 	return unsupported("SpendRelease")
 }
 
+func (NotImplemented) Begin(context.Context, string, string) error { return unsupported("Begin") }
+
+func (NotImplemented) Facts(context.Context, string) (RunFacts, error) {
+	return RunFacts{}, unsupported("Facts")
+}
+
+func (NotImplemented) SyncReleaseEnvironments(context.Context, ReleaseEnvironments) error {
+	return unsupported("SyncReleaseEnvironments")
+}
+
+func (NotImplemented) ReleaseEnvironments(context.Context) ([]ReleaseEnvironmentState, error) {
+	return nil, unsupported("ReleaseEnvironments")
+}
+
+func (NotImplemented) WaitingReleases(context.Context) ([]Run, error) {
+	return nil, unsupported("WaitingReleases")
+}
+
+func (NotImplemented) RecordCleanup(context.Context, OpenCleanup) error {
+	return unsupported("RecordCleanup")
+}
+
+func (NotImplemented) OpenCleanups(context.Context) ([]OpenCleanup, error) {
+	return nil, unsupported("OpenCleanups")
+}
+
+func (NotImplemented) CloseCleanups(context.Context, []string) (int, error) {
+	return 0, unsupported("CloseCleanups")
+}
+
 func (NotImplemented) Get(context.Context, string) (Run, error) {
 	return Run{}, unsupported("Get")
 }
@@ -384,6 +445,12 @@ func (NotImplemented) WorkflowRunJobs(context.Context, string, string, []string,
 
 func (NotImplemented) Transition(context.Context, string, protocol.RunState, protocol.Update) error {
 	return unsupported("Transition")
+}
+
+func (NotImplemented) TransitionFrom(
+	context.Context, string, protocol.RunState, protocol.RunState, protocol.Update,
+) (bool, error) {
+	return false, unsupported("TransitionFrom")
 }
 
 func (NotImplemented) Approve(context.Context, string, time.Time, time.Time) (Run, error) {

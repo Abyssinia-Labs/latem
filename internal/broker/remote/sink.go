@@ -272,14 +272,15 @@ func (s *sink) shippable() bool {
 // the frames stay buffered, `sent` rewinds to the resume point, and the next
 // connection offers them again.
 //
-// It returns immediately when there is no connection, and that early exit is
-// load-bearing rather than an optimisation. [sink.nextBatch] materialises the
-// drop marker and zeroes the counter behind it, so calling it during a
-// partition — which every Write would do — would mint one marker per batch
-// written while the link was down, instead of the single marker §7.4 asks for
-// per gap.
+// It returns immediately when there is no connection, or a new one whose first
+// heartbeat is still to go out (A132), after which [Broker.onConnect] flushes.
+// That early exit is load-bearing rather than an optimisation.
+// [sink.nextBatch] materialises the drop marker and zeroes the counter behind
+// it, so calling it during a partition — which every Write would do — would
+// mint one marker per batch written while the link was down, instead of the
+// single marker §7.4 asks for per gap.
 func (s *sink) flush(ctx context.Context) {
-	if !s.shippable() || !s.b.Connected() {
+	if !s.shippable() || !s.b.itsTurn(kindLogs) {
 		return
 	}
 	// Ordered, not merely correct. See [sink.flushMu].

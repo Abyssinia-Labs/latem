@@ -1,14 +1,18 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Abyssinia-Labs/latem/internal/config"
+	"github.com/Abyssinia-Labs/latem/internal/dirlock"
 )
 
 // The onboarding commands edit config.toml as text, for the reason
@@ -452,12 +456,71 @@ func singleLineValue(line string) bool {
 // left as it was, unless the original did not load either — then the edit
 // cannot have broken anything, and the loader's complaint comes back as a
 // warning.
+//
+// No other latem command writes the file from the read to the write, so edit
+// must not ask, measure or fetch anything. What an editor saved in between is
+// kept, and this edit refused.
 func editConfig(paths config.Paths, edit func(body string) (string, error)) (warning string, err error) {
+	if _, err := os.Stat(paths.File); os.IsNotExist(err) {
+		return "", fmt.Errorf("there is no %s yet; `latem setup` writes one", paths.File)
+	}
+	err = changeConfig(paths, func() error {
+		warning, err = editConfigLocked(paths, edit)
+		return err
+	})
+	return warning, err
+}
+
+// editConfigNow is [editConfig] for an edit that goes by what the file says,
+// such as one more name for a list: now is the config in body. The config that
+// a command loaded before is older than that, by as long as a person took to
+// answer. A file that doesn't load is left as it was.
+func editConfigNow(paths config.Paths, edit func(body string, now *config.Config) (string, error)) (warning string, err error) {
+	return editConfig(paths, func(body string) (string, error) {
+		now, err := config.Parse([]byte(body), config.Options{Dir: paths.Dir})
+		if err != nil {
+			return "", fmt.Errorf("%s does not load, so it was left as it was: %w", paths.File, err)
+		}
+		return edit(body, now)
+	})
+}
+
+// editRepo is [editConfigNow] for an edit of the entry that arg names, by its
+// key or by the repository's name. The entry is found in the config that is
+// edited, and has to be the repository that arg named in before, the config as
+// the command began.
+func editRepo(before *config.Config, arg string, edit func(body, key string) (string, error)) (warning string, err error) {
+	key, err := repoKeyIn(before, arg)
+	if err != nil {
+		return "", err
+	}
+	was := before.Repos[key]
+	return editConfigNow(before.Paths, func(body string, now *config.Config) (string, error) {
+		key, err := repoKeyIn(now, arg)
+		if err != nil {
+			return "", err
+		}
+		if !sameRepo(now.Repos[key], was) {
+			return "", fmt.Errorf("nothing was written: repos.%s was given to another repository meanwhile, run it again", key)
+		}
+		return edit(body, key)
+	})
+}
+
+// configWait is how long a command waits for another one's edit, which reads a
+// file, works on its text and writes it.
+const configWait = 10 * time.Second
+
+// changeConfig runs fn, which writes config.toml, while no other latem command
+// does.
+func changeConfig(paths config.Paths, fn func() error) error {
+	return dirlock.Do(context.Background(), filepath.Join(paths.Dir, "config.lock"), configWait,
+		fmt.Errorf("another latem command is changing %s; nothing was written. Try again when it is done", paths.File), fn)
+}
+
+func editConfigLocked(paths config.Paths, edit func(body string) (string, error)) (warning string, err error) {
 	original, err := os.ReadFile(paths.File)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return "", fmt.Errorf("there is no %s yet; `latem setup` writes one", paths.File)
-		}
 		return "", fmt.Errorf("reading %s: %w", paths.File, err)
 	}
 	updated, err := edit(string(original))
@@ -477,7 +540,7 @@ func editConfig(paths config.Paths, edit func(body string) (string, error)) (war
 	default:
 		warning = fmt.Sprintf("%s still does not load, and this did not change that:\n  %v", paths.File, loadsAfter)
 	}
-	if err := writeFileAtomic(paths.File, []byte(updated), 0o600); err != nil {
+	if err := writeConfigAtomic(paths.File, original, []byte(updated)); err != nil {
 		return "", err
 	}
 	return warning, nil

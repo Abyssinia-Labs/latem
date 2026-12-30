@@ -27,8 +27,25 @@ type Store interface {
 	Set(ctx context.Context, name string, value Value) error
 	// Remove reports whether there was anything to remove.
 	Remove(ctx context.Context, name string) (bool, error)
+	// Rename has the value stored as from stored as to instead. It is
+	// [ErrNotFound] when there is no from and [ErrTaken] when there is a to,
+	// which keeps its value. After any other error from is as it was, and to
+	// is not there but where removing it again failed too. [ErrOldStays] is a
+	// value that is stored as to, and from could not be removed.
+	Rename(ctx context.Context, from, to string) error
+	// CanRename is the error that Rename would return, as far as it can be
+	// known without changing anything: a command that renames in two stores
+	// asks both before it changes the first.
+	CanRename(ctx context.Context, from, to string) error
 	Names(ctx context.Context) ([]string, error)
 }
+
+// ErrTaken is a name that a store has a value for already, where a new one was
+// to be stored.
+var ErrTaken = errors.New("a value is stored under that name already")
+
+// ErrOldStays is a rename that is done but for removing the old name.
+var ErrOldStays = errors.New("the old name is still there")
 
 // InputRunner is a [Runner] that can also feed a child its stdin.
 // [ExecRunner] is one.
@@ -116,6 +133,75 @@ func (s *FileStore) Remove(_ context.Context, name string) (bool, error) {
 	return true, s.write(lines)
 }
 
+// Rename changes the name on from's line, and installs the file once: whoever
+// reads it finds one name or the other, and never both or none. The value is
+// left as it is written.
+func (s *FileStore) Rename(_ context.Context, from, to string) error {
+	lines, err := s.renamed(from, to)
+	if err != nil {
+		return err
+	}
+	defer zeroLines(lines)
+	return s.write(lines)
+}
+
+// CanRename implements [Store]. The file is the size it would be, and its
+// directory takes a new file, which is how it is replaced.
+func (s *FileStore) CanRename(_ context.Context, from, to string) error {
+	lines, err := s.renamed(from, to)
+	if err != nil {
+		return err
+	}
+	defer zeroLines(lines)
+	size := len(lines) - 1
+	for _, l := range lines {
+		size += len(l)
+	}
+	if err := s.fits(size); err != nil {
+		return err
+	}
+	tmp, err := s.temp()
+	if err != nil {
+		return err
+	}
+	_ = tmp.Close()
+	return os.Remove(tmp.Name())
+}
+
+// renamed is the file's lines with from called to, for the caller to zero.
+func (s *FileStore) renamed(from, to string) (lines [][]byte, err error) {
+	for _, name := range []string{from, to} {
+		if err := validName(name); err != nil {
+			return nil, err
+		}
+	}
+	lines, entries, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			zeroLines(lines)
+		}
+	}()
+	e, ok := entries[from]
+	if _, taken := entries[to]; taken {
+		return nil, fmt.Errorf("file: %s has %s: %w", s.Path(), to, ErrTaken)
+	}
+	switch {
+	case !ok:
+		return nil, fmt.Errorf("file: %s holds no %s: %w", s.Path(), from, ErrNotFound)
+	case len(e.also) > 0:
+		return nil, s.provider.definedTwice(from, e)
+	}
+	// The name is the first thing on its line but spaces, as the parse found.
+	old := lines[e.line-1]
+	at := bytes.Index(old, []byte(from))
+	defer zero(old)
+	lines[e.line-1] = slices.Concat(old[:at], []byte(to), old[at+len(from):])
+	return lines, nil
+}
+
 // deleteLines zeroes and removes the 1-based line numbers nums, which are in
 // ascending order.
 func deleteLines(lines [][]byte, nums []int) [][]byte {
@@ -156,13 +242,18 @@ func (s *FileStore) load() ([][]byte, map[string]fileEntry, error) {
 }
 
 // write installs lines through a temporary file in the same directory, at
-// 0600 from the moment it exists.
+// 0600 from the moment it exists. A file over [MaxFileSize], which nothing
+// could read a secret from again, is refused before it replaces the one there.
 func (s *FileStore) write(lines [][]byte) error {
 	path := s.Path()
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".secrets.env-*")
+	body := bytes.Join(lines, []byte("\n"))
+	defer zero(body)
+	if err := s.fits(len(body)); err != nil {
+		return err
+	}
+	tmp, err := s.temp()
 	if err != nil {
-		return fmt.Errorf("file: %w", err)
+		return err
 	}
 	name := tmp.Name()
 	defer func() {
@@ -172,8 +263,6 @@ func (s *FileStore) write(lines [][]byte) error {
 	if err := tmp.Chmod(0o600); err != nil {
 		return fmt.Errorf("file: %w", err)
 	}
-	body := bytes.Join(lines, []byte("\n"))
-	defer zero(body)
 	if _, err := tmp.Write(body); err != nil {
 		return fmt.Errorf("file: writing %s: %w", path, err)
 	}
@@ -187,6 +276,22 @@ func (s *FileStore) write(lines [][]byte) error {
 		return fmt.Errorf("file: installing %s: %w", path, err)
 	}
 	return nil
+}
+
+func (s *FileStore) fits(size int) error {
+	if size > MaxFileSize {
+		return fmt.Errorf("file: %s would be %d bytes, and one over %d is not read; it was left as it was",
+			s.Path(), size, MaxFileSize)
+	}
+	return nil
+}
+
+func (s *FileStore) temp() (*os.File, error) {
+	tmp, err := os.CreateTemp(filepath.Dir(s.Path()), ".secrets.env-*")
+	if err != nil {
+		return nil, fmt.Errorf("file: %w", err)
+	}
+	return tmp, nil
 }
 
 // encodeFileLine renders NAME="value" in the quoting [parseSecretsFile]
@@ -226,6 +331,8 @@ func zeroLines(lines [][]byte) {
 type KeychainStore struct {
 	service string
 	runner  InputRunner
+	// provider reads back what was written, for Rename.
+	provider *KeychainProvider
 }
 
 var _ Store = (*KeychainStore)(nil)
@@ -235,13 +342,14 @@ func NewKeychainStore(service string, runner InputRunner) (*KeychainStore, error
 	if service == "" {
 		service = KeychainService
 	}
-	if !servicePattern.MatchString(service) {
-		return nil, fmt.Errorf("secrets: keychain service %q must match %s", service, servicePattern)
-	}
 	if runner == nil {
 		runner = ExecRunner{}
 	}
-	return &KeychainStore{service: service, runner: runner}, nil
+	provider, err := NewKeychainProvider(service, runner)
+	if err != nil {
+		return nil, err
+	}
+	return &KeychainStore{service: service, runner: runner, provider: provider}, nil
 }
 
 // Name identifies the store in output.
@@ -260,20 +368,18 @@ func (s *KeychainStore) Name() string { return "keychain" }
 // it, which is the same /usr/bin/security the agent reads it with, so a
 // LaunchAgent resolves it without a dialog.
 func (s *KeychainStore) Set(ctx context.Context, name string, value Value) error {
+	return s.add(ctx, name, value, "-U ")
+}
+
+// add is an add-generic-password with flags: "-U " replaces an item that is
+// there, and without it security refuses to.
+func (s *KeychainStore) add(ctx context.Context, name string, value Value, flags string) error {
 	if err := validName(name); err != nil {
 		return fmt.Errorf("keychain: %w", err)
 	}
-	// Every word is a constant, the validated name, or hex: nothing needs
-	// security's quoting.
-	prefix := "add-generic-password -U -s " + s.service + " -a " + name + " -X "
-	// `security -i` reads a command line of at most 4095 bytes and runs what
-	// is left over as a command of its own. An add cut there stores a
-	// truncated value over the good one (-U), and the remainder comes back on
-	// stderr as `unknown command "<hex of the value>"`. So a value that would
-	// not fit is refused before anything is sent.
-	if limit := (keychainMaxLine - len(prefix) - 1) / 2; len(value) > limit {
-		return fmt.Errorf("keychain: a value of %d bytes is longer than security(1) can take in one command "+
-			"(%d bytes for this name); store it with --store file", len(value), limit)
+	prefix := s.addPrefix(name, flags)
+	if err := keychainFits(prefix, value); err != nil {
+		return err
 	}
 	encoded := make([]byte, hex.EncodedLen(len(value)))
 	hex.Encode(encoded, value)
@@ -285,6 +391,9 @@ func (s *KeychainStore) Set(ctx context.Context, name string, value Value) error
 	defer zero(cmd)
 
 	_, stderr, err := s.runner.RunInput(ctx, []string{"security", "-i"}, cmd)
+	if exitCodeOf(err) == keychainDuplicate || bytes.Contains(stderr, []byte("already exists in the keychain")) {
+		return fmt.Errorf("keychain: an item for %s: %w", name, ErrTaken)
+	}
 	if err != nil {
 		return keychainWriteError(err)
 	}
@@ -295,6 +404,82 @@ func (s *KeychainStore) Set(ctx context.Context, name string, value Value) error
 		// in its complaint can only be the value echoed back (INV-4).
 		return fmt.Errorf("keychain: security did not add the item: %s",
 			hexRun.ReplaceAllString(firstLine(msg), "<value elided>"))
+	}
+	return nil
+}
+
+// addPrefix is add's command up to the value. Every word is a constant, the
+// validated name, or hex: nothing needs security's quoting.
+func (s *KeychainStore) addPrefix(name, flags string) string {
+	return "add-generic-password " + flags + "-s " + s.service + " -a " + name + " -X "
+}
+
+// keychainFits refuses a value that would not fit after prefix, before
+// anything is sent. `security -i` reads a command line of at most 4095 bytes
+// and runs what is left over as a command of its own. An add cut there stores a
+// truncated value over the good one (-U), and the remainder comes back on
+// stderr as `unknown command "<hex of the value>"`.
+func keychainFits(prefix string, value Value) error {
+	if limit := (keychainMaxLine - len(prefix) - 1) / 2; len(value) > limit {
+		return fmt.Errorf("keychain: a value of %d bytes is longer than security(1) can take in one command "+
+			"(%d bytes for this name); store it with --store file", len(value), limit)
+	}
+	return nil
+}
+
+// CanRename implements [Store]. It reads from's value, so a Keychain that is
+// locked is one that says so here.
+func (s *KeychainStore) CanRename(ctx context.Context, from, to string) error {
+	if err := validName(to); err != nil {
+		return fmt.Errorf("keychain: %w", err)
+	}
+	value, err := s.provider.Resolve(ctx, from)
+	if err != nil {
+		return err
+	}
+	defer value.Zero()
+	if err := keychainFits(s.addPrefix(to, ""), value); err != nil {
+		return err
+	}
+	names, err := s.Names(ctx)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(names, to) {
+		return fmt.Errorf("keychain: an item for %s: %w", to, ErrTaken)
+	}
+	return nil
+}
+
+// keychainDuplicate is what security exits with for errSecDuplicateItem.
+const keychainDuplicate = 45
+
+// Rename adds an item for to with from's value, reads it back, and only then
+// deletes from: the Keychain has no way to change an item's account that says
+// when the new one is taken. The add does, whoever added it.
+func (s *KeychainStore) Rename(ctx context.Context, from, to string) error {
+	value, err := s.provider.Resolve(ctx, from)
+	if err != nil {
+		return err
+	}
+	defer value.Zero()
+	if err := s.add(ctx, to, value, ""); err != nil {
+		return err
+	}
+	back, err := s.provider.Resolve(ctx, to)
+	defer back.Zero()
+	if err == nil && !bytes.Equal(back, value) {
+		err = errors.New("keychain: it reads back as another value")
+	}
+	if err != nil {
+		// What is there is what was just added, so nobody else's goes.
+		if _, rerr := s.Remove(ctx, to); rerr != nil {
+			return fmt.Errorf("checking %s: %w; removing it again failed too: %w", to, err, rerr)
+		}
+		return fmt.Errorf("checking %s: %w", to, err)
+	}
+	if _, err := s.Remove(ctx, from); err != nil {
+		return fmt.Errorf("%s holds the value now, and removing %s failed: %w: %w", to, from, ErrOldStays, err)
 	}
 	return nil
 }

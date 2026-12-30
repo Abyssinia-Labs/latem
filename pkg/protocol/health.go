@@ -1,5 +1,7 @@
 package protocol
 
+import "time"
+
 // MachineHealth is published every 15 seconds. A control plane marks a machine
 // offline after three missed beats (RUNNER_SPEC §20).
 type MachineHealth struct {
@@ -48,6 +50,12 @@ type MachineHealth struct {
 	// that this machine would refuse. No frame changes them.
 	ReleaseKey    string `json:"release_key,omitempty"`
 	ReleaseOrigin string `json:"release_origin,omitempty"`
+	// Now is this machine's clock as the beat is written, and StartedAt when
+	// its agent began, by that clock (A132, 2.17): what a release's times are
+	// checked against here. In every beat to a control plane that says 2.17,
+	// and in none to another.
+	Now       time.Time `json:"now,omitzero"`
+	StartedAt time.Time `json:"started_at,omitzero"`
 }
 
 // Tools are the tools of the list `latem setup --tools` installs from that
@@ -160,6 +168,24 @@ type RepoInfo struct {
 	// owner's release (A129, 2.16), as the patterns its config has; sent only
 	// to a control plane that says 2.16.
 	ReleaseRefs []string `json:"release_refs,omitempty"`
+	// ReleaseEnvironments are the environments that no job of this repository
+	// deploys to here without its owner's release (A132, 2.17), sent only to a
+	// control plane that says 2.17. No frame changes them.
+	ReleaseEnvironments []ReleaseEnvironment `json:"release_environments,omitempty"`
+}
+
+// ReleaseEnvironment is an environment that needs a release on this machine.
+type ReleaseEnvironment struct {
+	// Name is as a person typed it. FoldEnvironment in internal/registry says
+	// which names are the same.
+	Name string `json:"name"`
+	// Since is from when it has held without a break, RFC 3339. It is a text
+	// to compare, not a time to count with: the same one means that nothing
+	// went by without the list in between.
+	Since string `json:"since"`
+	// Ready is whether every run from before Since is over and left nothing
+	// running. False is said.
+	Ready bool `json:"ready"`
 }
 
 // RunnerInfo describes one execution slot.

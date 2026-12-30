@@ -268,6 +268,12 @@ func (f *fakeExecutor) setPreflight(err error) {
 	f.mu.Unlock()
 }
 
+func (f *fakeExecutor) setReap(err error) {
+	f.mu.Lock()
+	f.reapErr = err
+	f.mu.Unlock()
+}
+
 func (f *fakeExecutor) Prepare(_ context.Context, spec executor.Spec) (executor.Env, error) {
 	f.mu.Lock()
 	if f.prepareErr != nil {

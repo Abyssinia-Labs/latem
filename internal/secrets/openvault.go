@@ -328,74 +328,6 @@ func (p *OpenVaultProvider) Collections(ctx context.Context) ([]string, error) {
 	return nil, p.protocolError("collections", fmt.Sprintf("message type 0x%02x", typ))
 }
 
-// Names lists what OpenVault holds for repos, names only, as the scoped names
-// a run's lookup builds: entry E/NAME of collection R as R__E__NAME, entry
-// NAME as R__NAME. Absent are the repositories this machine has no collection
-// for, sorted. Nothing is decrypted: OpenVault lists from its index.
-//
-// A file is listed by the name its path is set in (A88), [FileVariable] of its
-// name, under the folder it is in. A secret or variable deeper than one
-// folder, or a name that is not a secret's, is left out, because no lookup
-// could reach it.
-func (p *OpenVaultProvider) Names(ctx context.Context, repos []string) (names, absent []string, err error) {
-	have, err := p.Collections(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, repo := range slices.Sorted(slices.Values(repos)) {
-		if !slices.Contains(have, repo) {
-			absent = append(absent, repo)
-			continue
-		}
-		entries, err := p.listing(ctx, repo)
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, e := range entries {
-			n, ok := "", false
-			switch e.kind {
-			case ovSecret, ovVar:
-				n, ok = scopedEntryName(repo, e.name)
-			case ovFile:
-				n, ok = scopedFileName(repo, e.name)
-			}
-			if ok {
-				names = append(names, n)
-			}
-		}
-	}
-	slices.Sort(names)
-	return slices.Compact(names), absent, nil
-}
-
-func scopedEntryName(repo, entry string) (string, bool) {
-	env, name, nested := strings.Cut(entry, "/")
-	if !nested {
-		env, name = "", entry
-	}
-	if strings.Contains(name, "/") || validName(name) != nil {
-		return "", false
-	}
-	if env == "" {
-		return ScopedName(name, repo), true
-	}
-	return ScopedName(name, repo, env), true
-}
-
-// scopedFileName is the scoped name a file's path is read as: its
-// [FileVariable], under its first folder if it has one, as `openvault run
-// --env` gives a folder's files at any depth.
-func scopedFileName(repo, entry string) (string, bool) {
-	variable := FileVariable(entry)
-	if validName(variable) != nil {
-		return "", false
-	}
-	if env, _, nested := strings.Cut(entry, "/"); nested {
-		return ScopedName(variable, repo, env), true
-	}
-	return ScopedName(variable, repo), true
-}
-
 // ovListed is one entry of a collection's listing: a file's size and how many
 // of its chunks are not on this machine come with it.
 type ovListed struct {
@@ -404,6 +336,9 @@ type ovListed struct {
 	size    uint64
 	missing uint32
 }
+
+// fileName is a file's own name, the last part of its entry's.
+func (e ovListed) fileName() string { return e.name[strings.LastIndexByte(e.name, '/')+1:] }
 
 // listing is every current entry of a collection, from its index.
 func (p *OpenVaultProvider) listing(ctx context.Context, collection string) ([]ovListed, error) {
@@ -462,6 +397,20 @@ func (p *OpenVaultProvider) ResolveFileIn(ctx context.Context, scope []string, n
 		}
 		return File{}, err
 	}
+	e, err := pickFile(entries, scope, name, p.Command())
+	if err != nil {
+		return File{}, err
+	}
+	data, err := p.readFile(ctx, collection, e)
+	if err != nil {
+		return File{}, err
+	}
+	return File{Name: e.fileName(), Data: data}, nil
+}
+
+// pickFile is the one of a collection's entries that is a file under scope and
+// sets name. command is the vault's, for what to type.
+func pickFile(entries []ovListed, scope []string, name, command string) (ovListed, error) {
 	var found []ovListed
 	for _, e := range entries {
 		if e.kind != ovFile || FileVariable(e.name) != name {
@@ -478,21 +427,15 @@ func (p *OpenVaultProvider) ResolveFileIn(ctx context.Context, scope []string, n
 	}
 	switch {
 	case len(found) == 0:
-		return File{}, fmt.Errorf("vault: no file in %s sets %s: %w", strings.Join(scope, "/"), name, ErrNotFound)
+		return ovListed{}, fmt.Errorf("vault: no file in %s sets %s: %w", strings.Join(scope, "/"), name, ErrNotFound)
 	case len(found) > 1:
-		return File{}, fmt.Errorf("vault: %s/%s and %s/%s would both set %s",
-			collection, found[0].name, collection, found[1].name, name)
+		return ovListed{}, fmt.Errorf("vault: %s/%s and %s/%s would both set %s",
+			scope[0], found[0].name, scope[0], found[1].name, name)
+	case found[0].size > openVaultMaxFile:
+		return ovListed{}, fmt.Errorf("vault: %s/%s is %d bytes; a run reads files of at most %d as secrets, "+
+			"and `%s run` reads larger ones", scope[0], found[0].name, found[0].size, openVaultMaxFile, command)
 	}
-	e := found[0]
-	if e.size > openVaultMaxFile {
-		return File{}, fmt.Errorf("vault: %s/%s is %d bytes; a run reads files of at most %d as secrets, "+
-			"and `%s run` reads larger ones", collection, e.name, e.size, openVaultMaxFile, p.Command())
-	}
-	data, err := p.readFile(ctx, collection, e)
-	if err != nil {
-		return File{}, err
-	}
-	return File{Name: e.name[strings.LastIndexByte(e.name, '/')+1:], Data: data}, nil
+	return found[0], nil
 }
 
 // WhereFile is the entry a file was read from, as OpenVault's CLI names it.

@@ -140,8 +140,8 @@ func (m *machineView) planFor(ctx context.Context, cfg *config.Config) (readines
 				in.Jobs = append(in.Jobs, readiness.Job{
 					Ref: fmt.Sprintf("%s %s %s", key, path.Base(wr.file), j.name), Repo: key,
 					Labels: j.labels, Report: *j.needs, Runner: j.carrier, Unisolated: j.unisolated,
-					Moving: j.moving, NotAllowed: j.notAllowed, Secrets: j.secrets, Env: j.environment,
-					Vars: j.vars, FromVault: j.fromVault, Aliases: j.aliases,
+					Moving: j.moving, NotAllowed: j.notAllowed, Secrets: j.secrets, SecretScopes: j.secretAt, Env: j.environment,
+					Vars: j.vars, FromVault: j.fromVault, AsksVault: j.asksVault, Refused: j.refused, Aliases: j.aliases,
 					Copied: j.copied(), Versions: jobtools.Gaps(nil, j.tools),
 				})
 			}
@@ -184,13 +184,13 @@ func vaultView(ctx context.Context, cfg *config.Config, stores secretStores, dep
 	}
 	repos := sortedStrings(cfg.Repos)
 	// The inventory's own listing: onceOpenVault answers it once.
-	_, absent, err := stores.openvault.Names(ctx, repos)
+	index, err := stores.openvault.Index(ctx, repos)
 	if err != nil {
 		return v
 	}
 	v.Answers, v.Installed = true, true
 	for _, r := range repos {
-		if !slices.Contains(absent, r) {
+		if !slices.Contains(index.Absent, r) {
 			v.Held = append(v.Held, r)
 		}
 	}
@@ -464,7 +464,13 @@ func applyChanges(changes []readiness.Change) error {
 		if err != nil {
 			return err
 		}
-		if _, err := editConfig(paths, func(body string) (string, error) { return applyChange(body, cfg, c) }); err != nil {
+		slots := 0
+		if c.What == readiness.ChangeDockerRunner {
+			slots = dockerRunnerSlots(cfg, c.Value) // it asks the daemon, so not while the file is locked
+		}
+		if _, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
+			return applyChange(body, now, c, slots)
+		}); err != nil {
 			return err
 		}
 	}
@@ -549,7 +555,9 @@ var dockerRunnerSlots = func(cfg *config.Config, name string) int {
 	return capacity.Recommend(m, []*config.Runner{{Name: name, Executor: config.ExecutorDocker}})[0].Recommended
 }
 
-func applyChange(body string, cfg *config.Config, c readiness.Change) (string, error) {
+// applyChange is c made in body, whose config is cfg. slots is the concurrency
+// of a docker runner that it adds.
+func applyChange(body string, cfg *config.Config, c readiness.Change, slots int) (string, error) {
 	actions := []string{"actions"}
 	switch c.What {
 	case readiness.ChangeEnv:
@@ -580,6 +588,9 @@ func applyChange(body string, cfg *config.Config, c readiness.Change) (string, e
 		}
 		return setTableKey(body, actions, actions, "allowed", tomlStringList(allowed))
 	case readiness.ChangeLabelAlias:
+		if has, ok := cfg.LabelAliases[c.Key]; ok && !slices.Equal(has, c.Labels) {
+			return "", fmt.Errorf("config.toml has a label alias for %s already: %s", c.Key, tomlStringList(has))
+		}
 		aliases := []string{"label_aliases"}
 		return setTableKey(body, aliases, aliases, c.Key, tomlStringList(c.Labels))
 	case readiness.ChangeVault:
@@ -591,7 +602,7 @@ func applyChange(body string, cfg *config.Config, c readiness.Change) (string, e
 	case readiness.ChangeDockerRunner:
 		var b strings.Builder
 		writeDockerRunner(&b, initParams{GOARCH: runtime.GOARCH, DockerName: c.Value,
-			DockerConcurrency: dockerRunnerSlots(cfg, c.Value)}, dockerEngineVM(cfg.Docker.Host))
+			DockerConcurrency: slots}, dockerEngineVM(cfg.Docker.Host))
 		return insertAfter(body, []string{"runner"}, b.String()), nil
 	case readiness.ChangeNewRunner:
 		return insertAfter(body, []string{"runner"}, fmt.Sprintf(`[[runner]]

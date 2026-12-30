@@ -295,6 +295,8 @@ type fakeEnv struct {
 	// copies, when set, makes the environment a [executor.TempCopier] whose
 	// tempDir the agent reaches only by copying, as docker's is (A84).
 	copies bool
+	// closeErr is what Close reports.
+	closeErr error
 }
 
 // copyingEnv is a fakeEnv whose runner.temp is reached by copying (A84):
@@ -424,7 +426,7 @@ func (e *fakeEnv) Close(context.Context) error {
 	e.mu.Lock()
 	e.closes++
 	e.mu.Unlock()
-	return nil
+	return e.closeErr
 }
 
 func (e *fakeEnv) closeCount() int {
@@ -453,9 +455,14 @@ type fakeExecutor struct {
 	// name is what Name reports, "fake" when empty; a test about behaviour
 	// that depends on the executor's kind sets it.
 	name string
+	// onPrepare, when set, is called as an environment is asked for.
+	onPrepare func(ctx context.Context)
 }
 
-func (f *fakeExecutor) Prepare(_ context.Context, spec executor.Spec) (executor.Env, error) {
+func (f *fakeExecutor) Prepare(ctx context.Context, spec executor.Spec) (executor.Env, error) {
+	if f.onPrepare != nil {
+		f.onPrepare(ctx)
+	}
 	f.mu.Lock()
 	f.prepared++
 	err := f.prepareErr

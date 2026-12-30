@@ -68,7 +68,9 @@ type dockerProbe interface {
 
 // secretResolver is the slice of the secrets chain `doctor` needs.
 type secretResolver interface {
-	Resolve(ctx context.Context, name string) (secrets.Value, error)
+	secrets.ScopedProvider
+	// ResolveStored takes a name as a store has it, whichever scope it is of.
+	ResolveStored(ctx context.Context, stored string) (secrets.Value, error)
 	Providers() []string
 }
 
@@ -90,7 +92,9 @@ type doctor struct {
 	// Nil keeps the generic one.
 	agentDocker func(ctx context.Context, configured string) readiness.Docker
 	newSecrets  func(secrets.Options) (secretResolver, error)
-	sameFS      func(mirrorDir, workDir string) error
+	// stores are where `latem secrets` keeps values, for their names alone.
+	stores func(config.Paths) (secretStores, error)
+	sameFS func(mirrorDir, workDir string) error
 	// newAppStore and clock exist for A35's checks: one talks to Apple and the
 	// other signs a token, and neither should need a real credential or the
 	// wall clock to be covered by a test.
@@ -179,6 +183,7 @@ func newDoctor() *doctor {
 		newSecrets: func(opts secrets.Options) (secretResolver, error) {
 			return secrets.New(opts)
 		},
+		stores:      newSecretStores,
 		agentDocker: agentDocker,
 		newAppStore: func() *appstore.Client { return &appstore.Client{} },
 		kvm:         system.CheckKVM,
@@ -211,6 +216,7 @@ func (d *doctor) run(ctx context.Context) report {
 	rep.section("Vault", d.checkOpenVault(ctx)...)
 	rep.section("What jobs need", needsChecks...)
 	rep.section("Actions", d.checkActions()...)
+	rep.section("Stored secrets", d.checkStoredNames(ctx)...)
 	if d.includeSecrets {
 		rep.section("Secrets", d.checkSecrets(ctx)...)
 	}
@@ -1018,7 +1024,7 @@ func (d *doctor) checkRepos(ctx context.Context) []check {
 		out = append(out, d.withFetchToken(name, d.checkRemote(ctx, "repo."+name, "repo / "+name, name, d.cfg.Repos[name].URL)))
 	}
 	out = append(out, d.checkKeyringLogin(ctx)...)
-	out = append(out, d.checkReleases()...)
+	out = append(out, d.checkReleases(ctx)...)
 	// A34, per repo and from the mirror rather than the remote.
 	return append(out, d.checkSchemes(ctx)...)
 }
@@ -1147,6 +1153,36 @@ func (d *doctor) loginOutOfReach(ctx context.Context, url, output string) bool {
 
 // ----------------------------------------------------------------- secrets
 
+// checkStoredNames names the stored secrets that no job is given, because
+// their names can be read in more than one way (A131). Names alone: no value
+// is read. Silent when there is none.
+func (d *doctor) checkStoredNames(ctx context.Context) []check {
+	if d.cfg == nil {
+		return nil
+	}
+	stores, err := d.stores(d.cfg.Paths)
+	if err != nil {
+		return nil
+	}
+	stores.openvault = nil // it is asked by parts
+	inv, err := secretInventory(ctx, d.cfg, stores)
+	if err != nil {
+		return []check{warn("secrets.names", "stored names", "could not be listed: "+err.Error())}
+	}
+	var out []check
+	for _, e := range inv.entries(d.cfg, secretScope{}) {
+		if !e.unclear {
+			continue
+		}
+		out = append(out, warn("secrets.names."+e.name, "stored as "+e.name,
+			fmt.Sprintf("in %s: this name can be read in more than one way, so a job that would read it is refused",
+				strings.Join(e.stores, ", ")),
+			fmt.Sprintf("latem secrets rename --stored %s [--repo R] [--env E] NAME", e.name),
+			fmt.Sprintf("latem secrets rm --stored %s   # if nothing needs it any more", e.name)))
+	}
+	return out
+}
+
 // checkSecrets resolves every locally-known secret name.
 //
 // Names only, never values (INV-4). What is knowable locally is the set of
@@ -1189,7 +1225,11 @@ func (d *doctor) checkSecrets(ctx context.Context) []check {
 
 	for _, name := range names {
 		id, title := "secret."+name, "secret / "+name
-		value, err := chain.Resolve(ctx, name)
+		if _, _, ok := secrets.ParseStored(name); !ok {
+			out = append(out, skip(id, title, "no job is given it: its name can be read in more than one way, see \"Stored secrets\""))
+			continue
+		}
+		value, err := chain.ResolveStored(ctx, name)
 		switch {
 		case errors.Is(err, secrets.ErrNotFound):
 			out = append(out, fail(id, title, "no provider holds this name",
@@ -1205,7 +1245,7 @@ func (d *doctor) checkSecrets(ctx context.Context) []check {
 			}
 			out = append(out, c)
 		case len(value) == 0:
-			out = append(out, fail(id, title, "resolved to an empty value, which is E_MISSING_SECRET at admission"))
+			out = append(out, fail(id, title, "resolved to an empty value, which a run takes for none"))
 		case logstream.TooShort(value):
 			out = append(out, warn(id, title,
 				fmt.Sprintf("resolves, but is shorter than %d characters", logstream.MinRedactableLength)).

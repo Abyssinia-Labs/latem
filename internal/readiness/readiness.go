@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/Abyssinia-Labs/latem/internal/needs"
+	"github.com/Abyssinia-Labs/latem/internal/secrets"
 	"github.com/Abyssinia-Labs/latem/internal/system"
 )
 
@@ -189,13 +190,29 @@ type Job struct {
 	Secrets []string
 	Vars    []string
 	Env     string
+	// SecretScopes is where a value for one of Secrets goes when that is not
+	// Env of Repo: a repository's own, or none for the whole machine.
+	SecretScopes map[string][]string
 	// FromVault: a name it reads is held by the vault alone, so reading the
 	// vault is what gives it one (A97).
 	FromVault bool
+	// AsksVault: it reads a secret of its repository, which a run asks the
+	// vault for before every other store when the machine reads one.
+	AsksVault bool
+	// Refused are the secrets that a run of it stops at.
+	Refused []Refusal
 	// Aliases are the labels it asks for that no runner here carries, each
 	// with the labels of the runner its name says should take it: the
 	// [label_aliases] entry that brings it here (A101).
 	Aliases map[string][]string
+}
+
+// Refusal is a secret that a run is refused at, whatever else the machine has.
+type Refusal struct {
+	Name string
+	// Why says it for a person, and Fixes what to do, a line each.
+	Why   string
+	Fixes []string
 }
 
 // Image is a docker runner's image.
@@ -288,6 +305,11 @@ const (
 	ItemRunsOn  = "runs-on-labels"
 	itemSecrets = "secrets-"
 	itemVars    = "vars-"
+	// itemMachineSecrets are the secrets of the whole machine, which the jobs
+	// of .latem/jobs.yaml read and no vault holds (A131).
+	itemMachineSecrets = "machine-secrets"
+	// itemRefused is followed by a repository and a secret's name.
+	itemRefused = "secret-refused-"
 	// itemLabelAlias is followed by the label (A101).
 	itemLabelAlias = "label-alias-"
 	// The vault's, the last followed by a repository (A97). Each was
@@ -848,9 +870,67 @@ func merge(into, more []string) []string {
 // per machine unless the vault holds them, so a machine new to a repository
 // has none.
 func secretItems(jobs []Job, v Vault) []Item {
+	out := refusedItems(jobs)
+	// The whole machine's apart: the vault holds repositories' alone, so
+	// nothing about it is what those wait on.
+	var machine, repos []Job
+	for _, j := range jobs {
+		own, names := j, j.Secrets
+		own.Vars, own.Secrets, j.Secrets = nil, nil, nil
+		for _, name := range names {
+			if secretScope(j, name)[0] == "" {
+				own.Secrets = append(own.Secrets, name)
+			} else {
+				j.Secrets = append(j.Secrets, name)
+			}
+		}
+		machine, repos = append(machine, own), append(repos, j)
+	}
+	out = append(out, repositoryItems(repos, v)...)
+	if it, ok := namesItem("", machine, v, false); ok {
+		out = append(out, it)
+	}
+	return out
+}
+
+// refusedItems is one item for each secret that a run of these jobs stops at.
+func refusedItems(jobs []Job) []Item {
+	var out []Item
+	at := map[string]int{}
+	for _, j := range jobs {
+		for _, r := range j.Refused {
+			label := inEnvironment(r.Name, j.Env)
+			id := itemRefused + j.Repo + "-" + label
+			n, seen := at[id]
+			if !seen {
+				n = len(out)
+				at[id] = n
+				it := Item{ID: id, Title: "the secret " + label + " given to its jobs", Have: r.Why, Manual: r.Fixes}
+				if len(it.Manual) == 0 {
+					it.Manual = []string{r.Why}
+				}
+				out = append(out, it)
+			}
+			if !slices.Contains(out[n].Jobs, j.Ref) {
+				out[n].Jobs = append(out[n].Jobs, j.Ref)
+			}
+		}
+	}
+	return out
+}
+
+func inEnvironment(name, env string) string {
+	if env == "" {
+		return name
+	}
+	return name + " (" + env + ")"
+}
+
+// repositoryItems are the names that a repository's workflows read.
+func repositoryItems(jobs []Job, v Vault) []Item {
 	var lacking, fromVault []string
 	for _, j := range jobs {
-		if len(j.Secrets)+len(j.Vars) > 0 {
+		if len(j.Secrets)+len(j.Vars) > 0 || (v.On && !v.Answers && j.AsksVault) {
 			lacking = append(lacking, j.Ref)
 		}
 		if j.FromVault || (v.Ready() && len(j.Secrets)+len(j.Vars) > 0) {
@@ -861,7 +941,8 @@ func secretItems(jobs []Job, v Vault) []Item {
 	switch {
 	case v.On && !v.Answers:
 		// Every name it holds is unknown until it answers, so nothing past
-		// it can be said.
+		// it can be said. Nor does a run that reads any get further, also one
+		// whose names other stores hold: it is asked before them.
 		if len(lacking) == 0 {
 			return nil
 		}
@@ -961,8 +1042,12 @@ func collectionItem(v Vault, repo string, jobs []Job) Item {
 		Manual: []string{"on an admin device of the vault, not this one; if the vault has no collection " + repo +
 			" yet, `" + v.command() + " collections create " + repo + "` there first, then `" + v.command() + " set` each name"}}
 	for _, j := range jobs {
-		it.Secrets = mergeLabels(it.Secrets, j.Secrets, j.Env)
-		it.Vars = mergeLabels(it.Vars, j.Vars, j.Env)
+		for _, name := range j.Secrets {
+			it.Secrets = merge(it.Secrets, []string{inEnvironment(name, secretScope(j, name)[1])})
+		}
+		for _, name := range j.Vars {
+			it.Vars = merge(it.Vars, []string{inEnvironment(name, j.Env)})
+		}
 		if !slices.Contains(it.Jobs, j.Ref) {
 			it.Jobs = append(it.Jobs, j.Ref)
 		}
@@ -973,23 +1058,29 @@ func collectionItem(v Vault, repo string, jobs []Job) Item {
 
 // namesItem is a repository's secrets, or with vars its variables, that no
 // store here holds, each with the command that sets it where it will be read:
-// the vault when the machine reads it, and otherwise this machine.
+// the vault when the machine reads it, and otherwise this machine. repo is ""
+// for the secrets of the whole machine, which only this machine holds.
 func namesItem(repo string, jobs []Job, v Vault, vars bool) (Item, bool) {
 	it := Item{ID: itemSecrets + repo, Title: repo + "'s secrets set here"}
-	if vars {
+	switch {
+	case vars:
 		it = Item{ID: itemVars + repo, Title: repo + "'s variables set here"}
+	case repo == "":
+		it = Item{ID: itemMachineSecrets, Title: "the whole machine's secrets set here"}
 	}
-	vaulted := v.reads()
+	vaulted := v.reads() && repo != ""
+	var shorter []string
 	for _, j := range jobs {
 		names := j.Secrets
 		if vars {
 			names = j.Vars
 		}
 		for _, name := range names {
-			label := name
-			if j.Env != "" {
-				label = name + " (" + j.Env + ")"
+			scope := []string{repo, j.Env}
+			if !vars {
+				scope = secretScope(j, name)
 			}
+			label := inEnvironment(name, scope[1])
 			have := it.Secrets
 			if vars {
 				have = it.Vars
@@ -997,7 +1088,12 @@ func namesItem(repo string, jobs []Job, v Vault, vars bool) (Item, bool) {
 			if slices.Contains(have, label) {
 				continue
 			}
-			it.Yours = append(it.Yours, setArgv(v, repo, j.Env, name, vaulted, vars))
+			long := secrets.Lookup{Scope: slices.DeleteFunc(slices.Clone(scope), func(s string) bool { return s == "" }), Name: name}.ShorterName()
+			if long != "" && !vars && !vaulted {
+				shorter = append(shorter, name+": "+long)
+			} else {
+				it.Yours = append(it.Yours, setArgv(v, scope[0], scope[1], name, vaulted, vars))
+			}
 			if vars {
 				it.Vars = append(it.Vars, label)
 			} else {
@@ -1008,11 +1104,13 @@ func namesItem(repo string, jobs []Job, v Vault, vars bool) (Item, bool) {
 			it.Jobs = append(it.Jobs, j.Ref)
 		}
 	}
-	if len(it.Yours) == 0 {
+	n := len(it.Secrets) + len(it.Vars)
+	if n == 0 {
 		return Item{}, false
 	}
-	it.Have = fmt.Sprintf("%d not set", len(it.Yours))
+	it.Have = fmt.Sprintf("%d not set", n)
 	switch {
+	case repo == "":
 	case vaulted:
 		it.Manual = []string{"on a device that may write collection " + repo + ", each value on stdin; " +
 			"it reaches this machine when the vault syncs"}
@@ -1020,11 +1118,22 @@ func namesItem(repo string, jobs []Job, v Vault, vars bool) (Item, bool) {
 		it.Manual = []string{"or keep them in the vault, one copy every machine reads: " +
 			"docs/secrets.md, \"From the vault\""}
 	}
+	it.Manual = append(it.Manual, shorter...)
 	return it, true
 }
 
+// secretScope is where a value for a secret of j goes: a repository and an
+// environment, each "" for none.
+func secretScope(j Job, name string) []string {
+	if at, ok := j.SecretScopes[name]; ok {
+		return append(slices.Clone(at), "", "")[:2]
+	}
+	return []string{j.Repo, j.Env}
+}
+
 // setArgv is the command that sets one name where a job of repo in env reads
-// it first: the environment's own when the job has one.
+// it first: the environment's own when the job has one. repo is "" for a name
+// of the whole machine, which no vault holds.
 func setArgv(v Vault, repo, env, name string, vaulted, vars bool) []string {
 	switch {
 	case vaulted:
@@ -1044,23 +1153,14 @@ func setArgv(v Vault, repo, env, name string, vaulted, vars bool) []string {
 		}
 		return append(argv, name, "<value>")
 	}
-	argv := []string{"latem", "secrets", "set", "--repo", repo}
+	argv := []string{"latem", "secrets", "set"}
+	if repo != "" {
+		argv = append(argv, "--repo", repo)
+	}
 	if env != "" {
 		argv = append(argv, "--env", env)
 	}
 	return append(argv, name)
-}
-
-func mergeLabels(into, names []string, env string) []string {
-	for _, n := range names {
-		if env != "" {
-			n += " (" + env + ")"
-		}
-		if !slices.Contains(into, n) {
-			into = append(into, n)
-		}
-	}
-	return into
 }
 
 func imageItems(d definition, r *Runner, images []Image) []Item {

@@ -118,7 +118,7 @@ func (d *DB) ClaimNext(ctx context.Context, runners []string) (Run, error) {
 	// appear in the text. Suppressed with a reason per the project lint policy.
 	//nolint:gosec // no caller-supplied value is concatenated into this SQL
 	query := `
-		UPDATE runs SET state = ?, expires_at = NULL
+		UPDATE runs SET state = ?, expires_at = NULL, ` + claimBegan + `
 		 WHERE id = (
 		       SELECT q.run_id FROM queue q JOIN runs r ON r.id = q.run_id
 		        WHERE r.state = ?` + filter + `
@@ -174,7 +174,7 @@ func runnerFilter(runners []string) (string, []any) {
 func (d *DB) Claim(ctx context.Context, runID string) error {
 	return d.tx(ctx, func(t *sql.Tx) error {
 		res, err := t.ExecContext(ctx,
-			`UPDATE runs SET state = ?, expires_at = NULL WHERE id = ? AND state = ?`,
+			`UPDATE runs SET state = ?, expires_at = NULL, `+claimBegan+` WHERE id = ? AND state = ?`,
 			string(protocol.StateClaimed), runID, string(protocol.StateQueued))
 		if err != nil {
 			return fmt.Errorf("store: Claim %s: %w", runID, err)

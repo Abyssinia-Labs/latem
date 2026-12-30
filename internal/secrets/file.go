@@ -120,11 +120,30 @@ func (p *FileProvider) Resolve(_ context.Context, name string) (Value, error) {
 	if len(e.also) > 0 {
 		// Not ErrNotFound: falling through to the Keychain would sign with a
 		// third value nobody chose.
-		return nil, fmt.Errorf("file: %s defines %s on lines %s, so neither is used; "+
-			"`latem secrets set --store file %s` keeps one, and `latem secrets rm --store file %s` removes them all",
-			p.path, name, lineList(e), name, name)
+		return nil, p.definedTwice(name, e)
 	}
 	return append(Value(nil), e.value...), nil
+}
+
+// definedTwice says how to mend a name that the file defines more than once.
+// name is as the file has it, with the scope in it, which `latem secrets set`
+// takes apart from the name.
+func (p *FileProvider) definedTwice(name string, e fileEntry) error {
+	keep := "latem secrets set --store file"
+	if scope, bare, ok := ParseStored(name); ok {
+		if len(scope) > 0 && strings.Contains(scope[0], "_") {
+			scope[0] = "R" // the key it is made from may have another character there
+		}
+		for i, part := range scope {
+			keep += []string{" --repo ", " --env "}[i] + part
+		}
+		keep += " " + bare
+	} else {
+		keep += " [--repo R] [--env E] NAME"
+	}
+	return fmt.Errorf("file: %s defines %s on lines %s, so neither is used: "+
+		"`latem secrets rm --store file --stored %s` removes them all, and `%s` then stores the one that is meant",
+		p.path, name, lineList(e), name, keep)
 }
 
 // read returns the file's bytes after checking that it is safe to read at all.

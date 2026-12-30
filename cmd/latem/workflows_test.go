@@ -611,3 +611,79 @@ func TestWorkflowsCheck_AnotherVersion(t *testing.T) {
 	lacks(t, out, "Bun has another version: package.json's packageManager asks for 1.3.14, this machine has 1.4.5; the job runs with that",
 		"latem setup apply bun-1.3.14", "1 of 1 jobs can run on this machine")
 }
+
+// A job that names an environment on the machine's list is checked as the
+// release that it will be: on a docker runner, with its environment's secrets.
+func TestWorkflowsCheck_AJobThatNeedsARelease(t *testing.T) {
+	locked := strings.Replace(baseConfig, `allowed_refs = ["main"]`, "allowed_refs = [\"main\"]\nrelease_environments = [\"Production\"]", 1) +
+		"\n[label_aliases]\nubuntu-latest = [\"linux\"]\n"
+	native := "[[runner]]\nname = \"host\"\nexecutor = \"native\"\nlabels = [\"linux\"]\n\n"
+	check := func(body string, set ...string) string {
+		t.Helper()
+		dir := configDirWith(t, body)
+		fakeStores(t, true)
+		noAgentRunning(t)
+		fakeOrigin(t, "git@github.com:me/app.git")
+		if len(set) > 0 {
+			if out, err := latemIn(t, dir, "value\n", append([]string{"secrets", "set"}, set...)...); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+		}
+		out, _ := latemIn(t, dir, "", "workflows", "check", checkout(t, map[string]string{"deploy.yml": deployWorkflow}), "--repo", "app", "--no-color")
+		return out
+	}
+	const says = "it deploys to production, which this machine lets a job do only with its owner's release"
+
+	// Stored for the whole repository, the released job doesn't get it.
+	lacks(t, check(locked, "--repo", "app", "CONVEX_DEPLOY_KEY"), says, "secrets with no value for environment production: CONVEX_DEPLOY_KEY")
+	out := check(strings.Replace(locked, "[[runner]]", native+"[[runner]]", 1), "--repo", "app", "--env", "production", "CONVEX_DEPLOY_KEY")
+	lacks(t, out, says, "runs on linux", "1 of 1 jobs")
+	before, _, _ := strings.Cut(locked, "[[runner]]")
+	_, aliases, _ := strings.Cut(locked, "[label_aliases]")
+	out = check(before+native+"[label_aliases]"+aliases, "--repo", "app", "--env", "production", "CONVEX_DEPLOY_KEY")
+	lacks(t, out, "a released job runs on a docker runner, and host is none")
+}
+
+// A release that every run would refuse is no way to run a job here, and the
+// check says why in the run's own words.
+func TestWorkflowsCheck_AJobThatNoReleaseCovers(t *testing.T) {
+	const says = "it deploys to production, which this machine lets a job do only with its owner's release"
+	on := func(events, jobs string) string { return "on: " + events + "\njobs:\n" + jobs }
+	const deploy = "  deploy:\n    environment: production\n    runs-on: [linux]\n"
+	const step = "    steps: [{run: ./deploy.sh}]\n"
+	const build = "  build:\n    runs-on: [linux]\n    steps: [{run: make, id: m}]\n"
+	const outputs = "    outputs: {tag: \"${{ steps.m.outputs.tag }}\"}\n"
+	for name, tc := range map[string]struct {
+		files map[string]string
+		why   string // "" is a job that a release can run
+	}{
+		"a push's":       {map[string]string{"d.yml": on("push", deploy+step)}, ""},
+		"after a job":    {map[string]string{"d.yml": on("push", build+deploy+"    needs: build\n"+step)}, ""},
+		"a dispatch too": {map[string]string{"d.yml": on("[pull_request, workflow_dispatch]", deploy+step)}, ""},
+		"a matrix":       {map[string]string{"d.yml": on("push", deploy+"    strategy: {matrix: {region: [eu, us]}}\n"+step)}, "it is one of a matrix"},
+		"a pull request": {map[string]string{"d.yml": on("pull_request", deploy+step)}, "it builds a pull request"},
+		"outputs":        {map[string]string{"d.yml": on("push", build+outputs+deploy+"    needs: build\n"+step)}, `job "build" hands it outputs`},
+		"files":          {map[string]string{"d.yml": on("push", strings.Replace(build, "[{run: make, id: m}]", "[{uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a, with: {name: x, path: x}}]", 1)+deploy+"    needs: build\n    steps: [{uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093, with: {name: x}}]\n")}, "it downloads another job's files"},
+		"a called one":   {map[string]string{"d.yml": on("push", "  ship:\n    uses: ./.github/workflows/called.yml\n"), "called.yml": on("workflow_call", deploy+step)}, "it is a job of a workflow that this one calls"},
+		"a called one's": {map[string]string{"d.yml": on("push", "  ship:\n    uses: ./.github/workflows/called.yml\n"+deploy+"    needs: ship\n"+step), "called.yml": on("workflow_call", build+outputs)}, `hands it outputs`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := configDirWith(t, strings.Replace(baseConfig, `allowed_refs = ["main"]`, "allowed_refs = [\"main\"]\nrelease_environments = [\"production\"]", 1))
+			fakeStores(t, true)
+			noAgentRunning(t)
+			fakeOrigin(t, "git@github.com:me/app.git")
+			out, err := latemIn(t, dir, "", "workflows", "check", checkout(t, tc.files), "--repo", "app", "--no-color")
+			lacks(t, out, says)
+			if tc.why == "" {
+				if err != nil || strings.Contains(out, "no release covers") {
+					t.Errorf("a release can run it: %v\n%s", err, out)
+				}
+				return
+			}
+			lacks(t, out, "no release covers this job: ", tc.why)
+			if exitCode(err) != ExitFailure {
+				t.Errorf("exit %d (%v)\n%s", exitCode(err), err, out)
+			}
+		})
+	}
+}

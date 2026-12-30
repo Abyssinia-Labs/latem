@@ -33,6 +33,37 @@ func (m *memoryKeychain) Remove(_ context.Context, name string) (bool, error) {
 	return ok, nil
 }
 
+func (m *memoryKeychain) CanRename(_ context.Context, from, to string) error {
+	if _, taken := m.items[to]; taken {
+		return secrets.ErrTaken
+	}
+	if _, ok := m.items[from]; !ok {
+		return secrets.ErrNotFound
+	}
+	return nil
+}
+
+func (m *memoryKeychain) Rename(_ context.Context, from, to string) error {
+	if _, taken := m.items[to]; taken {
+		return secrets.ErrTaken
+	}
+	v, ok := m.items[from]
+	if !ok {
+		return secrets.ErrNotFound
+	}
+	m.items[to] = v
+	delete(m.items, from)
+	return nil
+}
+
+// Resolve reads an item back, as the Keychain's provider does.
+func (m *memoryKeychain) Resolve(_ context.Context, name string) (secrets.Value, error) {
+	if v, ok := m.items[name]; ok {
+		return secrets.Value(v), nil
+	}
+	return nil, secrets.ErrNotFound
+}
+
 func (m *memoryKeychain) Names(context.Context) ([]string, error) {
 	return slices.Sorted(maps.Keys(m.items)), nil
 }
@@ -167,10 +198,10 @@ func TestSecretsListAndRm(t *testing.T) {
 	want := "SCOPE\tNAME\tSTORE\n" +
 		"*\tCLOUDFLARE_API_TOKEN\tfile, keychain (file answers)\n" +
 		"*\tMATCH_PASSWORD\tcommand\n" +
-		"*\tODD__NAME\tfile\n" +
+		"?\tODD__NAME\tfile\n" +
 		"app\tSENTRY\tkeychain\n" +
 		"latem-cloud / production\tCONVEX_DEPLOY_KEY\tkeychain\n"
-	if out != want {
+	if rows, note, _ := strings.Cut(out, "\nno job is given"); rows != want || !strings.Contains(note, "latem secrets rename --stored") {
 		t.Errorf("secrets list =\n%s\nwant\n%s", out, want)
 	}
 

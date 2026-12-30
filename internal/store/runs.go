@@ -20,7 +20,7 @@ const runColumns = `id, repo, job, ref, ref_normalized, sha, runner, state,
 	exit_code, error_code, error_message, origin_kind, origin_actor,
 	cancel_reason, inputs_json, created_at, started_at, finished_at,
 	expires_at, approved_at, approved_sha, number, workflow_json,
-	setup_json`
+	setup_json, began, github`
 
 // scanner is satisfied by both *sql.Row and *sql.Rows.
 type scanner interface {
@@ -50,6 +50,7 @@ func scanRun(s scanner) (Run, error) {
 		approvedSHA  sql.NullString
 		workflowJSON sql.NullString
 		setupJSON    sql.NullString
+		began        sql.NullInt64
 	)
 
 	err := s.Scan(
@@ -57,7 +58,7 @@ func scanRun(s scanner) (Run, error) {
 		&exitCode, &errCode, &errMsg, &r.OriginKind, &originActor,
 		&cancelReason, &inputsJSON, &createdAt, &startedAt, &finishedAt,
 		&expiresAt, &approvedAt, &approvedSHA, &r.Number, &workflowJSON,
-		&setupJSON,
+		&setupJSON, &began, &r.GitHub,
 	)
 	if err != nil {
 		return Run{}, err
@@ -80,6 +81,7 @@ func scanRun(s scanner) (Run, error) {
 	r.ExpiresAt = scanTime(expiresAt)
 	r.ApprovedAt = scanTime(approvedAt)
 	r.ApprovedSHA = approvedSHA.String
+	r.Began = beganOf(began)
 
 	if inputsJSON != "" {
 		if err := json.Unmarshal([]byte(inputsJSON), &r.Inputs); err != nil {
@@ -205,6 +207,12 @@ func (d *DB) Create(ctx context.Context, r Run) error {
 		}
 	}
 
+	// A run that is refused as it arrives never begins (A132).
+	var began any
+	if r.State.IsTerminal() {
+		began = beganNo
+	}
+
 	return d.tx(ctx, func(t *sql.Tx) error {
 		// The transaction is BEGIN IMMEDIATE, so this existence check cannot be
 		// raced by a concurrent insert. Checking beats parsing a driver-specific
@@ -230,15 +238,15 @@ func (d *DB) Create(ctx context.Context, r Run) error {
 			  id, repo, job, ref, ref_normalized, sha, runner, state,
 			  exit_code, error_code, error_message, origin_kind, origin_actor,
 			  cancel_reason, inputs_json, created_at, started_at, finished_at,
-			  expires_at, approved_at, approved_sha, number, workflow_json, setup_json
-			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			  expires_at, approved_at, approved_sha, number, workflow_json, setup_json, began
+			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.ID, r.Repo, r.Job, r.Ref, nullString(r.RefNormalized), nullString(r.SHA),
 			nullString(r.Runner), string(r.State),
 			nullInt(r.ExitCode), nullString(string(r.ErrorCode)), nullString(d.red.Redact(r.ErrorMsg)),
 			r.OriginKind, nullString(r.OriginActor),
 			nullString(d.red.Redact(r.CancelReason)), inputs, toUnix(r.CreatedAt),
 			nullTime(r.StartedAt), nullTime(r.FinishedAt), nullTime(r.ExpiresAt),
-			nullTime(r.ApprovedAt), nullString(r.ApprovedSHA), number, workflow, setup,
+			nullTime(r.ApprovedAt), nullString(r.ApprovedSHA), number, workflow, setup, began,
 		)
 		if err != nil {
 			return fmt.Errorf("store: Create %s: %w", r.ID, err)

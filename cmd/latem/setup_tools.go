@@ -750,26 +750,32 @@ func asksFor(a versions.Ask, c tools.Choice) bool {
 // giveRepoTool writes c into [repos.<key>] tools, in place of another version
 // of the same tool, and returns the line it wrote.
 func giveRepoTool(cfg *config.Config, key string, c tools.Choice) (string, error) {
-	var list []string
-	for _, have := range cfg.Repos[key].Tools {
-		h, err := tools.Parse(have)
-		if err == nil && h.Tool.Name == c.Tool.Name {
-			continue
+	line := ""
+	_, err := editConfigNow(cfg.Paths, func(body string, now *config.Config) (string, error) {
+		repo := now.Repos[key]
+		if !sameRepo(repo, cfg.Repos[key]) {
+			return "", fmt.Errorf("repos.%s was given to another repository or removed meanwhile", key)
 		}
-		list = append(list, have)
-	}
-	list = append(list, c.Name())
-	slices.Sort(list)
-	if slices.Equal(list, slices.Sorted(slices.Values(cfg.Repos[key].Tools))) {
-		return "", nil
-	}
-	path := []string{"repos", key}
-	if _, err := editConfig(cfg.Paths, func(body string) (string, error) {
-		return setTableKey(body, path, []string{"repos"}, "tools", tomlStringList(list))
-	}); err != nil {
+		var list []string
+		for _, have := range repo.Tools {
+			h, err := tools.Parse(have)
+			if err == nil && h.Tool.Name == c.Tool.Name {
+				continue
+			}
+			list = append(list, have)
+		}
+		list = append(list, c.Name())
+		slices.Sort(list)
+		if slices.Equal(list, slices.Sorted(slices.Values(repo.Tools))) {
+			return body, nil
+		}
+		line = "[repos." + key + "] tools = " + tomlStringList(list)
+		return setTableKey(body, []string{"repos", key}, []string{"repos"}, "tools", tomlStringList(list))
+	})
+	if err != nil {
 		return "", err
 	}
-	return "[repos." + key + "] tools = " + tomlStringList(list), nil
+	return line, nil
 }
 
 // The real machine, behind toolchainDeps' seams.

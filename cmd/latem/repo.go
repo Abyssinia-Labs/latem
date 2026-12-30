@@ -31,7 +31,8 @@ comments included — byte for byte, then ask the running agent to reload.`,
 		Args: noArgs,
 		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
-	cmd.AddCommand(newRepoAddCommand(), newRepoListCommand(), newRepoReleaseRefsCommand(), newRepoRemoveCommand())
+	cmd.AddCommand(newRepoAddCommand(), newRepoListCommand(), newRepoReleaseRefsCommand(),
+		newRepoReleaseEnvironmentsCommand(), newRepoRemoveCommand())
 	return cmd
 }
 
@@ -103,14 +104,8 @@ func runRepoAdd(cmd *cobra.Command, f repoAddFlags) error {
 	url := "https://github.com/" + f.slug + ".git"
 
 	if cfg, err := loadConfig(); err == nil {
-		if r, ok := cfg.Repos[f.key]; ok {
-			return fmt.Errorf("repos.%s is already in %s (%s); remove it first with `latem repo remove %s`, "+
-				"or pick another name with --key", f.key, paths.File, r.URL, f.key)
-		}
-		for _, k := range slices.Sorted(maps.Keys(cfg.Repos)) {
-			if slug, ok := cfg.Repos[k].GitHubRepository(); ok && strings.EqualFold(slug, f.slug) {
-				return fmt.Errorf("%s is already allowed, as repos.%s", f.slug, k)
-			}
+		if err := repoIsNew(cfg, f); err != nil {
+			return err
 		}
 	}
 
@@ -138,6 +133,11 @@ func runRepoAdd(cmd *cobra.Command, f repoAddFlags) error {
 		table += "require_approval_otherwise = true\n"
 	}
 	warning, err := editConfig(paths, func(body string) (string, error) {
+		if now, err := config.Parse([]byte(body), config.Options{Dir: paths.Dir}); err == nil {
+			if err := repoIsNew(now, f); err != nil {
+				return "", err
+			}
+		}
 		return insertAfter(body, []string{"repos"}, table), nil
 	})
 	if err != nil {
@@ -163,6 +163,20 @@ func runRepoAdd(cmd *cobra.Command, f repoAddFlags) error {
 		"  latem secrets set --repo %s <NAME>   a secret its workflows read\n", f.key, f.key)
 	printf(out, "\nA branch that an agent writes, such as a fix's, does not belong in --allowed-refs, which trusts it like main: "+
 		"see `latem repo release-refs --help`\n")
+	return nil
+}
+
+// repoIsNew refuses a repository that cfg has already, or whose key it has.
+func repoIsNew(cfg *config.Config, f repoAddFlags) error {
+	if r, ok := cfg.Repos[f.key]; ok {
+		return fmt.Errorf("repos.%s is already in %s (%s); remove it first with `latem repo remove %s`, "+
+			"or pick another name with --key", f.key, cfg.Paths.File, r.URL, f.key)
+	}
+	for _, k := range slices.Sorted(maps.Keys(cfg.Repos)) {
+		if slug, ok := cfg.Repos[k].GitHubRepository(); ok && strings.EqualFold(slug, f.slug) {
+			return fmt.Errorf("%s is already allowed, as repos.%s", f.slug, k)
+		}
+	}
 	return nil
 }
 
@@ -333,9 +347,13 @@ func newRepoListCommand() *cobra.Command {
 				if release == "" {
 					release = "-"
 				}
-				rows = append(rows, []string{k, slug, refs, r.URL, release})
+				environments := "-"
+				if list := cfg.ReleaseEnvironmentsOf(slug); len(list) > 0 {
+					environments = strings.Join(list, ",")
+				}
+				rows = append(rows, []string{k, slug, refs, r.URL, release, environments})
 			}
-			printTable(out, []string{"KEY", "REPOSITORY", "ALLOWED REFS", "URL", "RELEASE REFS"}, rows)
+			printTable(out, []string{"KEY", "REPOSITORY", "ALLOWED REFS", "URL", "RELEASE REFS", "RELEASE ENVIRONMENTS"}, rows)
 			return nil
 		},
 	}
@@ -350,20 +368,23 @@ func newRepoRemoveCommand() *cobra.Command {
 Removes [repos.<key>] and its vars and environments from config.toml, and asks
 the running agent to reload. Secrets stored for the repository are not
 touched — ` + "`latem secrets list --repo <key>`" + ` shows them — and neither is its
-mirror, which the daily maintenance pass ages out.`,
+mirror, which the daily maintenance pass ages out.
+
+Its release_refs and release_environments go with it. Added again, the
+repository has neither until a person says so.`,
 		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
-			paths := config.DerivePaths(configDir())
-			key, err := resolveRepoKey(args[0])
+			cfg, err := loadConfig()
 			if err != nil {
 				return err
 			}
-			removed := 0
-			warning, err := editConfig(paths, func(body string) (string, error) {
-				var updated string
-				updated, removed = removeTables(body, []string{"repos", key})
-				return updated, nil
+			paths := cfg.Paths
+			key, removed := "", 0
+			warning, err := editRepo(cfg, args[0], func(body, of string) (string, error) {
+				key = of
+				body, removed = removeTables(body, []string{"repos", key})
+				return body, nil
 			})
 			if err != nil {
 				return err
@@ -383,13 +404,39 @@ mirror, which the daily maintenance pass ages out.`,
 	}
 }
 
-// resolveRepoKey finds the config key an argument names: a key as written, or
-// the owner/name of a repository the config allows.
+// resolveRepoKey is [repoKeyIn] of the config as it is now.
 func resolveRepoKey(arg string) (string, error) {
+	_, key, err := loadRepo(arg)
+	return key, err
+}
+
+// loadRepo is the config and the key in it that arg names.
+func loadRepo(arg string) (*config.Config, string, error) {
 	cfg, err := loadConfig()
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
+	key, err := repoKeyIn(cfg, arg)
+	return cfg, key, err
+}
+
+// sameRepo reports whether two entries, each from a config of another moment,
+// are one repository: by its name on GitHub, or by the URL when neither has one.
+func sameRepo(a, b *config.Repo) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	of, onGitHub := a.GitHubRepository()
+	other, too := b.GitHubRepository()
+	if onGitHub || too {
+		return onGitHub && too && strings.EqualFold(of, other)
+	}
+	return a.URL == b.URL
+}
+
+// repoKeyIn finds the key of cfg that an argument names: a key as written, or
+// the owner/name of a repository the config allows.
+func repoKeyIn(cfg *config.Config, arg string) (string, error) {
 	if _, ok := cfg.Repos[arg]; ok {
 		return arg, nil
 	}

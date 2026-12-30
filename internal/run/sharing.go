@@ -32,6 +32,9 @@ const (
 // one exception is an approved job on a runner that does not isolate it, which
 // takes the package caches for the reason a pull request's does, below.
 //
+// A released job shares with none on any ref, main's too (A132): the owner
+// signed one commit, and a folder that other jobs write is no part of it.
+//
 // An approval is for one commit, typed by a person who read it, and it reaches
 // no further than that commit. So on Docker the job it is for shares with none.
 //
@@ -51,6 +54,8 @@ const (
 func (x *execution) shares(on *Runner, what leftover) (sharing.Group, bool) {
 	changes, pull := x.run.ChangesBase() != "", x.isPullRequest()
 	switch {
+	case x.release != nil:
+		return sharing.Group{}, false
 	case x.releaseRef && (keepsGroups(on) || what != packageCaches || !x.approvedHere()):
 		return sharing.Group{}, false // before the branches, since it is one: see above
 	case !keepsGroups(on) && what == warmWorkspace && changes:
@@ -83,6 +88,8 @@ func sharedBy(on *Runner, group sharing.Group) string {
 func (x *execution) noteSharesNothing(on *Runner, what string) {
 	why := fmt.Sprintf("%s is no branch, tag or pull request, so it shares none with other jobs", x.refNormalized)
 	switch {
+	case x.release != nil:
+		why = "a released job shares none with other jobs"
 	case x.releaseRef:
 		why = "a job on a ref in release_refs shares none with other jobs"
 	case x.isPullRequest() && !keepsGroups(on):

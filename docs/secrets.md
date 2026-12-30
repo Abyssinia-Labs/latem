@@ -29,8 +29,96 @@ afresh, so nothing needs a reload.
 **`--repo` and `--env` say which jobs a value is for.** A workflow job of repo
 `R` in environment `E` looks a name up as `R__E__NAME`, then `R__NAME`, then
 `NAME` — most specific first (A50) — and `set` files the value under exactly
-the name that lookup builds. A value with neither flag is for every job on
+the name that lookup reads. A value with neither flag is for every job on
 the machine.
+
+**One environment is one whatever stands between its words** (A131). latem
+reads every character of an environment's name that is not a letter, a digit
+or `_` as `_`: `prod-eu` and `prod_eu` are the same environment here, and share
+their secrets. Capitals count, so write a name as the workflow does. The vault
+is the exception: it keeps the name as it is typed there, so an entry in
+`prod-eu` is found by a job that writes `prod-eu`, and not by one that writes
+`prod_eu`.
+
+**A job gets a secret only by its repository, its environment and its name**,
+never by the name a store has for it. A job in `.latem/jobs.yaml`, which has
+no environment, reads what is stored for the whole machine and nothing else.
+
+**A stored name that could mean two secrets is given to no job.**
+`app__MY__KEY` is `MY__KEY` of `app`, or `KEY` of its environment `MY`. It
+happens when `__` is in the secret's own name or, with `-` read as `_`, in the
+environment's or the repository's key, and when an underscore stands where two
+of them meet, as in `app___KEY`. A job that would read such a value is refused
+with `E_MISSING_SECRET`, and the refusal has the command that says which it is:
+
+```console
+$ latem secrets rename --stored app__MY__KEY --repo app MY__KEY
+renamed in the Keychain: app__MY__KEY
+  is now latem___app__MY_0_0KEY
+```
+
+The value is moved without being shown or typed again, and the workflow stays
+as it is. `set` files such a secret under the new form by itself: `latem___`,
+then the parts with each `_` in them written `_0`. For a value that comes from
+`LATEM_SECRET_<NAME>` or `[secrets.commands]`, use that name there. Kist is
+asked by the parts and has no such names.
+
+`rename` is one step. The new name has to be free in secrets.env and in the
+Keychain, and in `[secrets.commands]`; otherwise nothing changes, and the
+message says how to keep either value. Both stores are asked whether they can
+take it before either is changed. Should one still fail, the message says under
+which name each has the value, and which commands finish it. Commands that change secrets wait for
+each other. A name that is too long to store that way, about 120 characters
+with `__` in it, needs a shorter one, in the store and in the workflow.
+
+**Two commands find such names, and each sees what the other can't:**
+
+- `latem doctor` reads the stored names by themselves. It names each that is
+  unclear whoever asks for it, and `latem secrets list` shows it with the scope
+  `?`. That includes the names of a repository that this machine no longer
+  builds: `latem secrets rm --stored <name>` removes one.
+- `latem workflows check`, in a checkout of the repository, looks up what its
+  jobs ask for, the way a run does. `app__MY__KEY` is in order by itself: it is
+  `KEY` of the environment `MY`, and `list` shows it as that. A workflow that
+  reads `MY__KEY` may have meant it, or another value that nobody has stored
+  yet. The check says both, and which command goes with which: look before you
+  move it, because moving it takes it from the jobs of `MY`.
+
+Neither sees a `LATEM_SECRET_*` variable, which is in the agent's environment.
+The refused run names one of those.
+
+**Updating a machine from a latem that has no `secrets rename`:**
+
+1. Look first. Install the new one in a folder of its own, which changes
+   nothing for the one that runs, and ask it: `latem doctor`, and then
+   `latem workflows check` in a checkout of each repository.
+
+   ```console
+   $ curl -fsSL https://raw.githubusercontent.com/Abyssinia-Labs/latem/main/install.sh | LATEM_INSTALL_DIR=~/latem-next sh
+   $ ~/latem-next/latem doctor
+   $ cd ~/code/app && ~/latem-next/latem workflows check
+   ```
+
+2. Update. The renames come after it: the latem from before doesn't read the
+   new form, and would give a workflow an empty secret. Until its rename a job
+   that needs one is refused, and does nothing.
+3. For each name, make sure which secret it is, and then type its command.
+4. Did you change `[secrets.commands]`, or a `LATEM_SECRET_*` variable? Restart
+   the agent: `latem service restart`. It reads both only as it starts, and
+   needs the variable where the service gets its environment.
+5. Check each one: `latem secrets list` shows it with its repository and
+   environment, and `latem workflows check` finds nothing more to say.
+6. If a job is refused later all the same, go by its error, and run it again.
+
+**Going back to the latem from before, and forward again**, in this order:
+
+1. Let the jobs that read a renamed secret finish, and put the old latem back.
+2. Type each renamed secret again with its `latem secrets set`, before it takes
+   a job that reads one. The value in the new form stays beside it, unread.
+3. Before you update again, take that one away wherever the value has changed
+   since, because the new latem reads it first. The one from step 1 above does
+   it: `~/latem-next/latem secrets rm --stored latem___…`. Then go on from
+   step 2 above.
 
 **`latem secrets copy` moves a value to another machine** that builds the
 same repository, over ssh, on its stdin — never in an argument there either:
@@ -114,7 +202,9 @@ way out of it. When you sign one job of it with your passkey, that job gets the 
 the environment you signed for, once, and no other: a name that is only stored for the
 repository, or for the whole machine, is not even looked up, and the log names it. So
 store what a deploy needs with `--env`. See
-[Branches an agent writes](configuration.md#branches-an-agent-writes).
+[Branches an agent writes](configuration.md#branches-an-agent-writes). The same goes for every job
+that deploys to one of the repository's `release_environments` (A132): see
+[Environments only you deploy to](configuration.md#environments-only-you-deploy-to).
 
 ## From the vault
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -439,6 +440,14 @@ type registration struct {
 // have broken anything, and it is installed with a warning saying what is still
 // missing.
 func writeRegistration(paths config.Paths, r registration) (warning string, err error) {
+	err = changeConfig(paths, func() error {
+		warning, err = writeRegistrationLocked(paths, r)
+		return err
+	})
+	return warning, err
+}
+
+func writeRegistrationLocked(paths config.Paths, r registration) (warning string, err error) {
 	original, err := os.ReadFile(paths.File)
 	switch {
 	case err == nil:
@@ -468,7 +477,7 @@ func writeRegistration(paths config.Paths, r registration) (warning string, err 
 			paths.File, loadsAfter)
 	}
 
-	if err := writeFileAtomic(paths.File, []byte(updated), 0o600); err != nil {
+	if err := writeConfigAtomic(paths.File, original, []byte(updated)); err != nil {
 		return "", err
 	}
 	return warning, nil
@@ -638,13 +647,14 @@ func tomlStrings(values []string) string {
 	return "[" + strings.Join(quoted, ", ") + "]"
 }
 
-// writeFileAtomic replaces a file through a temporary and a rename, at an
-// explicit mode.
+// writeConfigAtomic replaces config.toml through a temporary and a rename, at
+// 0600, if it still has what the command read: was, or nil for no file. The
+// lock keeps the other latem commands out, and an editor takes no lock.
 //
 // config.toml holds no secret, but it is the file the agent refuses to start
 // without, and a machine that lost power during `latem register` should come
 // back with the config it had rather than half of a new one.
-func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+func writeConfigAtomic(path string, was, data []byte) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".config.toml-*")
 	if err != nil {
@@ -656,7 +666,7 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 		_ = os.Remove(name) // a no-op once the rename has succeeded
 	}()
 
-	if err := tmp.Chmod(mode); err != nil {
+	if err := tmp.Chmod(0o600); err != nil {
 		return fmt.Errorf("setting the mode on %s: %w", path, err)
 	}
 	if _, err := tmp.Write(data); err != nil {
@@ -667,6 +677,13 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("closing %s: %w", path, err)
+	}
+	now, err := os.ReadFile(path) //nolint:gosec // the machine's own config.toml
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("reading %s: %w", path, err)
+	}
+	if os.IsNotExist(err) != (was == nil) || !bytes.Equal(now, was) {
+		return fmt.Errorf("nothing was written: %s changed meanwhile, run it again", filepath.Base(path))
 	}
 	if err := os.Rename(name, path); err != nil {
 		return fmt.Errorf("installing %s: %w", path, err)

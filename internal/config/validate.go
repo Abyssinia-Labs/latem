@@ -323,6 +323,12 @@ func validateRepos(cfg *Config) []error {
 		if err := registry.ValidateReleaseRefs(repo.ReleaseRefs); err != nil {
 			add("repos.%s: %v", name, err)
 		}
+		if err := registry.ValidateReleaseEnvironments(repo.ReleaseEnvironments); err != nil {
+			add("repos.%s: %v", name, err)
+		}
+		if _, named := repo.GitHubRepository(); len(repo.ReleaseEnvironments) > 0 && !named {
+			add("repos.%s: release_environments needs the repository's name on GitHub, which a release is signed for; add github = \"owner/name\"", name)
+		}
 		if len(repo.AllowedRefs) == 0 && len(repo.ReleaseRefs) == 0 && !repo.RequireApprovalOtherwise {
 			add("repos.%s: allowed_refs is empty and require_approval_otherwise is false, so no ref can ever run; list the refs you trust, or set require_approval_otherwise = true to gate them behind `latem approve`", name)
 		}

@@ -113,7 +113,7 @@ func TestDoctor_SaysWhoseSignatureReleasesAndWhatIsMissing(t *testing.T) {
 			levelWarn, []string{"name on GitHub", `github = "owner/name"`}},
 	} {
 		cfg := loadConfigIn(t, configDirWith(t, c.body))
-		got := newTestDoctor("linux", t.TempDir(), nil, cfg, nil).checkReleases()
+		got := newTestDoctor("linux", t.TempDir(), nil, cfg, nil).checkReleases(t.Context())
 		if len(got) != 1 || got[0].Level != c.level {
 			t.Errorf("%s: %+v", name, got)
 			continue
@@ -124,7 +124,27 @@ func TestDoctor_SaysWhoseSignatureReleasesAndWhatIsMissing(t *testing.T) {
 		lacks(t, out.String(), "app: release refs ")
 	}
 	cfg := loadConfigIn(t, configDirWith(t, baseConfig))
-	if got := newTestDoctor("linux", t.TempDir(), nil, cfg, nil).checkReleases(); len(got) != 0 {
+	if got := newTestDoctor("linux", t.TempDir(), nil, cfg, nil).checkReleases(t.Context()); len(got) != 0 {
 		t.Errorf("a machine without release_refs has %+v", got)
+	}
+}
+
+// The patterns replace the whole list, so a yes counts for the one that was
+// shown and for no other.
+func TestReleaseRefs_AreNotWrittenOverWhatChangedDuringTheQuestion(t *testing.T) {
+	const refs = `allowed_refs = ["main"]`
+	for name, during := range map[string]string{
+		"another list":            refs + "\nrelease_refs = [\"zen-*\"]",
+		"another trusted ref":     `allowed_refs = ["main", "agent/*"]`,
+		"another repository's":    refs + "\ngithub = \"me/other\"",
+		"approval for the others": refs + "\nrequire_approval_otherwise = true",
+	} {
+		dir := configDirWith(t, baseConfig)
+		noAgentRunning(t)
+		_, _, err := atTerminal(t, saysYesAfter(t, dir, refs, during), "repo", "release-refs", "app", fixPattern, "--config-dir", dir)
+		if err == nil || !strings.Contains(err.Error(), "changed while this asked") ||
+			readConfigFile(t, dir) != strings.Replace(baseConfig, refs, during, 1) {
+			t.Errorf("%s: %v\n%s", name, err, readConfigFile(t, dir))
+		}
 	}
 }

@@ -15,7 +15,7 @@ import (
 // mapProvider answers from a map: the values stored on "this machine".
 type mapProvider map[string]string
 
-func (m mapProvider) Name() string { return "map" }
+func (m mapProvider) Name() string { return "file" }
 
 func (m mapProvider) Resolve(_ context.Context, name string) (secrets.Value, error) {
 	v, ok := m[name]
@@ -140,5 +140,21 @@ func TestShellWord(t *testing.T) {
 		if got := shellWord(in); got != want {
 			t.Errorf("shellWord(%q) = %s, want %s", in, got, want)
 		}
+	}
+}
+
+// What is copied is what a run here would read under that scope, and no value
+// that may be another repository's.
+func TestSecretsCopy_StopsAtANameWithTwoReadings(t *testing.T) {
+	dir := configDirWith(t, baseConfig)
+	calls := fakeCopy(t, mapProvider{"app__MY__KEY": "whose-value", "other__KEY": "others-value"}, nil)
+	for _, argv := range [][]string{{"--repo", "app", "MY__KEY"}, {"other__KEY"}} {
+		_, err := latemIn(t, dir, "", append([]string{"secrets", "copy", "--to", "mini"}, argv...)...)
+		if err == nil || !strings.Contains(err.Error(), "latem secrets rename --stored ") || strings.Contains(err.Error(), "-value") {
+			t.Errorf("%v: %v", argv, err)
+		}
+	}
+	if len(*calls) != 0 {
+		t.Errorf("ssh ran: %q", *calls)
 	}
 }

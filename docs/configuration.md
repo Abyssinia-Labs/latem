@@ -113,13 +113,61 @@ environment alone, on a docker runner, and `latem approve` gives it all it asks 
   one that you approve for a native runner uses the caches there.
 - The release names the repository as GitHub does. When `url` is not a github.com one, write
   `github = "owner/name"` under `[repos.myapp]`.
-- An older latem refuses a config that has either setting. Before you go back to one:
+- An older latem refuses a config that has either setting. [Before you go back to
+  one](#before-you-go-back-to-an-older-latem):
   `latem release-key remove`, and `latem repo release-refs myapp --off` for each repository
   that has the list. A repository with `release_refs` and nothing else needs another rule
   first, or none of its refs could run: `--off` then changes nothing and says which lines to
   choose from.
 
 `latem doctor` says what is still missing.
+
+### Environments only you deploy to
+
+`release_environments` are environments that no job deploys to unless you signed that exact job
+with your passkey, on any branch and whoever sent it (A132).
+
+```toml
+[repos.myapp]
+release_environments = ["production"]
+```
+
+It is yours to write, at this machine's terminal, and applies at once:
+
+```bash
+latem release-key set
+latem repo release-environments me/myapp production
+latem repo release-environments me/myapp --off production    # takes it away again
+```
+
+- **Every job that names the environment is refused without your release**: each push to `main`,
+  and `latem run`, `latem try` and `latem approve` too. Without a pinned passkey all of them are.
+- A released job runs on a docker runner, shares no cache, and gets the secrets stored for that
+  environment and no others. Store what a deploy needs with `--env production`.
+  `latem workflows check` checks such a job as the released one it will be, and says so.
+- **Some jobs no release covers**, and so they can't deploy there: one leg of a matrix, a job of a
+  workflow that another one calls, a pull request's, and one that takes files or outputs from
+  another job. `latem workflows check` fails such a job and names the reason.
+- **A job that doesn't name the environment isn't held by this.** On a native runner a job can read
+  every secret store of the machine. So keep that environment's secrets off a machine with a native
+  runner, or protect the branches that may build there.
+- Your release is good for an hour at most, and only while the agent runs that was running when you
+  were shown the job. After an update or a restart, release again.
+- The list is the repository's on GitHub, and holds for every entry here of that repository.
+- `prod-eu` and `Prod EU` are one environment.
+
+### Before you go back to an older latem
+
+An older latem doesn't start with `[release_key]`, `release_refs` or `release_environments` in its
+config, and keeps none of their promises. In this order:
+
+1. Let every released job end, or cancel it. One that waits would run by the older latem's rules.
+2. For each repository that has them: `latem repo release-environments <key> --off <environment>…`
+   and `latem repo release-refs <key> --off`.
+3. `latem release-key remove`.
+
+Until you are back and the lists are too, this machine deploys to those environments without your
+passkey. Latem Cloud sees that the machine has no list.
 
 What this machine can run of a repository it allows, and how to run one of its
 jobs before you push, are in [Jobs](jobs.md#github-workflows).

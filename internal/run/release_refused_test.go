@@ -78,6 +78,11 @@ func TestRelease_AnythingElseThanWasSignedIsRefused(t *testing.T) {
 		{"no name on GitHub", `github = "owner/name" under [repos.app]`, func(h *releaseHarness, _ *releasetest.Intent, _ *protocol.RunRequest) {
 			h.cfg.Repos["app"].GitHub = ""
 		}},
+		// Production and production have secrets of their own (A131).
+		{"another spelling of its environment", `it was signed for the environment "Production", and its file names "production"`,
+			func(h *releaseHarness, i *releasetest.Intent, _ *protocol.RunRequest) {
+				*i = i.With("environment", "Production")
+			}},
 		{"no isolated runner", "it needs a docker runner", func(h *releaseHarness, _ *releasetest.Intent, _ *protocol.RunRequest) {
 			h.exec.name = "native"
 		}},
@@ -183,9 +188,8 @@ func TestRelease_GoesToTheRunnerThatIsolates(t *testing.T) {
 	}
 }
 
-// A release is no way in for a ref that no list has, and none is needed where
-// a ref is trusted already.
-func TestRelease_ForARefThatIsNotInReleaseRefsIsNotLookedAt(t *testing.T) {
+// A release is no way in for a ref that no list has.
+func TestRelease_IsNoWayInForARefThatNoListHas(t *testing.T) {
 	h := newReleaseHarness(t, "docker")
 	app := h.cfg.Repos["app"]
 	app.ReleaseRefs = nil
@@ -200,14 +204,36 @@ func TestRelease_ForARefThatIsNotInReleaseRefsIsNotLookedAt(t *testing.T) {
 	if err != nil || r.State != protocol.StateRejected || r.ErrorCode != protocol.ErrInvalidRef {
 		t.Errorf("a ref in no list: %s/%s %v", r.State, r.ErrorCode, err)
 	}
+}
 
-	req = h.deploy("run2")
-	req.Ref, req.Event.Ref = "refs/heads/main", "refs/heads/main"
-	req.Release = releasetest.New(t).Release("{}")
-	succeeded(t, h.start(o, req, shipWorkflow))
-	if log := h.logContents("run2"); !strings.Contains(log, "a release, which was not looked at") {
-		t.Errorf("the log does not say so:\n%s", log)
+// A132: a job that came with a release is the one its owner signed, or
+// nothing, also on a ref where the same job without one would run.
+func TestRelease_IsCheckedOnEveryRef(t *testing.T) {
+	h := newReleaseHarness(t, "docker")
+	o := h.build()
+	onMain := func(id string) protocol.RunRequest {
+		req := h.deploy(id)
+		req.Ref, req.Event.Ref = "refs/heads/main", "refs/heads/main"
+		return req
 	}
+	req := onMain("run1")
+	req.Release = releasetest.New(t).Release("{}")
+	refused(t, h, h.start(o, req, shipWorkflow), "not signed by the passkey pinned")
+
+	req = onMain("run2")
+	req.Release = h.passkey.Release(h.intentFor(shipWorkflow).With("ref", "refs/heads/main").Text())
+	succeeded(t, h.start(o, req, shipWorkflow))
+	if env := h.env.executed()[0].Env; env["DEPLOY_KEY"] == "" || env["REPO_ONLY"] != "" || env["MACHINE_ONLY"] != "" {
+		t.Errorf("a released job on main had %v", env)
+	}
+	if spec := h.env.runSpec(); spec.ToolCache != "" || !spec.OwnToolCache {
+		t.Errorf("a released job on main shares the tool cache %q", spec.ToolCache)
+	}
+
+	h.exec.name, h.secret.asked, h.exec.prepared = "native", nil, 0
+	req = onMain("run3")
+	req.Release = h.passkey.Release(h.intentFor(shipWorkflow).With("ref", "refs/heads/main").With("approvalId", "another").Text())
+	refused(t, h, h.start(o, req, shipWorkflow), "it needs a docker runner")
 }
 
 // main may have moved since the owner looked, so a released job's checkout

@@ -15,7 +15,9 @@ func TestRelease_FieldsOnlyToAControlPlaneThatSays216(t *testing.T) {
 		Repos: []protocol.RepoInfo{{Key: "app", GitHub: "me/app", ReleaseRefs: []string{"*-incident-fix-*"}}, {Key: "other"}},
 	}
 	for version, want := range map[string]bool{"": false, "2.12": false, "2.14": false, "2.15": false, "2.16": true, "2.17": true, "3.0": true} {
-		h := newHarness(t, func(o *harnessOptions) { o.hello = &helloFrame{MachineID: "mch_test", Version: version} })
+		h := newHarness(t, func(o *harnessOptions) {
+			o.hello, o.noBeat = &helloFrame{MachineID: "mch_test", Version: version}, true
+		})
 		h.AwaitConnected(t)
 		h.AwaitResumes(t, 1)
 		awaitSessionHello(t, h, version)

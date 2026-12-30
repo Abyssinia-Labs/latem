@@ -350,6 +350,12 @@ func (r *recordingSecrets) Resolve(ctx context.Context, name string) (secrets.Va
 	return v, err
 }
 
+func (r *recordingSecrets) Name() string { return r.inner.Name() }
+
+func (r *recordingSecrets) ResolveIn(ctx context.Context, scope []string, name string) (secrets.Value, error) {
+	return r.Resolve(ctx, secrets.StoredName(name, scope...))
+}
+
 func (r *recordingSecrets) Providers() []string { return r.inner.Providers() }
 
 // tokenPayload decodes the claims out of the bearer token on a request.
@@ -429,4 +435,8 @@ func TestAppStoreSetDetail(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (r *recordingSecrets) ResolveStored(ctx context.Context, stored string) (secrets.Value, error) {
+	return r.Resolve(ctx, stored)
 }

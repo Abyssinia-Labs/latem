@@ -167,3 +167,10 @@ func noAgentRunning(t *testing.T) *int {
 		return agent.ReloadStatus{}, agent.ErrNoAgent
 	})
 }
+
+func writeConfigFile(t *testing.T, dir, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, config.FileName), []byte(body), 0o600); err != nil {
+		t.Error(err)
+	}
+}

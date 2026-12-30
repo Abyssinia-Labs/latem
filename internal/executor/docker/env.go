@@ -7,6 +7,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -50,7 +51,7 @@ type runEnv struct {
 	ensureImage   func(ctx context.Context, ref string) error
 	requirePinned bool
 	stepSeq       int
-	sidecar       string
+	sidecars      []string
 	// grace is the SIGTERM-to-SIGKILL pause for a step stopped in place (A45).
 	grace time.Duration
 	// oomKills is the run container's oom_kill count as last read, so that
@@ -449,15 +450,23 @@ func (e *runEnv) Close(ctx context.Context) error {
 	}
 
 	e.mu.Lock()
-	sidecar := e.sidecar
+	sidecars := slices.Clone(e.sidecars)
 	e.mu.Unlock()
-	if sidecar != "" {
-		_ = e.api.ContainerRemove(ctx, sidecar, container.RemoveOptions{Force: true})
+	// The run's own container goes whatever becomes of these, and a step's
+	// container that stayed is an error like any other: it can still be running.
+	var stayed error
+	for _, id := range sidecars {
+		if err := e.removeSidecar(ctx, id); err != nil && stayed == nil {
+			stayed = err
+		}
 	}
 
 	err := e.api.ContainerRemove(ctx, e.containerID, container.RemoveOptions{Force: true})
 	if err != nil && !isNotFound(err) {
 		return wrapErr(protocol.ErrExecutor, err, "remove container %s", e.name)
+	}
+	if stayed != nil {
+		return stayed
 	}
 	// After the containers, because a volume in use cannot be removed. One
 	// that is already gone is success, as it is for the container.
@@ -469,6 +478,19 @@ func (e *runEnv) Close(ctx context.Context) error {
 
 	e.mu.Lock()
 	e.removed = true
+	e.mu.Unlock()
+	return nil
+}
+
+// removeSidecar removes one step's own container, which stays on the run's
+// list until it is gone, so that Close tries again and says so.
+func (e *runEnv) removeSidecar(ctx context.Context, id string) error {
+	err := e.api.ContainerRemove(ctx, id, container.RemoveOptions{Force: true})
+	if err != nil && !isNotFound(err) {
+		return wrapErr(protocol.ErrExecutor, err, "remove a step's container %s", id)
+	}
+	e.mu.Lock()
+	e.sidecars = slices.DeleteFunc(e.sidecars, func(s string) bool { return s == id })
 	e.mu.Unlock()
 	return nil
 }
@@ -554,15 +576,12 @@ func (e *runEnv) runContainerStep(
 		return -1, nil, fmt.Errorf("create container %s: %w", name, err)
 	}
 	e.mu.Lock()
-	e.sidecar = created.ID
+	e.sidecars = append(e.sidecars, created.ID)
 	e.mu.Unlock()
 	defer func() {
 		rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		defer cancel()
-		_ = e.api.ContainerRemove(rmCtx, created.ID, container.RemoveOptions{Force: true})
-		e.mu.Lock()
-		e.sidecar = ""
-		e.mu.Unlock()
+		_ = e.removeSidecar(rmCtx, created.ID)
 	}()
 
 	if err := e.api.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {

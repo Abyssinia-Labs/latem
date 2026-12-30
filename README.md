@@ -154,6 +154,7 @@ latem approve <run-id>               local only, at a terminal: you type the com
 latem register [--url U] [--token-file F] [--code XXXX-XXXX]   no token: approve this machine in the browser, or on the web app page that gave the code
 latem repo add <owner/name> | list | remove <key|owner/name>
 latem secrets set | list | rm [--repo R] [--env E] NAME   value from stdin or a hidden prompt
+latem secrets rename --stored STORED [--repo R] [--env E] NAME   say what a name with two readings is
 latem secrets copy --to HOST [-i KEY] [--repo R] [--env E] NAME...   to another machine, on ssh's stdin
 latem vars set | rm --repo R [--env E] NAME [VALUE]
 latem vars list [--repo R] [--env E]   config.toml's and, with [secrets] vault = true, the vault's, and which answers

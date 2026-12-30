@@ -44,7 +44,7 @@ func (x *execution) machineSecrets() []string {
 			if name == workflow.TokenSecret && x.req.Token != "" {
 				continue
 			}
-			if len(x.secretLookup()(name)) == 0 {
+			if len(x.secretReader().Lookups(name)) == 0 {
 				continue
 			}
 		}

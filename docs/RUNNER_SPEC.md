@@ -183,7 +183,7 @@ The inbound command set is **closed at five kinds**: `run`, `cancel`, `plan` (A5
 
 A `run` carries `{id, repo, job, ref, inputs, origin}`. It MUST NOT carry commands, scripts, images, environment definitions, file paths, executor selection, cache configuration, timeouts, or label overrides. `RunRequest` has no field capable of expressing any of those.
 
-A `run` may also carry `release`: a text that the owner signed with a passkey, and the signature (A129). It is no definition. It is looked at only for a ref in the repository's `release_refs`, on a machine where a person pinned that passkey at the terminal, and all it can do is let one job start, once, that the pinned commit defines. A field in it that the agent does not know changes nothing.
+A `run` may also carry `release`: a text that the owner signed with a passkey, and the signature (A129). It is no definition. It is checked for every run that comes with one, on any ref (A132), against the passkey that a person pinned at the machine's terminal, and all it can do is let one job start, once, that the pinned commit defines. A field in it that the agent does not know changes nothing.
 
 A `cancel` carries `{id, actor, reason}` and nothing executable. `reason` is display-only: capped at 200 runes, never interpolated, never passed to a shell, redacted before it is logged or persisted. It exists so a build stopped from a phone says why.
 
@@ -267,6 +267,8 @@ Runs on non-matching refs enter `awaiting_approval` and require a local `latem a
 A release (A129) is the other approval, and the only one that is not typed at the machine. The owner's passkey signs one job of a ref in `release_refs`, a broker carries what was signed, and the machine checks it against a public key that a person pinned at its terminal. So a broker still cannot grant an approval. It can deliver one, for that job at that commit, once.
 
 A ref in `release_refs` is never trusted as one in `allowed_refs` is, also when it matches both. Its jobs run on an isolated runner when they ask for nothing, and wait for `latem approve` or a release otherwise.
+
+An environment in a repository's `release_environments` (A132) is deployed to by released jobs alone. A job that names one and has no release is refused, on every ref and whoever sent it, `latem run`, `latem try` and `latem approve` included.
 
 `latem try` (A76) approves locally too: the run it queues is a commit it has just made from the operator's working tree, and it is created approved for exactly that commit, in the row, where no broker can write.
 
@@ -384,7 +386,8 @@ type RunRequest struct {
     Ref    string            `json:"ref"`              // validated, INV-3
     Inputs map[string]string `json:"inputs,omitempty"` // declared inputs only
     Origin Origin            `json:"origin"`           // for audit only
-    // Release lets one job of a ref in release_refs deploy (A129). Absent for
+    // Release lets one job deploy that is of a ref in release_refs (A129), or
+    // names an environment in release_environments (A132). Absent for
     // every other run.
     Release *Release         `json:"release,omitempty"`
 }
@@ -569,6 +572,12 @@ approval_ttl = "24h"
 # `latem repo release-refs myapp '*-incident-fix-*'`, at this machine's terminal.
 # release_refs = ["*-incident-fix-*"]
 
+# `release_environments` are deployed to only with the owner's signature, from
+# every ref and whoever sent the job (A132). They hold for each entry here of the
+# same repository on GitHub. Off unless written:
+# `latem repo release-environments myapp production`, at this machine's terminal.
+# release_environments = ["production"]
+
 # `tools` are exact versions this repository's jobs have on a native runner, in
 # front of the machine's own. `latem setup apply rust-1.100.1` writes it (A125).
 # What the commit itself asks for, in .bun-version, .nvmrc and the like, comes
@@ -579,8 +588,8 @@ approval_ttl = "24h"
 url          = "ssh://git@forgejo.internal/me/api.git"
 allowed_refs = ["main", "refs/tags/v*"]
 
-# The passkey whose signature releases a deploy from release_refs (A129). Off
-# unless written: `latem release-key set`, at this machine's terminal.
+# The passkey whose signature releases a deploy (A129, A132). Off unless written:
+# `latem release-key set`, at this machine's terminal.
 # [release_key]
 # public_key = "pQECAyYgASFYIA…"
 # origin     = "https://gatherd.dev"
@@ -662,7 +671,7 @@ Running two agents on one machine is possible and unsupported-by-default: pass `
 - Unknown keys are an error (strict decode). `schema_version` mismatch is fatal with a migration hint.
 - Every `[[runner]]` name is unique. Every `allowed_refs` glob compiles.
 - `executor = "tart"` requires `concurrency <= 2` (Apple's licence, §13.2). `executor = "native"` requires `concurrency == 1` (§13.3). Both are enforced here rather than discovered at runtime.
-- Every `release_refs` glob compiles and is of a branch or a tag; `refs/pull/…` has A85. `[release_key]` has both of its lines or neither: an ES256 key on P-256 in COSE's form as base64url, and an `https://` origin with no path (A129).
+- Every `release_refs` glob compiles and is of a branch or a tag; `refs/pull/…` has A85. No `release_environments` entry is empty, no two are one environment, and a repository that has any has a name on GitHub (A132). `[release_key]` has both of its lines or neither: an ES256 key on P-256 in COSE's form as base64url, and an `https://` origin with no path (A129).
 - `token_file` is mode `0600`, and `~/.latem` itself is mode `0700`. A world-readable config directory holding `secrets.env` and a machine token is the whole threat model failing quietly.
 - `metrics_addr`, when non-empty, resolves to a loopback address. A non-loopback value is rejected at load — that is INV-1 enforced in the parser, which is the only place it can be enforced cheaply.
 - `remote_logs` is one of the two declared values; `derived_data` is one of `vm`|`shared`.
@@ -849,7 +858,9 @@ Draft 02 had this gate park the run instead, and amendment A27 removed that. A r
 
 If *any* expansion could match, proceed and let gate 8 decide for real against the one that actually exists. The check is sound in the direction that matters: it never lets something through that gate 8 would admit on its own.
 
-**`release_refs` at the gates** (A129). At gates 4 and 8 a ref in it is as admissible as one in `allowed_refs`. A `run` with a `release` for such a ref is checked in three places, and refused with `E_RELEASE` at the first check that fails: at gate 8 the signature, that it is a release, its times, and that it names this machine, repository, ref, commit, file, job, event, attempt and inputs; where the file is compiled, its digest, and then the job's environment and what the job reads; at gate 15 that the runner isolates it and that the release was never used. Gate 13 gives a released job the first runner with its labels *that isolates it*. Gate 15 holds a job without a release that asks for a secret, an environment, a token that can write or a native runner. Gate 18 mounts no cache for either.
+**`release_refs` at the gates** (A129). At gates 4 and 8 a ref in it is as admissible as one in `allowed_refs`. A `run` with a `release`, on any ref (A132), is checked in three places, and refused with `E_RELEASE` at the first check that fails: at gate 8 the signature, that it is a release, its times, and that it names this machine, repository, ref, commit, file, job, event, attempt and inputs; where the file is compiled, its digest, and then the job's environment and what the job reads; at gate 15 that the runner isolates it and that the release was never used. Gate 13 gives a released job the first runner with its labels *that isolates it*. Gate 15 holds a job without a release that asks for a secret, an environment, a token that can write or a native runner. Gate 18 mounts no cache for either.
+
+**`release_environments` at the gates** (A132). Where the file is compiled, a job that has no release and names a listed environment is `rejected` with `E_RELEASE`, before gate 15 could hold it. List, release and clock are looked at again as the release is used, before the first secret, and once more right before the first step, each time in one step with a reload of the config. After the last look the run is written down as begun, on the disk, and then its first step starts.
 
 **Gate 5 vs gate 17.** The runner is not selected until gate 13, so gate 5 can only enforce the weakest floor across enabled runners. Gate 17 re-checks the selected runner's own `min_free_gb` — the Tart runner's 150 GB is not a sensible bar for admitting a Docker job. Checking twice costs one `statfs` and prevents both a false rejection and a build that dies at 80% with a full disk.
 
@@ -1233,8 +1244,9 @@ Rules:
 - A job that its owner released (A129) gets the secrets of the environment it was signed for and no others: in every link of the chain only the name scoped `R/E` is asked, never `R/NAME` or a bare `NAME`. A name that is only there reads as empty, and the log says so. The release is written down as used before the first is read.
 - `latem secrets set [--repo R] [--env E] NAME` writes a value where links 2 and 3 read it, under the scoped name the run's lookup builds (A50, A54); the value arrives on stdin or at a prompt that does not echo, never in argv. `latem secrets list` prints names and scopes and reads no value. A value with a control character in it other than tab and a line ending is refused, and so is a variable's (A73).
 - A workflow job's variables are read from the vault too, with `[secrets] vault = true` (A104): a variable entry, never a secret's, in each scope before config.toml's (A96).
+- A secret is asked for by its parts, a repository, an environment and a name, in every link of the chain. A link that holds one flat name for it answers only when that name can be read as those parts and no others; one that can be read in two ways is given to no job, which is refused with the command that renames it (A131).
 - `latem secrets copy --to HOST [--repo R] [--env E] NAME...` reads each value from secrets.env or the Keychain here, under exactly that scope, and hands it to `latem secrets set` on HOST over ssh, on its stdin (A73).
-- A name secrets.env defines twice has no value, and the error names its lines; every other name in the file still resolves. `secrets set --store file` keeps one line and `secrets rm --store file` removes them all (A73).
+- A name secrets.env defines twice has no value, and the error names its lines; every other name in the file still resolves. `secrets set --store file` keeps one line and `secrets rm --store file` removes them all (A73); the error gives both with the name's repository and environment as flags (A131).
 
 ---
 
@@ -1413,8 +1425,10 @@ latem register [--url U] [--token-file F] [--code XXXX-XXXX]   Write config + ma
 latem service reload                 Apply config.toml to the running agent (SIGHUP, A54)
 latem repo add <owner/name> | list | remove <key>   Edit [repos.*] and reload (A54)
 latem repo release-refs <key> <pattern>… | --off   Branches an agent writes: their jobs are held, and one deploys only with a release; asks at a terminal, and off one exits 4 (A129)
+latem repo release-environments <key|owner/name> [--off] <environment>… | --close   Environments that only a release deploys to; asks at a terminal, and off one exits 4. --close: nothing is left of what a failed clean-up may have left (A132)
 latem release-key set [--origin O] | show | remove   Pin the passkey that releases them: at a terminal, once its fingerprint is compared and typed; off one exits 4. remove needs none (A129)
 latem secrets set | list | rm [--repo R] [--env E] NAME   Values from stdin or a hidden prompt (A54)
+latem secrets rename --stored STORED [--repo R] [--env E] NAME   Say which secret a stored name with two readings is (A131)
 latem secrets copy --to HOST [-i KEY] [--repo R] [--env E] NAME...   To another machine's `secrets set`, on ssh's stdin (A73)
 latem vars set | list | rm --repo R [--env E] NAME [VALUE]   Edit [repos.*.vars] and reload (A54); list shows OpenVault's too, and which answers (A96)
 latem vault <args>...               The vault's own command, kist (else pinkvault, else latem-vault, else openvault), run with these arguments; says how to install it when it is missing (A110, A113, A115)
@@ -1442,6 +1456,7 @@ latem version
 - **Mirrors and `work_dir` are on the same filesystem** — if not, §12's clones silently stop hardlinking and every run gets slower for no visible reason
 - Every configured repo reachable with current credentials. One this machine's login cannot read is a warning rather than a failure when it is an https GitHub repository and a control plane is configured, because jobs bring a token for it (A72)
 - For each repository with `release_refs`: the refs, the pinned passkey's fingerprint, and what is missing before a release can run: a pinned passkey, the repository's name on GitHub, a docker runner. A pattern that takes in a plain name in `allowed_refs` is a warning, since that branch is then held too (A129)
+- For each repository with `release_environments`: which they are, the pinned passkey's fingerprint, the same things that a release still needs, and each clean-up of an earlier run that is still open (A132)
 - **A GitHub login the agent cannot reach at boot**, on Linux (A72): `gh` keeps its login in a desktop keyring, which stays locked until someone logs in, and the agent starts before that. doctor runs in the session with the keyring open, so the repo check above passes on the machine this is about
 - Every declared secret resolvable (names only), with a warning for any resolving shorter than 6 characters (§16)
 - **App Store Connect credential *agreement*, not presence** (amendment A35). Under `--secrets`, and only when all three of `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER_ID` and `APP_STORE_CONNECT_KEY_P8` resolve: the key id's shape, the issuer id being a UUID rather than a key id pasted into the wrong field, the `.p8` parsing as EC P-256, whether the key material fingerprints to an `AuthKey_*.p8` on this machine whose name *disagrees* with the key id, and finally a read-only `GET /v1/apps` with both token forms so Apple can say which kind of key this is. Every one of those failures is the same 401 from `fastlane pilot upload`, two minutes into an upload, after a full build. Diagnostics print key ids, fingerprints and bundle ids and never key material (INV-4)
@@ -1492,9 +1507,9 @@ Stable codes; the web app maps them to human copy, and they appear in `Update.Er
 | `E_AMBIGUOUS_REF` | rejected | no | Both `refs/heads/<ref>` and `refs/tags/<ref>` exist; the agent will not guess |
 | `E_UNKNOWN_JOB` | rejected | no | Job absent from the registry at that commit |
 | `E_NO_RUNNER` | rejected | no | No runner carries all `runs_on` labels |
-| `E_RELEASE` | rejected | no | The job came with a release that may not be used here: not signed by the pinned passkey, for another job, too late, on a runner that does not isolate it, or used already. The message says which, and it cannot be approved: the owner starts the job again and releases that one (A129) |
+| `E_RELEASE` | rejected; failed when the last look before the first step finds it | no | The job names an environment that only a release deploys to, and has none (A132). Or it came with one that may not be used here: not signed by the pinned passkey, for another job, too late, on a runner that does not isolate it, or used already. The message says which, and it cannot be approved: the owner starts the job again and releases that one (A129) |
 | `E_BAD_INPUT` | rejected | no | Undeclared input, or a type/bound violation |
-| `E_MISSING_SECRET` | rejected | no | Declared secret did not resolve |
+| `E_MISSING_SECRET` | rejected | no | Declared secret did not resolve, or the name it is stored under has two readings (A131) |
 | `E_SETUP_OFF` | rejected | no | A `setup` on a machine whose `[agent] install_tools` is not on, as config.toml is on disk now (A124) |
 | `E_SETUP_UNKNOWN_TOOL` | rejected | no | A `setup` names a tool that is not on this agent's list, or not for this machine's system. None of its tools is installed (A124) |
 | `E_SETUP_BUSY` | rejected | **yes** | Another `setup` is waiting or running here (A124) |
@@ -1571,6 +1586,8 @@ CREATE TABLE runs (
   approved_at       INTEGER,        -- local `latem approve` (INV-5, amendment A27)
   approved_sha      TEXT,           -- the commit that approval pinned
   number            INTEGER NOT NULL DEFAULT 0,  -- this machine's run counter (amendment A36)
+  began             INTEGER,        -- 0: no step was let through; 1: one may have run; NULL: not known (A132)
+  github            TEXT NOT NULL DEFAULT '',  -- the repository that was for, as GitHub names it, in lower case; '': not known (A132)
   UNIQUE(id)
 );
 CREATE INDEX runs_state_idx ON runs(state) WHERE state NOT IN
@@ -1626,7 +1643,36 @@ CREATE TABLE releases (
   environment TEXT NOT NULL,
   spent_at    INTEGER NOT NULL
 );
+
+-- The environments that need a release, by the repository's GitHub name in lower
+-- case and the folded environment, and since when, as sent (A132).
+CREATE TABLE release_environments (
+  github      TEXT NOT NULL,
+  environment TEXT NOT NULL,
+  since       TEXT NOT NULL,
+  PRIMARY KEY (github, environment)
+);
+
+-- The runs from before that each of them waits for.
+CREATE TABLE release_waits (
+  github      TEXT NOT NULL,
+  environment TEXT NOT NULL,
+  run_id      TEXT NOT NULL,
+  PRIMARY KEY (github, environment, run_id)
+);
+
+-- What a run may have left running, until its runner or a person says otherwise.
+CREATE TABLE open_cleanups (
+  run_id TEXT PRIMARY KEY,
+  repo   TEXT NOT NULL,
+  github TEXT NOT NULL,
+  runner TEXT NOT NULL,
+  what   TEXT NOT NULL,
+  at     INTEGER NOT NULL
+);
 ```
+
+`runs.began`, `release_environments` and `open_cleanups` are written the way a row of `releases` is (A132), which is this:
 
 A row of `releases` is written before the job's first secret is read, and is on disk when the write returns. The database's own commits survive the agent and not a power cut (`synchronous = NORMAL`). This one is synced as part of its commit: `synchronous = FULL` on a connection of its own, and on macOS `fullfsync` too, which flushes the drive's own cache. It waits for no checkpoint, so nobody who reads the database holds it up. When it fails, no secret is read.
 
@@ -6499,7 +6545,7 @@ agent's changes (A91), and nothing is installed for its jobs (A124). One functio
 | `intent` | The text that was signed, byte for byte: LC-115's canonical JSON, at most 64 KiB |
 | `assertion` | `authenticator_data`, `client_data` and `signature`, each base64url, 8 KiB together |
 
-The machine looks at it only where the ref is in `release_refs`. All of these have to hold, in this order, and
+The machine looks at it on every ref (A132; before, only where the ref is in `release_refs`). All of these have to hold, in this order, and
 the first that fails ends the run as `rejected` with `E_RELEASE` and the reason:
 
 1. **The signature.** The client data says `webauthn.get`, the pinned origin and no other page around it. Its
@@ -6509,9 +6555,10 @@ the first that fails ends the run as `rejected` with `E_RELEASE` and the reason:
    this machine refuse a release because another machine had seen a later one. Check 7 is what stops a second use.
 2. **What it is.** `v`, `aud` and `action` are the ones of a release. No object in it names a field twice. A field
    the machine does not know is ignored, so one that narrows what may run needs a new `v`.
-3. **When.** This machine's clock is at most an hour past `expiresAt`. That hour is for a runner that is busy. The two
-   times signed are at most an hour apart, and `shownAt` is at most five minutes ahead of this clock. Latem Cloud
-   writes both, so without these two limits it could have one signed that is good for a year.
+3. **When.** This machine's clock is at least a minute before `expiresAt`, and `shownAt` is at least a minute after this
+   agent started (A132, which took the hour past `expiresAt` away). The two times signed are at most an hour apart, and
+   `shownAt` is at most five minutes ahead of this clock. Latem Cloud writes both, so without these two limits it could
+   have one signed that is good for a year.
 4. **Which job, as the run says it.** `machineId` is this machine. `repository`, `ref`, `sha`, `workflowPath`,
    `jobKey`, `event`, `attempt` and `inputs` equal the run's, the inputs all and no more. The commit is on the ref, as
    for any job (A52). `run.repo` is this machine's own key for the repository and is never what was signed, so
@@ -6594,7 +6641,8 @@ repository").
 *What is left.* An agent with a shell on the machine can edit `config.toml`, as A89 says. So can a native job of
 `main`. A released commit's own scripts have production's secrets: the owner released that commit. A step of an
 unreleased job that breaks out of its container has everything, as a pull request's would. Somebody who deletes
-`state.db` lets a release be used again until it is too late for it, two hours at most.
+`state.db` lets a release be used again until it is too late for it. That takes a restart, after which a release from before it is
+void (A132).
 
 **4. The cases.**
 
@@ -6606,7 +6654,7 @@ unreleased job that breaks out of its container has everything, as a pull reques
 | A run started again | A new attempt, so the old release does not match it, and is spent. Latem Cloud holds it for a new signature |
 | The same run sent again after a lost connection | The same run id is the same run, as today. It was kept with its release, which is no secret, so an agent that restarted while it was queued still has it |
 | Back in the queue for its concurrency group | The same run id may use its own `approvalId` again. No other can |
-| The machine's clock is wrong | Behind by more than five minutes, or ahead by more than the hour or two that are left: every release is refused, and the message has this machine's time beside the times that were signed, and says to set the clock if that is wrong. `latem doctor` compares the clock with the control plane's |
+| The machine's clock is wrong | Behind by more than five minutes, or ahead by more than what is left of the hour: every release is refused, and the message has this machine's time beside the times that were signed, and says to set the clock if that is wrong. `latem doctor` compares the clock with the control plane's |
 | The agent died after the release was spent | The run is `interrupted`. Nothing starts it again. The owner looks, and signs again |
 | Pushed to since | The signed commit still builds if it is on the branch. After a force-push it is not, and the run is refused |
 | A branch that is gone | Refused, as today. So a fix's branch stays until another version is live |
@@ -6615,7 +6663,7 @@ unreleased job that breaks out of its container has everything, as a pull reques
 | A control plane that says less than 2.16 | It is sent none of the heartbeat's three new fields, which it would refuse the whole heartbeat for. Nothing else of the machine's changes |
 | Latem Cloud does not send releases yet | The deploy is held, as any job that names an environment. Safe, and useless until it does |
 | No key pinned | A release is refused, and the reason says what to type |
-| A release for a ref in `allowed_refs` alone | It runs as it does today. The log says that the release was not looked at |
+| A release for a ref in `allowed_refs` alone | It is checked like any other (A132) |
 | `latem approve` for a held one | Unchanged. A person at the terminal who types the commit gives that run what it asks for, a native runner included, as for a pull request. It is wider than a release, and the message says so. A run refused with `E_RELEASE` cannot be approved |
 | A released job on the same labels as a native and a docker runner | It runs on the docker one, in either order in the config (check 6) |
 | A deploy that needs a Mac, a file from the vault (A88) or an identity token (A121) | Each needs a native runner today, so it cannot be released this way. It is approved at the terminal, or deployed from `main` |
@@ -6820,3 +6868,212 @@ action installs its tool again.
 **What it does not change.** Two pull requests of one repository share on a Docker runner. `latem try` and a branch
 that a person approved by hand count as branches, because a person at the machine chose them. The branches and tags of
 all repositories on one runner share, as before.
+
+### Amendment from stored names that could be read in two ways
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A131 | §15, §19, §21, A50, A54, A73, A82, A86 | **A job reads a secret by its repository, its environment and its name, in every store. A store of flat names answers only when the stored name can be read as those parts and as no others. One that has two readings is given to no job: the run is `rejected`, `E_MISSING_SECRET`, with the command that renames it, `latem secrets rename`. `latem secrets set` files such a secret in an exact form. Environments that are stored alike, `prod-eu` and `prod_eu`, are one environment** | LAT-61. A name has one meaning in every store, as it has in the vault since A86 |
+
+**What a flat store holds.** The Keychain, secrets.env, `pass`, `LATEM_SECRET_*` and `[secrets.commands]` keep a value
+under one name. For a secret `NAME` of repository `R` in environment `E` it is `R__E__NAME`, with every character of
+`R` and `E` outside `[A-Za-z0-9_]` written `_` (A50). That stays the stored name wherever it is **clear**: `__` is in
+it once for each part before the name and nowhere else, where overlapping ones count each. So `KEY`, `app__KEY` and
+`app__staging_samples__KEY` are as they were, and what is stored today for an ordinary secret is read as before.
+
+The others are `MY__KEY` at any level, an environment such as `pro--duction`, a key that ends in `-` or `_`, and a name
+that starts with `_` under any scope. Each is stored in the **exact form**: `latem___`, then the parts, written as
+above and with each `_` in them as `_0`, with `__` between. `MY__KEY` of `app` is `latem___app__MY_0_0KEY`. No clear name
+has three underscores in a row, so the two forms never meet, and no two secrets share a stored name in either.
+
+**What a lookup does.** For each scope that A50 gives, most specific first, a flat store is asked for the stored name.
+When that is the exact form and the store has nothing under it, the store is asked whether it has the name as it would
+have been written before. If it does, the lookup stops there with an error that names the stored name, the store and the
+command. It is not a miss: a secret that is not found reads as empty in a workflow, and a deploy would go on without
+it. Nothing of the value is kept. The vault is asked by the parts, as before, and where it answers no flat store is asked.
+
+A job in `.latem/jobs.yaml` declares names without a repository or an environment, so it reads the machine's own.
+
+**One environment.** Two spellings that are stored alike are the same environment for secrets: `prod-eu`, `prod_eu` and
+`prod.eu`. Capitals count here, as they are stored. A release (A129) is for the environment as it was signed, character
+for character: a job whose file writes it in another way is refused, `E_RELEASE`.
+
+**The vault** keeps the parts and is asked by them, spelled as the workflow spells them. An entry `prod-eu/KEY` answers a
+job that writes `prod-eu` and none that writes `prod_eu`, and `latem secrets list` and `latem workflows check` say the same.
+
+**One rule, asked by everybody.** What a job's name is looked up as is made in one place, from its repository, its
+environment, what its caller passes it and whether it was released. The run asks the stores with it. `latem workflows
+check`, `latem try` and what `latem setup` counts ask the same chain, in the same order, over the stores' listings. So a
+check says that a job is refused when its run would be. Within one scope the stores are asked in turn, and each for both
+forms: a store that is asked first and has only the old form stops the run, though a later one has the exact form. The
+check doesn't see a `LATEM_SECRET_*` variable, which is in the agent's environment, nor read a value: a command that
+prints nothing, or an item in the Keychain with an empty value, is there for it.
+
+`latem doctor` and `latem secrets list` have the stored names and no job. They name what is unclear by itself.
+`app__MY__KEY` is clear by itself, as `KEY` of the environment `MY`. When a workflow reads `MY__KEY`, `latem workflows
+check` says both readings, and gives the `rename` only with its condition: it would take the value from the jobs of `MY`.
+
+**Advice is what the lookup says.** `secrets set` and `secrets list` ask it which store a job reads a name from, a
+vault's file after every value, and a warning names a store to clear only when a run reads that one. `latem setup` has
+an item for a secret that a run is refused at, so the kind isn't ready, and asks for what `.latem/jobs.yaml` reads in the
+machine's own stores, whatever the vault holds. Where the vault is read and doesn't answer, a job that reads any secret
+of its repository isn't ready either.
+
+**The commands.** `latem secrets rename --stored STORED [--repo R] [--env E] NAME` has the value that is stored as
+`STORED` stored under the name for those parts, in each store of `secrets set` that has it. It is one step:
+
+- `secrets set`, `rm` and `rename` hold one lock across processes, `secrets.lock` in the config directory, while they
+  look at a store and change it.
+- In secrets.env the name changes on its line, and the file is replaced once. In the Keychain an item is added, which
+  fails if there is one, then read back, and only then the old one is deleted.
+- The new name has to be free in every store that was chosen, and in `[secrets.commands]`. Every store that has the old
+  one is then asked whether it can take the new one: a name that secrets.env has twice, a file that would be too large or
+  can't be replaced, a value that can't be read or doesn't fit. Nothing changes until all of them can.
+- When a write fails after that, the message says for each store which of the two names it has, and gives the commands that
+  finish it, with `--store`. When something else stored a value under the new name meanwhile, it says that both are there
+  and gives no command: which of the two is the right one is for a person to find out.
+- No command writes a secrets.env over the 1 MiB that is read of one. The one that was there stays.
+
+It prints names and never the value. A name whose exact form is over 128 bytes has none, and every message says that it
+needs a shorter name, in the store and in the workflow. `latem secrets rm --stored NAME` removes one by its whole stored
+name. `latem secrets list` shows a name that is no secret of the machine or of a repository in its config with the scope
+`?`, `latem doctor` warns of it, and `latem workflows check` fails a job that a run would refuse.
+
+**Every place that reads a value**, and the test that a job gets none there that is another repository's or
+environment's. `run`, `secrets`, `agent`, `repovars` are packages under `internal/`.
+
+| Read by | From | Test |
+|---|---|---|
+| A workflow job, `${{ secrets.NAME }}` | every store, by A50's scopes | `run` `TestSecretsAreReadByTheirPartsAndNeverAsAnothers`, `TestEveryStoreGivesAJobItsOwn`, `TestTheCheckSaysWhatARunDoes` |
+| A job in `.latem/jobs.yaml`, `secrets:` | every flat store, the machine's own | `run` `TestAJobsYAMLJobReadsNoRepositorysOrEnvironmentsSecret`, `TestEveryStoreGivesAJobItsOwn` |
+| A called workflow's job, `secrets: inherit` or a list (A82) | as its caller, and its own environment | `run` `TestACalledWorkflowsJobReadsWhatItIsPassedAndNoOthers` |
+| A released job (A129) | its environment and nothing wider | `run` `TestRelease_AJobTheOwnerSignedRunsWithItsEnvironmentsSecretsAlone`, `secrets` `TestReaderLookups` |
+| A pull request's job (A85) | nothing before its approval, then as a workflow job | `run` `TestPullRequest_AForksJobGetsNoSecretsUntilItsCommitIsApproved` |
+| A step that reads a vault file (A88) | the vault, by the parts | `run` `TestEveryStoreGivesAJobItsOwn` |
+| `GITHUB_TOKEN` | minted for the job; without one, as any other name | `run` `TestATokenOfTheMachineIsTheRepositorysOwn` |
+| The fetch of a commit (A72) | the token that came with the job, and no store | `run` `TestExecute_FetchToken` |
+| `${{ vars.NAME }}` (A96) | config.toml by its tables, the vault by the parts | `run` `TestAVariableIsTheRepositorysAndTheEnvironmentsOwn` |
+| A native step's environment | the agent's own, without `LATEM_*` | `executor/native` `TestBuildEnviron_DropsTheAgentsLatemNamespace` |
+| `latem workflows check`, `latem try` | the listings | `cmd/latem` `TestWorkflowsCheck_SaysWhatTheRunDoesForAnyStores` |
+| `latem setup` and the heartbeat's readiness (A70) | the same, and what a run is refused at | `cmd/latem` `TestSetup_AJobThatARunRefusesIsNotReady`, `TestSetup_ARegistryJobsSecretIsSetOnTheMachine` |
+| `latem secrets set` and `list`, on who answers | the listings, one scope | `cmd/latem` `TestSecretsSet_AVaultFileIsNotInTheWay` |
+| `latem run NAME`, and the control plane's run of a job by its name | as the job of `.latem/jobs.yaml` that it is | `run` `TestAJobsYAMLJobReadsNoRepositorysOrEnvironmentsSecret` |
+| `latem store check`, by a repository and `--env` | every store, by A50's scopes, files too | `cmd/latem` `TestStoreCheck_SecretsAreLookedUpAsARunLooksThemUp`, `TestStoreCheck_FindsAFileAndNamesARefusal` |
+| `latem doctor --secrets` | each stored name as it is stored, to say whether it answers; no job gets one that way | `cmd/latem` `TestDoctorSecrets_AnUnclearNameIsNotSaidToResolve` |
+| `latem doctor --secrets`, the App Store Connect key | every flat store, the machine's own. Where that is a part of the set, whether the jobs of one repository and one environment get all three, each with a value in it; one that comes back empty is named | `cmd/latem` `TestDoctorCredentials_ASetThatARepositoryCompletes`, `TestDoctorCredentials_ASetIsOneJobs`, `TestDoctorCredentials_AnEmptyValueIsNoPartOfASet` |
+| A plan's `vars` (A52, A96) | as `${{ vars.NAME }}` | `agent` `TestAgent_PlansWithTheVaultsVariablesAndRefusesWhenItIsDown` |
+| The heartbeat's `vars` (A68) | as `${{ vars.NAME }}`, sent as digests | `agent` `TestHeartbeatVars_AreTheVaultsOverConfigs` |
+| `latem secrets copy` | secrets.env and the Keychain, exactly one scope | `cmd/latem` `TestSecretsCopy_StopsAtANameWithTwoReadings` |
+
+The pull of an image, the install of a tool and an identity token read no value from a store.
+
+**Upgrading.** `latem doctor` and then `latem workflows check` for each repository name what needs a rename, and can be
+asked of the new latem before it is the one that runs. The renames come after the update: an earlier latem does not find a
+value in the exact form, and would give a workflow an empty one. Put back, it needs the value again, from its own
+`latem secrets set`. The exact one stays beside it and is read first after the next update, so it is removed before that
+when the value has changed. `[secrets.commands]` and `LATEM_SECRET_*` are read as the agent starts: a rename there needs
+a restart.
+
+### Amendment from environments that only their owner deploys to
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A132 | §5 INV-5, §8, §10 gates 8, 15 and 18, §11, §19, §20, §21, §22, A62, A89, A129, A131, PROTOCOL.md §2.2, §4.2, §4.5 | **A machine has, for a repository, a list of environments that no job deploys to without its owner's release: `release_environments`. It holds on every ref and for every sender, and only a person at the machine's terminal changes it. A release is checked wherever one comes, has no extra hour, and is void when it was shown before the agent started. What a run's last report proves about its release is on the disk before it matters** | LAT-71, LC-115. The control plane holds such a deploy for the owner. With the list the machine does too, by itself |
+
+**What it says.** No job that names one of these environments runs here without its owner's passkey, given for exactly
+that job, once. It says nothing of a job that does not name the environment: which secrets such a job reads is §15's.
+
+**1. The list.** `[repos.X] release_environments`, the names as the workflow files write them. It is the repository's on
+GitHub: every entry with that name is held to the lists of all of them. Two names are one environment when they read the
+same once each character but `A-Z a-z 0-9 _` is a `_` and everything is lower case: `prod-eu` and `Prod EU` are one. The control
+plane compares them the same way, over the same file of pairs: `internal/registry/testdata/environment-names.json`.
+
+**2. Which jobs.**
+
+| The job | Names a listed environment | Names none that is listed |
+|---|---|---|
+| has no release | refused, `E_RELEASE`. Not held: `latem approve` is no way past the list | as before |
+| comes with a release | checked. Good: it runs. Not good: refused | checked, the same way |
+
+The message says both ways out: release the job, or take the environment off the list at the machine's terminal. It says
+as well when no passkey is pinned, for then every such job is refused. A ref outside `allowed_refs` is still held at
+gate 8, before the file is read, and refused once it is approved and read. A release is never for a pull request.
+
+A released job is on a runner that isolates it, shares no cache, gets the secrets of its environment and no wider
+ones, and checks out no commit of the repository but the signed one, on every ref (A129).
+
+**3. When it is looked at.** Three times: where the file is compiled; as the release is used, before the first secret;
+and right before the first step of any kind, a checkout's too. The last two go by one snapshot of the config, in one step
+with a reload. So once `latem service reload` has returned, no job begins by the list, the key or the repository's name
+from before. What was let through before goes on, and the command names it.
+
+**4. The time.** A release is good from the moment the owner was shown the job until the hour they signed, with a minute
+off at both ends, since two clocks can be that far apart: it was shown at least a minute after this agent started, and
+nothing begins in the last minute. The agent's start moves forward when the clock is set forward, and by the time that the
+machine sleeps, which errs on the side of refusing. A restart voids what was shown before it, so a database that is put
+back while the agent is stopped lets no release be used again.
+
+A released run whose first step has not begun ends by itself at the signed end: `rejected`, or `failed` when it was
+running already, with `E_RELEASE`. That is so in the queue, while it waits for a runner and while its image loads. Its
+time limit goes by the clock on the wall, so time that the machine sleeps counts.
+
+**5. What is on the disk first.** Two facts, each synced as a used release is (§22):
+
+- *The release is used*, before the first secret is read.
+- *The run began*: the last look was passed. It is written before the first step, with nothing in between. When it can't be
+  written, no step starts. `false` proves that nothing of the job ran. `true` proves nothing.
+
+A run's last report has both, `release_used` and `began`, also when it is made again after a restart. They are left out
+for a run that a latem from before A132 took on: not known.
+
+**6. What was there before.** The heartbeat says for each listed environment since when, and whether it is `ready`: whether
+every run of the repository from before is over and left nothing. The time stays through a restart. There is a new
+one when a config without the environment was loaded in between, or when a latem without this amendment has run a job
+since, of any repository: whose it was isn't written down.
+
+Whose a run is, is the repository that it was started for, by its name on GitHub. That is written down with the fact that
+it began (`runs.github`), so a key that is given to another repository takes no run along. A run without it counts for
+every repository until it is over, and so does what it may have left.
+
+A run that may have left something running is written down: its environment could not be taken down, a step did not
+end, or the agent died while it ran. It stays open until its runner says that nothing is left, which the agent asks for as
+it starts and then every minute. An executor's `Reap` answers without an error only when that is so. A runner that is gone
+from the config can't say it. Then a person looks, and closes it with `latem repo release-environments <repo> --close`.
+
+An agent that can't write the list down does not go by the new config: a reload is refused, and a start fails.
+
+**7. The command.** `latem repo release-environments <key|owner/name> <environment>…` adds, `--off` takes away. Both ask,
+at a terminal (A89; without one, exit 4), and no frame, `setup apply` or `latem mcp` reaches them. It asks for the
+repository's name on GitHub when the entry has none. It writes, reloads, and then names the runs that go on and the
+clean-ups that are open. When the running agent does not take the change, it exits 1 and says that the machine goes by the
+list it had. `--off` takes a line that would be empty out of the file.
+
+What it writes is its own names, put on or taken off the list that is in the file at that moment: what another command
+changed while it asked stays. An entry that has been removed or given to another repository meanwhile is refused, and
+nothing is written. Every command that changes config.toml reads it, changes it and writes it under one lock across
+processes, `config.lock` in the config directory, and goes by what it finds there: the lists, whether something is there
+already, and which entry is the repository that was named. An entry is the same one while its name on GitHub is, or its URL
+where it has none. Where a yes was about the whole of what was shown, in `latem repo release-refs` and
+`latem release-key set`, it is refused when the file has something else. An editor takes no lock, so right before the file
+is replaced it is compared with what was read. When it changed, nothing is written, and the command says to run it again.
+
+`latem workflows check` asks of a job that names a listed environment what a run asks of a released one
+(`release.JobFacts`). One that no release can cover, such as a leg of a matrix, fails the check with the reason. One that
+a release can cover is checked as released, and the check says that it needs one.
+
+| Case | What happens |
+|---|---|
+| No passkey pinned | Every job that names a listed environment is refused. `doctor`, `setup` and the command say what is missing |
+| The same name in other capitals | Listed is by the rule in 1. What was signed is compared character for character (A131) |
+| `latem run` of a `.latem/jobs.yaml` job | It has no environment, so no list holds it |
+| Two entries for one repository | Both are held to both lists. `--off` takes the name out of each |
+| An entry whose name on GitHub changes while a run is going | The run is held to the list by both names, and a release for the old one is void |
+| A control plane that says less than 2.17 | It is sent none of the new fields. The machine refuses all the same |
+| An older latem over a config with the key | It does not start, and names it. Let released jobs end first, then take every environment off with `--off` |
+
+**The tests that hold it up.** `run` `TestReleaseEnvironments_…` and `TestRelease_…`: each kind of sender and ref, the three looks with
+a reload between them, both ends of the hour, a clock that is set and one that slept, and a write that fails before the
+first step. `store`: the facts and the list through restarts, older runs and renamed entries. `agent`: a crash, a runner that
+does not answer, and one that is gone. `broker/remote`: the frames for a 2.17 peer and for an older one, which `test/conformance` has as they are sent. `cmd/latem`
+`TestReleaseEnvironments_…`: the questions, the exits, what is named, and a file that changes during a question;
+`TestWorkflowsCheck_AJobThatNoReleaseCovers`.

@@ -25,16 +25,21 @@ const releaseKeySetCommand = "latem release-key set"
 func newReleaseKeyCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "release-key",
-		Short: "Pin the passkey whose signature lets a fix's branch deploy",
-		Long: `Pin the passkey whose signature lets a fix's branch deploy (A129).
+		Short: "Pin the passkey whose signature lets a job deploy",
+		Long: `Pin the passkey whose signature lets a job deploy (A129, A132).
 
-A ref in a repository's release_refs is a branch an agent wrote. Its jobs run
-the way a pull request's do, and the one way to deploy it without coming to
-this terminal is a release: one job that you signed with your passkey, on
-Gatherd's page. This machine checks the signature itself, against the key that
-is pinned here. Until one is pinned it refuses every release.
+A release is one job that you signed with your passkey, on Gatherd's page. This
+machine checks the signature itself, against the key that is pinned here. Until
+one is pinned it refuses every release.
 
-` + "`latem repo release-refs`" + ` says which refs those are.`,
+Two settings of a repository make a job need one:
+
+  latem repo release-refs           branches an agent writes: their jobs run the
+                                    way a pull request's do, and a release is
+                                    the one way to deploy one without coming to
+                                    this terminal
+  latem repo release-environments   environments that no job at all deploys to
+                                    without a release, main's included`,
 		Args: noArgs,
 		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
@@ -89,7 +94,7 @@ func runReleaseKeySet(cmd *cobra.Command, origin string) error {
 	// `latem approve` has it.
 	w := cmd.ErrOrStderr()
 	p := &prompter{in: bufio.NewReader(in), out: out}
-	printf(out, "Whoever holds this passkey can deploy, on this machine, a branch in release_refs.\n"+
+	printf(out, "Whoever holds this passkey can deploy on this machine: a branch in release_refs, and to release_environments.\n"+
 		"Copy its public key from Gatherd, and from nowhere else.\n\n")
 	text, err := p.ask("public key: ")
 	if err != nil {
@@ -105,10 +110,24 @@ func runReleaseKeySet(cmd *cobra.Command, origin string) error {
 
 	printf(out, "\n  fingerprint  %s\n  signs on     %s\n", key.Fingerprint(), key.Origin())
 	next := config.ReleaseKey{PublicKey: text, Origin: origin}
+	paths := config.DerivePaths(configDir())
+	// What this says of the pinned key, and what was answered to it, is about
+	// the one that was there when it asked.
+	edit := func(change func(body string) string) (warning string, err error) {
+		return editConfigNow(paths, func(body string, now *config.Config) (string, error) {
+			if now.ReleaseKey != cfg.ReleaseKey {
+				return "", errors.New("nothing was pinned: the pinned passkey changed while this asked. Type this again")
+			}
+			return change(body), nil
+		})
+	}
 	switch was := cfg.ReleaseKey; {
 	case was == next:
+		if _, err := edit(func(body string) string { return body }); err != nil {
+			return err
+		}
 		printf(w, "it is pinned already; nothing was changed\n")
-		return applyReleaseKey(w, config.DerivePaths(configDir()))
+		return applyReleaseKey(w, paths)
 	case was != (config.ReleaseKey{}):
 		printf(out, "  replaces     %s, on %s\n", was.Fingerprint(), was.Origin)
 	}
@@ -127,12 +146,11 @@ func runReleaseKeySet(cmd *cobra.Command, origin string) error {
 		return errors.New("nothing was pinned: that is not how this key's fingerprint begins")
 	}
 
-	paths := config.DerivePaths(configDir())
-	warning, err := editConfig(paths, func(body string) (string, error) {
+	warning, err := edit(func(body string) string {
 		body, _ = removeTables(body, []string{"release_key"})
 		return insertAfter(body, []string{"machine"}, tomlHeader("release_key")+"\n"+
 			"public_key = "+tomlString(next.PublicKey)+"\n"+
-			"origin     = "+tomlString(next.Origin)+"\n"), nil
+			"origin     = "+tomlString(next.Origin)+"\n")
 	})
 	if err != nil {
 		return err
@@ -141,8 +159,8 @@ func runReleaseKeySet(cmd *cobra.Command, origin string) error {
 	if warning != "" {
 		printf(w, "%s\n", warning)
 	}
-	if len(releaseRepos(cfg)) == 0 {
-		printf(w, "no repository has release_refs yet; `latem repo release-refs <key> <pattern>…` sets them\n")
+	if len(releaseRepos(cfg)) == 0 && len(lockedRepos(cfg)) == 0 {
+		printf(w, "no repository needs a release yet; `latem repo release-refs` and `latem repo release-environments` say what does\n")
 	}
 	return applyReleaseKey(w, paths)
 }
@@ -187,7 +205,8 @@ func newReleaseKeyRemoveCommand() *cobra.Command {
 		Long: `Take the pinned passkey away, so that every release is refused.
 
 This needs no terminal: a permission is never kept from being taken away. The
-refs in release_refs stay as they are, and their jobs stay held.
+refs in release_refs stay as they are, and their jobs stay held. So do
+release_environments, and every job that names one is refused.
 
 Exit codes:
   0  no passkey is pinned, and the running agent goes by that, or none runs
@@ -235,9 +254,26 @@ func releaseRepos(cfg *config.Config) []string {
 	})
 }
 
+// lockedRepos are the repositories on GitHub with environments that need a
+// release (A132), each by its first entry's key.
+func lockedRepos(cfg *config.Config) []string {
+	of := cfg.GitHubOf()
+	seen := map[string]bool{}
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(of)), func(k string) bool {
+		slug := of[k]
+		was := seen[slug]
+		seen[slug] = true
+		return was || len(cfg.ReleaseEnvironmentsOf(slug)) == 0
+	})
+}
+
 func showReleaseRepos(w io.Writer, cfg *config.Config) {
 	for _, k := range releaseRepos(cfg) {
 		printf(w, "repos.%s    %s\n", k, strings.Join(cfg.Repos[k].ReleaseRefs, ", "))
+	}
+	for _, k := range lockedRepos(cfg) {
+		slug, _ := cfg.Repos[k].GitHubRepository()
+		printf(w, "%s    environments %s\n", slug, strings.Join(cfg.ReleaseEnvironmentsOf(slug), ", "))
 	}
 }
 

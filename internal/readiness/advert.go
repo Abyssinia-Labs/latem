@@ -85,7 +85,7 @@ func advertItem(it Item, jobs int) protocol.ReadinessItem {
 		// A variable's name, like a secret's, and never its value (A97).
 		names = it.Vars
 	}
-	if (strings.HasPrefix(it.ID, itemSecrets) || strings.HasPrefix(it.ID, itemVars)) && len(names) > 0 {
+	if (it.ID == itemMachineSecrets || strings.HasPrefix(it.ID, itemSecrets) || strings.HasPrefix(it.ID, itemVars)) && len(names) > 0 {
 		budget := advertText
 		if count != "" {
 			budget -= len(", ") + len(count)

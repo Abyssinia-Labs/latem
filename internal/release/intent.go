@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
 const (
@@ -18,11 +20,14 @@ const (
 	// shownFor is how long a release may be good for: from being shown to the
 	// owner until it is too old.
 	shownFor = time.Hour
-	// grace is how long after that a machine still takes one, for a job that
-	// waited for its runner.
-	grace = time.Hour
-	// skew is how far this clock may be behind the one that wrote the release.
-	skew = 5 * time.Minute
+	// margin is kept at both ends (A132): a release counts if it was shown at
+	// least this long after the agent started, and nothing begins in the last
+	// of its hour.
+	margin = time.Minute
+	// Skew is how far this clock may be behind the one that wrote the release.
+	Skew = 5 * time.Minute
+	// Longest is how long after a job arrived its release can still be good.
+	Longest = shownFor + Skew
 )
 
 // The events a release can start from: all that they say is signed.
@@ -109,28 +114,45 @@ func readIntent(text string) (*Intent, error) {
 	return &i, nil
 }
 
-// Fresh is whether the release may still be used at now, by this machine's
-// clock.
+// Fresh is whether the release may still be used at now, by the clock of this
+// machine, whose agent started at started.
 //
 // The control plane writes both times and the owner is not shown them, so
 // neither is believed alone: a release for longer than an hour, or from later
 // than now, is refused. Otherwise one signed today with a date next year would
 // be kept until then. That also makes a wrong clock say so.
-func (i *Intent) Fresh(now time.Time) error {
+//
+// One from before this agent started is refused too (A132): what a machine
+// kept while it was off, or a state put back from a copy, releases nothing.
+func (i *Intent) Fresh(now, started time.Time) error {
 	const at = "2006-01-02 15:04:05 MST"
 	clock := now.UTC().Format(at)
 	switch {
 	case i.ExpiresAt.Before(i.ShownAt) || i.ExpiresAt.Sub(i.ShownAt) > shownFor:
 		return fmt.Errorf("it is good from %s until %s, and a release is good for an hour",
 			i.ShownAt.UTC().Format(at), i.ExpiresAt.UTC().Format(at))
-	case i.ShownAt.After(now.Add(skew)):
+	case i.ShownAt.After(now.Add(Skew)):
 		return fmt.Errorf("it was shown to its owner at %s, and this machine's clock says it is only %s: "+
 			"set the clock, if that is wrong", i.ShownAt.UTC().Format(at), clock)
-	case now.After(i.ExpiresAt.Add(grace)):
-		return fmt.Errorf("it was good until %s and an hour for a busy runner, and this machine's clock says it is %s: "+
+	case !now.Before(i.ExpiresAt.Add(-margin)):
+		return fmt.Errorf("it is good until %s, nothing begins in its last minute, and this machine's clock says it is %s: "+
 			"set the clock, if that is wrong", i.ExpiresAt.UTC().Format(at), clock)
+	case i.ShownAt.Before(started.Add(margin)):
+		return fmt.Errorf("it was shown to its owner at %s, and latem started here at %s: one counts that was shown at least a minute "+
+			"after that. If this machine's clock was wrong as it started, restart latem",
+			i.ShownAt.UTC().Format(at), started.UTC().Format(at))
 	}
 	return nil
+}
+
+// ExpiryOf is when a release says it is over, before anybody has checked its
+// signature: for ending a run early, never for letting one go on. It is zero
+// for a text that says nothing of it.
+func ExpiryOf(r protocol.Release) time.Time {
+	if i, err := readIntent(r.Intent); err == nil {
+		return i.ExpiresAt
+	}
+	return time.Time{}
 }
 
 // Job is the run in hand, in what a release names of it: what this machine

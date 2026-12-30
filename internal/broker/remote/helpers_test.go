@@ -55,6 +55,8 @@ type controlPlane struct {
 	handshakes  int
 	refusals    int
 
+	// kinds is every frame that came, in order.
+	kinds      []frameKind
 	resumes    []protocol.Resume
 	updates    []recordedUpdate
 	heartbeats []protocol.MachineHealth
@@ -309,6 +311,10 @@ func (cp *controlPlane) handle(conn *websocket.Conn, data []byte) {
 	if f.Version != protocol.Version {
 		cp.t.Errorf("frame %s carried protocol version %q, want %q", f.Kind, f.Version, protocol.Version)
 	}
+
+	cp.mu.Lock()
+	cp.kinds = append(cp.kinds, f.Kind)
+	cp.mu.Unlock()
 
 	switch f.Kind {
 	case kindResume:
@@ -651,6 +657,13 @@ func (cp *controlPlane) Duplicates(runID string) int {
 	return cp.duplicates[runID]
 }
 
+// Kinds is every frame that came, in order.
+func (cp *controlPlane) Kinds() []frameKind {
+	cp.mu.Lock()
+	defer cp.mu.Unlock()
+	return slices.Clone(cp.kinds)
+}
+
 func (cp *controlPlane) Resumes() []protocol.Resume {
 	cp.mu.Lock()
 	defer cp.mu.Unlock()
@@ -920,6 +933,16 @@ type harnessOptions struct {
 	// hello is what the control plane says first, set before the broker
 	// dials it.
 	hello *helloFrame
+	// noBeat leaves out the heartbeat that an agent sends as it starts, which
+	// a control plane that says 2.17 gets before anything else (A132).
+	noBeat bool
+	// wrap puts a test's own store in front of the database.
+	wrap func(Store) Store
+	// helloWait overrides [DefaultHelloWait]. Without it a control plane that
+	// says no hello is given next to no time to.
+	helloWait time.Duration
+	// clock is [Options.Clock] (A132).
+	clock func() (now, started time.Time)
 	// setup takes a setup (A124); nil is an agent that installs nothing.
 	setup func(ctx context.Context, req protocol.SetupRequest) error
 }
@@ -935,10 +958,16 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 	cp.ThrowUpdates(ho.throwUpdates)
 	if ho.hello != nil {
 		cp.SetHello(ho.hello)
+	} else if ho.helloWait == 0 {
+		ho.helloWait = time.Millisecond
 	}
 	db := ho.db
 	if db == nil {
 		db = newStore(t)
+	}
+	var st Store = db
+	if ho.wrap != nil {
+		st = ho.wrap(db)
 	}
 	clock := newFakeClock()
 
@@ -953,7 +982,7 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 		URL:            cp.URL(),
 		TokenFile:      tokenFile,
 		MachineID:      "mch_test",
-		Store:          db,
+		Store:          st,
 		Artifacts:      ho.artifacts,
 		Setup:          ho.setup,
 		LogMode:        ho.logMode,
@@ -963,6 +992,8 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 		PingInterval:   ho.pingEvery,
 		RequestTimeout: ho.reqTimeout,
 		IDTokenTimeout: ho.idTokenTimeout,
+		HelloWait:      ho.helloWait,
+		Clock:          ho.clock,
 		Logger:         logger,
 		sleep:          clock.sleep,
 		// A fixed midpoint makes the schedule assertable. The dithering itself
@@ -977,6 +1008,11 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = b.Close() })
+	if ho.hello != nil && versionAtLeast(ho.hello.Version, 2, 17) && !ho.noBeat {
+		if err := b.Heartbeat(t.Context(), protocol.MachineHealth{MachineID: "mch_test"}); err != nil {
+			t.Fatalf("the first heartbeat: %v", err)
+		}
+	}
 
 	return &harness{Broker: b, CP: cp, DB: db, Clock: clock, Token: ho.token, Narration: narration, connects: connects}
 }
