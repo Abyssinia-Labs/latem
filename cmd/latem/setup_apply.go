@@ -92,9 +92,11 @@ them: unisolated ([actions] allow_unisolated = true) and moving-refs
 answer defaults to no. Anywhere else it refuses.
 
 install-tools is neither: it lets latem.dev install tools on this machine, by
-the names above ([agent] install_tools). It is off unless a person turns it
-on at a terminal, where it asks and the answer defaults to no; anywhere else
-it refuses. Installs here by name, as above, never needed it.
+the names above ([agent] install_tools). A build of a branch or tag you allow
+here can then too, for a tool its own files name; a pull request's never can.
+It is off unless a person turns it on at a terminal, where it asks and the
+answer defaults to no; anywhere else it refuses. Installs here by name, as
+above, never needed it.
 
   latem setup apply install-tools         asks, and turns it on
   latem setup apply install-tools --off   turns it off, from anywhere
