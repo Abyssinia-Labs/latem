@@ -50,6 +50,7 @@ type releaseHarness struct {
 	*harness
 	passkey *releasetest.Passkey
 	now     time.Time
+	started time.Time // the agent, a day before
 }
 
 // newReleaseHarness is a machine that takes a fix's branch only for a release:
@@ -57,7 +58,9 @@ type releaseHarness struct {
 func newReleaseHarness(t *testing.T, executorName string) *releaseHarness {
 	t.Helper()
 	h := &releaseHarness{harness: newHarness(t), passkey: releasetest.New(t), now: time.Unix(1_800_000_000, 0)}
+	h.started = h.now.Add(-24 * time.Hour)
 	h.opts.Now = func() time.Time { return h.now }
+	h.opts.Started = func() time.Time { return h.started }
 	h.source.registry = ""
 	h.source.refs = map[string]bool{"refs/heads/main": true, fixRef: true}
 	app := h.cfg.Repos["app"]
@@ -291,7 +294,8 @@ func TestReleaseRef_AJobThatAPersonLetThroughSharesNoCacheEither(t *testing.T) {
 			t.Errorf("%s: it took caches %v, mounted %v, and has the tool cache %q, its own %t",
 				how, h.caches.requests(), spec.Caches, spec.ToolCache, spec.OwnToolCache)
 		}
-		if log := h.logContents("run1"); !strings.Contains(log, "a job on a ref in release_refs shares none") {
+		why := map[string]string{"released": "a released job shares none", "approved": "a job on a ref in release_refs shares none"}[how]
+		if log := h.logContents("run1"); !strings.Contains(log, why) {
 			t.Errorf("%s: the log does not say why no cache is mounted:\n%s", how, log)
 		}
 	}

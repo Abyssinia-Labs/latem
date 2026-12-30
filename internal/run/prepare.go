@@ -52,9 +52,10 @@ func (x *execution) resolveSecrets(ctx context.Context) (outcome, bool) {
 			protocol.ErrSecretBackend), false
 	}
 	// And the same for a ref in release_refs (A129): its owner's release, used
-	// for this run and no other, or an approval typed here.
-	if x.releaseRef && !x.approvedHere() && !x.releaseSpent && len(x.machineSecrets()) > 0 {
-		return fail(errors.New("the secrets of a job on a ref in release_refs are resolved only for a release that was used for it"),
+	// for this run and no other, or an approval typed here. A job that came
+	// with a release has nothing but that release, on any ref (A132).
+	if (x.release != nil || x.releaseRef && !x.approvedHere()) && !x.releaseSpent && len(x.machineSecrets()) > 0 {
+		return fail(errors.New("a released job's secrets, and those of a job on a ref in release_refs, are resolved only for a release that was used for it"),
 			protocol.ErrSecretBackend), false
 	}
 	if x.workflow != nil {
@@ -340,7 +341,7 @@ func (x *execution) prepareEnv(ctx context.Context, mounts []executor.CacheMount
 		return err
 	}
 	x.env = env
-	x.onTeardown("environment", env.Close)
+	x.onTeardown(environmentTeardown, env.Close)
 	return nil
 }
 

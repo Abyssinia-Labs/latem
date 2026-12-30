@@ -513,10 +513,11 @@ func sameDir(a, b string) bool {
 // broker, a job or another agent, which is the outer half of the guard;
 // [signalPgid] is the inner half.
 //
-// A group that could not be verified or could not be signalled is reported as an
-// error, and its directory is removed anyway. That is deliberate: keeping the
-// record for a later attempt means keeping a number that is one pid rollover
-// away from naming something else entirely.
+// A group that could not be verified or could not be stopped is reported as an
+// error, and its directory stays, so that the next reap finds it again: an
+// answer without an error means that nothing of these runs is left. The record
+// is safe to keep, because [stepGroup] uses its number only while the step still
+// holds it.
 //
 // live reports whether a run is still in flight; a nil live reaps everything,
 // which is only safe at startup before any run has been claimed.
@@ -546,7 +547,7 @@ func (e *Executor) Reap(_ context.Context, live func(runID string) bool) ([]exec
 		// Groups first: the directory removal below takes the records with it,
 		// and a record removed before its group was stopped is a process nobody
 		// can name any more.
-		groups, groupErr := reapGroups(dir, e.reapGrace)
+		groups, remains, groupErr := reapGroups(dir, e.reapGrace)
 		for _, pgid := range groups {
 			reaped = append(reaped, executor.Reaped{
 				RunID: runID, Kind: ReapedProcessGroup, Ref: strconv.Itoa(pgid),
@@ -554,6 +555,9 @@ func (e *Executor) Reap(_ context.Context, live func(runID string) bool) ([]exec
 		}
 		if groupErr != nil && firstErr == nil {
 			firstErr = wrapErr(protocol.ErrExecutor, groupErr, "run %s: abandoned process group", runID)
+		}
+		if remains {
+			continue
 		}
 
 		if err := os.RemoveAll(dir); err != nil {

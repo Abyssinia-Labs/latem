@@ -126,9 +126,12 @@ func (a *Agent) Reload() ([]string, error) {
 		return nil, err
 	}
 
-	a.live.Store(next)
-	if a.orch != nil {
-		a.orch.SetConfig(next)
+	if err := a.apply(next); err != nil {
+		// The reloader has moved on to a config that nothing goes by.
+		a.reloader = config.NewReloader(a.current())
+		a.log.Error("config reload refused; the agent keeps the config it had", "err", err)
+		a.writeReloadStatus(err, nil)
+		return nil, err
 	}
 
 	if len(deferred) > 0 {
@@ -143,6 +146,7 @@ func (a *Agent) Reload() ([]string, error) {
 	// A repository added is one whose variables the vault has not been
 	// asked for (A96).
 	a.rereadVarsSoon()
+	a.beatSoon()
 	return deferred, nil
 }
 

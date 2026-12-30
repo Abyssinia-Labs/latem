@@ -64,6 +64,10 @@ Among the checks worth knowing about:
   with `release_refs`: a pinned passkey, the repository's name on GitHub, a docker
   runner. It shows the passkey's fingerprint, to compare with Gatherd's, and warns when a
   pattern takes in a branch such as `main`.
+- **The same for environments only you deploy to** (`repo.<key>.release_environments`, A132), and
+  what an earlier job may have left running because its clean-up failed. The agent looks again
+  every minute. When its runner can't answer any more, look yourself, and then:
+  `latem repo release-environments <owner/name> --close`.
 - **Clock skew against the broker**, because token validation fails
   confusingly otherwise. A release is refused on a clock that is off as well.
 - **Whether an App Store Connect credential set agrees with itself**, under

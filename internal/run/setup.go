@@ -64,6 +64,10 @@ func (x *execution) driveSetup(ctx context.Context) Result {
 	if err := x.to(ctx, protocol.StateRunning, protocol.Update{Runner: x.runner.Name}); err != nil {
 		return x.raced(err)
 	}
+	// As before a job's first step: its row says no less than what it did.
+	if err := x.o.store.Begin(ctx, x.run.ID); err != nil {
+		return x.endSetup(ctx, fail(err, protocol.ErrExecutor))
+	}
 
 	out := x.stream(protocol.StreamStdout)
 	results, err := s.Install(ctx, install.Request{

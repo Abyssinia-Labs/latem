@@ -255,7 +255,7 @@ flight at once.
 ### 2.2 `protocol_version`
 
 `encode` sets `f.Version = protocol.Version` unconditionally, so **every frame
-in both directions carries it**. The current value is `"2.16"`.
+in both directions carries it**. The current value is `"2.17"`.
 
 **2.0 (amendment A52)** added the `plan` command and the `plan` frame that
 answers it, the workflow-run fields of `run` (§3.2), `update.outputs` (§4.2),
@@ -399,6 +399,13 @@ fields only to one whose `hello` said 2.16 or later. A control plane sends `rele
 only to an agent whose frames say 2.16 or later: an older one refuses the whole `run` as
 malformed, and answers nothing. A 2.16 agent goes on as before with a control plane
 that says less.
+
+**2.17 (amendment A132)** added a heartbeat's `now` and `started_at`, and
+`repos[].release_environments` (§4.5): the environments that this machine deploys to only
+with a release. A run's terminal `update` got `release_used` and `began` (§4.2). **The control
+plane is upgraded first**: it decodes both frames strictly, so the agent sends these only to one
+whose `hello` said 2.17 or later. A machine whose frames say less has no such list and refuses
+no job for it.
 
 The agent's own test control plane fails a test if an inbound frame arrives
 without it, so a server that omits it is non-conformant against the suite that
@@ -562,7 +569,7 @@ the one above, so no inbound field names the called file.
 | Token | `token` | string | A GitHub installation token for this job alone, scoped by its `permissions`. One printable word, at most 1024 bytes. **Held in memory only**: stripped before the run is made durable, registered with the redactor before the first step, dropped when the run is terminal. An agent that restarts with the job queued builds it without one. |
 | FetchToken | `fetch_token` | string | 2.6, A72. A read-only GitHub token for this repository, for the agent's own fetches, and never given to a step. `token` is no use for that: it is cut down to the job's `permissions`, which may not include reading the code. One printable word, at most 1024 bytes. **Held in memory only**, as `token` is. Optional: without it the agent fetches with the machine's credential. |
 | Matrix | `matrix` | object | 2.1, A55. A matrix leg's values, exactly as the plan's `jobs[].matrix` gave them; absent for a job without a matrix. At most 16 KB. The agent expands the job's matrix itself from the pinned commit and builds the leg **only if these values are exactly one of its legs** — `14` is not `"14"`, and a key too many is a different leg — else the run fails `E_BAD_REGISTRY`. A matrix job run without one fails the same way. |
-| Release | `release` | object | 2.16, A129. `{intent, assertion}`. `intent` is the canonical JSON the owner's passkey signed, as a string and byte for byte, at most 64 KiB; `assertion` is `{authenticator_data, client_data, signature}`, each base64url without padding, 8 KiB together. The challenge in `client_data` is `SHA-256("latem.release.v1" \|\| 0x00 \|\| intent)`. Only with `workflow`, and only for the job that was released. The agent looks at it for a ref in the repository's `release_refs` and nowhere else, checks all of it against the job it is about to run and the passkey pinned on the machine, and uses it once: a release that does not hold ends the run as `rejected` with `E_RELEASE`, and the reason in `error_message`. One that is too large or not of this shape is a malformed frame. It is no secret, so it is kept with the run, and sent again when the run is. |
+| Release | `release` | object | 2.16, A129. `{intent, assertion}`. `intent` is the canonical JSON the owner's passkey signed, as a string and byte for byte, at most 64 KiB; `assertion` is `{authenticator_data, client_data, signature}`, each base64url without padding, 8 KiB together. The challenge in `client_data` is `SHA-256("latem.release.v1" \|\| 0x00 \|\| intent)`. Only with `workflow`, and only for the job that was released. The agent looks at it on every ref (since A132; a 2.16 agent only for one in the repository's `release_refs`), checks all of it against the job it is about to run and the passkey pinned on the machine, and uses it once: a release that does not hold ends the run as `rejected` with `E_RELEASE`, and the reason in `error_message`. One that is too large or not of this shape is a malformed frame. It is no secret, so it is kept with the run, and sent again when the run is. |
 
 #### `plan` — `protocol.PlanRequest` (2.0, A52)
 
@@ -831,6 +838,7 @@ is the second recorded contract defect.
 | RefNormalized | `ref_normalized` | string | A21. The fully-qualified ref policy matched (INV-5). |
 | SHA | `sha` | string | A21. The commit it resolved to. |
 | Outputs | `outputs` | object, string → string | 2.0, A52. A workflow job's `outputs:`, evaluated as it ended, on its **terminal** update only. One holding a value the redactor knows is dropped and named in the run's log. |
+| ReleaseUsed, Began | `release_used`, `began` | booleans | 2.17, A132. On every **terminal** update, also one made again after a restart, and `false` is written out. `release_used`: the run used the owner's release it came with. `began`: its first step was let through. `began: false` proves that nothing of the job ran; `true` proves nothing. Both absent when an older agent took the run on, which is not known. Sent only to a control plane that said 2.17. |
 | Versions | `versions` | array | 2.13, A127. On the `running` update of a job on a native runner: one for each tool of latem's list that has version files and that the job uses. Below. |
 | Tools | `tools` | array of `{name, result, version}` | 2.14, A124. What came of each tool a `setup` asked for, on its **terminal** update only: one entry for each name. `result` is `installed`, `present` (it was here already), `yours` (its next step is a person's, which the log says), `failed` or `not_tried`. `version` is what the tool says it is, and is absent when it was not asked. Absent when the setup was refused, or its agent died. |
 
@@ -1053,6 +1061,30 @@ With the three a control plane can say, before the owner signs, that this machin
 would refuse. A fingerprint is for comparing and explaining, and nothing here is looked
 up by it. No frame changes any of them: a person at the machine's terminal does. Sent only to
 a control plane that said 2.16.
+
+`repos[].release_environments` (2.17, A132) is the list of environments that this machine deploys to only
+with a `release`, on any ref. A job that names one and has none is refused with `E_RELEASE`.
+Every key of the same `github` says the same list. A repository without one has no such field.
+
+```json
+"release_environments": [{ "name": "production", "since": "2026-12-30T09:12:44.103926Z", "ready": true }]
+```
+
+| JSON | Type | Notes |
+|---|---|---|
+| `name` | string | As the person typed it. Two names are one environment when they read the same once every character but `A-Z a-z 0-9 _` is a `_` and all is lower case. |
+| `since` | string | When this machine first went by it. Compared as text: another text means that a job may have run without the list since. It stays through a restart. |
+| `ready` | boolean, always there | Whether every run of the repository from before `since` is over and left nothing running. |
+
+On a new connection the heartbeat follows the `resume`, ahead of every `update` that is sent again.
+Until it comes a control plane doesn't know the list and sends no job that one would be about. No list
+means none: it is never "as before".
+
+`now` and `started_at` (2.17, A132) are the machine's clock as it wrote this heartbeat, and when its
+agent started by that clock. When the clock is set forward `started_at` moves with it, and it moves by the
+time that the machine sleeps too, so a later one is no proof of a restart. RFC 3339, with fractions of a second.
+A `release` that the owner was shown less than a minute after `started_at` is refused, and so is one
+in the last minute before it runs out.
 
 `capacity` (2.3, A63) is the machine's size and what each runner's `concurrency`
 should be: `cpus`, `memory_gb`, `docker` (`cpus`, `memory_gb`: what the Docker

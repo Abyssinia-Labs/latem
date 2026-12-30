@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/registry"
 	"github.com/Abyssinia-Labs/latem/internal/release"
 	"github.com/Abyssinia-Labs/latem/internal/store"
@@ -37,50 +38,70 @@ func refuseRelease(format string, args ...any) registry.Decision {
 }
 
 // openRelease is the first four checks of a release (A129), at gate 8, once
-// this machine knows the ref and the commit it would build: that the owner's
-// passkey signed it, that it is a release, that it is not too old, and that it
-// is for this very run. It decides too whether this is such a ref at all.
+// this machine knows the ref and the commit it would build. It decides too
+// whether the ref is one of release_refs at all.
+//
+// It looks at every release, on every ref (A132): a job that came with one is
+// the job its owner signed, or nothing.
 func (x *execution) openRelease(policy registry.RepoPolicy) registry.Decision {
 	x.releaseRef = policy.OnlyReleases(x.refNormalized)
 	if x.req.Release == nil {
 		return registry.Decision{}
 	}
-	if !x.releaseRef {
-		x.note("this job came with a release, which was not looked at: %s is not in this repository's release_refs", x.refNormalized)
-		return registry.Decision{}
-	}
-
-	cfg := x.o.config()
-	key, err := cfg.ReleaseKey.Key()
+	signed, fingerprint, err := x.checkRelease(x.o.config())
 	if err != nil {
-		return refuseRelease("the pinned passkey cannot be read: %v", err)
-	}
-	if key == nil {
-		return refuseRelease("no passkey is pinned on this machine. The person who runs it types, at its terminal: latem release-key set")
-	}
-	if _, ok := x.githubRepository(); !ok {
-		return refuseRelease("a release names a repository as GitHub does, and this machine's config has no such name for %q. "+
-			"The person who runs it writes github = \"owner/name\" under [repos.%s] in its config.toml", x.req.Repo, x.req.Repo)
-	}
-	signed, err := key.Open(*x.req.Release)
-	if err == nil {
-		err = signed.Fresh(x.o.now())
-	}
-	if err == nil {
-		err = signed.Covers(x.releasedJob())
-	}
-	if err == nil && len(x.req.Matrix) > 0 {
-		err = errors.New("it is one of a matrix, which a release does not cover")
-	}
-	if err != nil {
-		return refuseRelease("%v; %s", err, releaseAgain)
+		return releaseRefusal(err)
 	}
 
 	x.release = signed
 	x.req.Event = signedEvent(signed)
 	x.req.Origin.Actor = ""
-	x.note("released by its owner's passkey %s (release %s)", key.Fingerprint(), signed.ApprovalID)
+	x.note("released by its owner's passkey %s (release %s)", fingerprint, signed.ApprovalID)
 	return registry.Decision{}
+}
+
+// howTo is why no release at all works on this machine, with what mends it:
+// another release would not.
+type howTo struct{ error }
+
+func releaseRefusal(err error) registry.Decision {
+	var h howTo
+	if errors.As(err, &h) {
+		return refuseRelease("%v", err)
+	}
+	return refuseRelease("%v; %s", err, releaseAgain)
+}
+
+// checkRelease is whether, by cfg and at this moment, the run's release is one
+// the owner's passkey signed, is not too old, and is for this very run.
+func (x *execution) checkRelease(cfg *config.Config) (*release.Intent, string, error) {
+	key, err := cfg.ReleaseKey.Key()
+	if err != nil {
+		return nil, "", howTo{fmt.Errorf("the pinned passkey cannot be read: %w", err)}
+	}
+	if key == nil {
+		return nil, "", howTo{errors.New("no passkey is pinned on this machine. The person who runs it types, at its terminal: latem release-key set")}
+	}
+	if _, ok := x.githubRepository(); !ok {
+		return nil, "", howTo{fmt.Errorf("a release names a repository as GitHub does, and this machine's config has no such name for %q. "+
+			"The person who runs it writes github = \"owner/name\" under [repos.%s] in its config.toml", x.req.Repo, x.req.Repo)}
+	}
+	signed, err := key.Open(*x.req.Release)
+	if err == nil {
+		err = signed.Fresh(x.o.now(), x.o.started())
+	}
+	if err == nil {
+		err = signed.Covers(x.releasedJob(cfg))
+	}
+	switch {
+	case err != nil:
+		return nil, "", err
+	case len(x.req.Matrix) > 0:
+		return nil, "", errors.New("it is one of a matrix, which a release does not cover")
+	case x.isPullRequest():
+		return nil, "", errors.New("it builds a pull request, and a release is for a branch or a tag")
+	}
+	return signed, key.Fingerprint(), nil
 }
 
 // pickRunner is gate 13's choice. A released job goes to the first runner that
@@ -99,10 +120,16 @@ func (x *execution) pickRunner(reg *registry.Registry) *Runner {
 // releasedJob is this run in what a release names of it. The repository is
 // GitHub's name for it from this machine's own config: run.repo is only this
 // machine's key, and a name in the event is the control plane's word.
-func (x *execution) releasedJob() release.Job {
-	slug, _ := x.githubRepository()
+//
+// The name is cfg's of this moment, and has to be the one the run was let in
+// by too: what was built since is that repository's.
+func (x *execution) releasedJob(cfg *config.Config) release.Job {
+	slug := gitHubName(cfg, x.req.Repo)
+	if was, _ := x.githubRepository(); !strings.EqualFold(was, slug) {
+		slug = "" // which no release is for
+	}
 	j := release.Job{
-		MachineID: x.o.config().Machine.ID, Repository: slug,
+		MachineID: cfg.Machine.ID, Repository: slug,
 		Ref: x.refNormalized, SHA: x.sha,
 		Workflow: x.req.Workflow, Job: x.req.Job,
 		Attempt: max(x.req.RunAttempt, 1), Inputs: x.req.Inputs,
@@ -197,7 +224,7 @@ func (x *execution) unsignedNeed(declared []string) string {
 // isolates it, the sixth check, and is refused otherwise.
 func (x *execution) holdReleaseRef() (registry.Decision, bool) {
 	switch host := !executorIsolates(x.runner); {
-	case !x.releaseRef:
+	case !x.releaseRef && x.release == nil:
 		return registry.Decision{}, true
 	case x.release != nil && host:
 		return refuseRelease("runner %q would run it as this machine's own user, where every secret store is in reach; "+

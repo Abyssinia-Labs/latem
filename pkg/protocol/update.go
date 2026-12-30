@@ -76,6 +76,16 @@ type Update struct {
 	// They explain a build and decide nothing. Sent only to a control plane
 	// that said 2.15.
 	Installs []JobInstall `json:"installs,omitempty"`
+
+	// ReleaseUsed is whether the run used up a release, and Began whether its
+	// first step was let through (2.17, A132). Both are on a run's terminal
+	// update, false written out, and were on this machine's disk before what
+	// they are about could happen: a false Began proves that nothing of the
+	// job ran, a true one only that something may have. Absent is not known,
+	// for a run that an agent from before 2.17 had. Sent only to a control
+	// plane that says 2.17.
+	ReleaseUsed *bool `json:"release_used,omitempty"`
+	Began       *bool `json:"began,omitempty"`
 }
 
 // InstallReason is why a tool that a job needs was not installed for it.

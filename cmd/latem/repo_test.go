@@ -203,9 +203,9 @@ func TestRepoList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "KEY\tREPOSITORY\tALLOWED REFS\tURL\tRELEASE REFS\n" +
-		"app\tme/app\tmain\thttps://github.com/me/app.git\t-\n" +
-		"local\t-\tmain (+approval)\t/srv/git/local.git\t*-incident-fix-*\n"
+	want := "KEY\tREPOSITORY\tALLOWED REFS\tURL\tRELEASE REFS\tRELEASE ENVIRONMENTS\n" +
+		"app\tme/app\tmain\thttps://github.com/me/app.git\t-\t-\n" +
+		"local\t-\tmain (+approval)\t/srv/git/local.git\t*-incident-fix-*\t-\n"
 	if out != want {
 		t.Errorf("repo list =\n%s\nwant\n%s", out, want)
 	}

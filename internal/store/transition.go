@@ -154,6 +154,28 @@ func (d *DB) Transition(ctx context.Context, runID string, to protocol.RunState,
 	return err
 }
 
+// TransitionFrom is [DB.Transition] for a caller that decided on the state it
+// read: it writes nothing, and reports false, when the run has left from.
+func (d *DB) TransitionFrom(ctx context.Context, runID string, from, to protocol.RunState, u protocol.Update) (bool, error) {
+	if !from.Valid() || !to.Valid() || (u.State != "" && u.State != to) {
+		return false, fmt.Errorf("store: TransitionFrom %q to %q with an update for %q", from, to, u.State)
+	}
+	if err := checkErrorCode(u.ErrorCode); err != nil {
+		return false, fmt.Errorf("store: TransitionFrom: %w", err)
+	}
+	var applied bool
+	err := d.tx(ctx, func(t *sql.Tx) error {
+		var err error
+		applied, err = d.apply(ctx, t, runID, to, u, from)
+		return err
+	})
+	if err == nil && applied && to.IsTerminal() {
+		d.tokens.Delete(runID)
+		d.fetchTokens.Delete(runID)
+	}
+	return applied, err
+}
+
 // ReapplyIfCurrent re-applies an update the run is still in the state of, and
 // reports whether it did.
 //
@@ -289,6 +311,15 @@ func (d *DB) apply(
 	case u.ExpiresAt != nil:
 		set = append(set, "expires_at = ?")
 		args = append(args, nullTime(u.ExpiresAt))
+	}
+
+	// What waits has not begun, so one that ends there never did. NULL while it
+	// waits is what tells a run that an older latem claims next (A132).
+	switch {
+	case from.IsWaiting() && to.IsTerminal():
+		set = append(set, "began = 0")
+	case to.IsWaiting():
+		set = append(set, "began = CASE WHEN began = 1 THEN 1 END")
 	}
 
 	// Entering awaiting_approval always discards any approval on the row

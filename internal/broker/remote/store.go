@@ -63,6 +63,8 @@ type Store interface {
 	MarkReported(ctx context.Context, brk, runID string, state protocol.RunState) error
 	SetLastAckedSeq(ctx context.Context, brk, runID string, seq uint64) error
 	LastAckedSeq(ctx context.Context, brk, runID string) (uint64, error)
+	// Facts are the two that a run's end carries (A132).
+	Facts(ctx context.Context, runID string) (store.RunFacts, error)
 }
 
 // The remote broker is built against *store.DB, not against store.Store, and

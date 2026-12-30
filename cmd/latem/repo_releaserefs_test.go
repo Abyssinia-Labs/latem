@@ -113,7 +113,7 @@ func TestDoctor_SaysWhoseSignatureReleasesAndWhatIsMissing(t *testing.T) {
 			levelWarn, []string{"name on GitHub", `github = "owner/name"`}},
 	} {
 		cfg := loadConfigIn(t, configDirWith(t, c.body))
-		got := newTestDoctor("linux", t.TempDir(), nil, cfg, nil).checkReleases()
+		got := newTestDoctor("linux", t.TempDir(), nil, cfg, nil).checkReleases(t.Context())
 		if len(got) != 1 || got[0].Level != c.level {
 			t.Errorf("%s: %+v", name, got)
 			continue
@@ -124,7 +124,7 @@ func TestDoctor_SaysWhoseSignatureReleasesAndWhatIsMissing(t *testing.T) {
 		lacks(t, out.String(), "app: release refs ")
 	}
 	cfg := loadConfigIn(t, configDirWith(t, baseConfig))
-	if got := newTestDoctor("linux", t.TempDir(), nil, cfg, nil).checkReleases(); len(got) != 0 {
+	if got := newTestDoctor("linux", t.TempDir(), nil, cfg, nil).checkReleases(t.Context()); len(got) != 0 {
 		t.Errorf("a machine without release_refs has %+v", got)
 	}
 }

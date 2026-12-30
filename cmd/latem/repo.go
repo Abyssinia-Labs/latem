@@ -31,7 +31,8 @@ comments included — byte for byte, then ask the running agent to reload.`,
 		Args: noArgs,
 		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
-	cmd.AddCommand(newRepoAddCommand(), newRepoListCommand(), newRepoReleaseRefsCommand(), newRepoRemoveCommand())
+	cmd.AddCommand(newRepoAddCommand(), newRepoListCommand(), newRepoReleaseRefsCommand(),
+		newRepoReleaseEnvironmentsCommand(), newRepoRemoveCommand())
 	return cmd
 }
 
@@ -333,9 +334,13 @@ func newRepoListCommand() *cobra.Command {
 				if release == "" {
 					release = "-"
 				}
-				rows = append(rows, []string{k, slug, refs, r.URL, release})
+				environments := "-"
+				if list := cfg.ReleaseEnvironmentsOf(slug); len(list) > 0 {
+					environments = strings.Join(list, ",")
+				}
+				rows = append(rows, []string{k, slug, refs, r.URL, release, environments})
 			}
-			printTable(out, []string{"KEY", "REPOSITORY", "ALLOWED REFS", "URL", "RELEASE REFS"}, rows)
+			printTable(out, []string{"KEY", "REPOSITORY", "ALLOWED REFS", "URL", "RELEASE REFS", "RELEASE ENVIRONMENTS"}, rows)
 			return nil
 		},
 	}
@@ -350,7 +355,10 @@ func newRepoRemoveCommand() *cobra.Command {
 Removes [repos.<key>] and its vars and environments from config.toml, and asks
 the running agent to reload. Secrets stored for the repository are not
 touched — ` + "`latem secrets list --repo <key>`" + ` shows them — and neither is its
-mirror, which the daily maintenance pass ages out.`,
+mirror, which the daily maintenance pass ages out.
+
+Its release_refs and release_environments go with it. Added again, the
+repository has neither until a person says so.`,
 		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()

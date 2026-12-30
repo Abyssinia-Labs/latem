@@ -3,6 +3,7 @@ package docker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -167,5 +168,32 @@ func TestReap_RunVolumes(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("the reaped volume should be reported: %+v", reaped)
+	}
+}
+
+// A step's container that couldn't be removed can still be running. The run's
+// end tries again, and says so for as long as it stays.
+func TestClose_SaysThatAStepsContainerStayed(t *testing.T) {
+	f := &fakeAPI{execStdout: []string{"linting\n"}}
+	e, ws := newExecutor(t, f, nil)
+	env, err := e.Prepare(context.Background(), executor.Spec{RunID: "r1", Workspace: ws})
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	f.removeErr = errors.New("daemon busy")
+	if _, err := env.Exec(context.Background(), lintStep(), nil, nil); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	step := f.removed[len(f.removed)-1]
+	f.removeErr, f.keep = nil, step
+	if err := env.Close(context.Background()); err == nil || !strings.Contains(err.Error(), "a step's container") {
+		t.Errorf("Close with the step's container still there: %v", err)
+	}
+	f.keep = ""
+	if err := env.Close(context.Background()); err != nil {
+		t.Errorf("Close once it can go: %v", err)
+	}
+	if got := f.removed[len(f.removed)-2]; got != step {
+		t.Errorf("it removed %v", f.removed)
 	}
 }

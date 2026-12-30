@@ -117,8 +117,8 @@ var errRefusedPgid = errors.New("refused to signal a process group")
 //     process must *also* have become a group leader, since `kill(-pgid)` cannot
 //     touch a pid that is not one. Three coincidences deep; accepted.
 //   - The pgid is written immediately after the fork. An agent killed inside
-//     that window leaves an empty record, which reaps nothing. The leak it fails
-//     to collect is exactly the leak that existed before this code did.
+//     that window leaves an empty record, which reaps nothing. The leak is
+//     reported for as long as the step runs, and nothing is signalled.
 //   - A daemon that closes inherited descriptors on startup (a real habit:
 //     that is what daemon(3) does) releases the lock, so a group holding only
 //     such processes reads as gone and is left alone. Fail-safe direction — a
@@ -207,23 +207,22 @@ func (g *stepGroup) release() {
 // files, and must parse as a single integer; anything else is left for the
 // directory removal that follows.
 //
-// The record is removed by that same removal rather than here, which makes this
-// one-shot on purpose: a group that could not be verified or could not be
-// signalled is reported as an error and not retried, because the alternative is
-// a record that outlives every reap and eventually names a recycled pid.
-func reapGroups(dir string, grace time.Duration) ([]int, error) {
+// remains says that something of the run may still be alive: a record that is
+// held, or may be, and whose group could not be stopped or named. The caller
+// keeps the directory then, so that the next reap tries again. That is safe for
+// as long as it takes, because a number is only ever used while its record is
+// held, and what holds it is the step. A record that is broken and that nobody
+// holds is reported once and goes with the directory.
+func reapGroups(dir string, grace time.Duration) (killed []int, remains bool, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+			return nil, false, nil
 		}
-		return nil, err
+		return nil, true, err
 	}
 
-	var (
-		killed   []int
-		firstErr error
-	)
+	var firstErr error
 	fail := func(err error) {
 		if firstErr == nil {
 			firstErr = err
@@ -238,34 +237,35 @@ func reapGroups(dir string, grace time.Duration) ([]int, error) {
 		}
 		path := filepath.Join(dir, ent.Name())
 
-		pgid, err := readGroupRecord(path)
-		if err != nil {
-			fail(err)
-			continue
-		}
-		if pgid == 0 {
-			// Written by a step whose agent died between fork and note.
-			continue
-		}
-
+		pgid, readErr := readGroupRecord(path)
 		held, err := groupRecordHeld(path)
-		if err != nil {
+		switch {
+		case err != nil:
+			remains = true
 			fail(fmt.Errorf("process group record %s: %w", ent.Name(), err))
-			continue
-		}
-		if !held {
+		case !held:
 			// Nothing that inherited this descriptor is alive, so whatever the
 			// number used to mean, it does not mean it now.
-			continue
+			if readErr != nil {
+				fail(readErr)
+			}
+		case readErr != nil:
+			remains = true
+			fail(readErr)
+		case pgid == 0:
+			// Written by a step whose agent died between fork and note.
+			remains = true
+			fail(fmt.Errorf("process group record %s names no group, and its step still runs", ent.Name()))
+		default:
+			if err := stopGroup(pgid, grace); err != nil {
+				remains = true
+				fail(err)
+				continue
+			}
+			killed = append(killed, pgid)
 		}
-
-		if err := stopGroup(pgid, grace); err != nil {
-			fail(err)
-			continue
-		}
-		killed = append(killed, pgid)
 	}
-	return killed, firstErr
+	return killed, remains, firstErr
 }
 
 // readGroupRecord reads the pgid out of one record, returning 0 for a record

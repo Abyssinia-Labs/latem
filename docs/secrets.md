@@ -200,7 +200,9 @@ way out of it. When you sign one job of it with your passkey, that job gets the 
 the environment you signed for, once, and no other: a name that is only stored for the
 repository, or for the whole machine, is not even looked up, and the log names it. So
 store what a deploy needs with `--env`. See
-[Branches an agent writes](configuration.md#branches-an-agent-writes).
+[Branches an agent writes](configuration.md#branches-an-agent-writes). The same goes for every job
+that deploys to one of the repository's `release_environments` (A132): see
+[Environments only you deploy to](configuration.md#environments-only-you-deploy-to).
 
 ## From the vault
 

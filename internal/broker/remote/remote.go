@@ -140,6 +140,10 @@ const (
 	// behind a busy link's own output does not end it.
 	DefaultPingInterval = 15 * time.Second
 
+	// DefaultHelloWait is how long a control plane has to say hello before it is
+	// taken for one from before 2.17 (A132).
+	DefaultHelloWait = 5 * time.Second
+
 	// DefaultMaxBufferBytes is §7.4's per-run log buffer bound: 50 MB. Beyond
 	// it frames are dropped and one marker records how many, so the gap is
 	// visible rather than silent. See [sink].
@@ -219,6 +223,15 @@ type Options struct {
 	// it could keep a dead link for as long as it liked.
 	PingInterval time.Duration
 
+	// Clock is what this machine's clock says, and when its agent began by it,
+	// asked as each heartbeat is written (A132). Nil sends neither.
+	Clock func() (now, started time.Time)
+
+	// HelloWait is how long a connection's first heartbeat and its updates wait
+	// for the control plane's hello, which says whether it takes what 2.17
+	// added. Zero means [DefaultHelloWait].
+	HelloWait time.Duration
+
 	// Logger receives the transport's narration. Nil discards it. Unlike the
 	// local broker, whose failures are mostly a client hanging up, this one's
 	// failures are the ones an operator most wants in the log: a partition and
@@ -268,6 +281,8 @@ type Broker struct {
 	// frame may take to write.
 	pingEvery time.Duration
 	silence   time.Duration
+	clock     func() (now, started time.Time)
+	helloWait time.Duration
 	log       *slog.Logger
 	sleep     func(ctx context.Context, d time.Duration) bool
 	jitter    func() float64
@@ -317,6 +332,9 @@ type Broker struct {
 	// so a frame that a reconnect could carry to an older control plane is
 	// gated on it rather than on peerVersion (A121, PROTOCOL.md §4.10).
 	sessionVersion string
+	// heard is closed once the current connection has said hello, or has had
+	// [Options.HelloWait] to.
+	heard chan struct{}
 	// delivered is every run this transport queued from a control plane's
 	// `run` command in this process, until it ends: the proof that a run
 	// came from here and not from a local client, whatever origin it names
@@ -368,6 +386,9 @@ func Open(opts Options) (*Broker, error) {
 	if opts.PingInterval <= 0 {
 		opts.PingInterval = DefaultPingInterval
 	}
+	if opts.HelloWait <= 0 {
+		opts.HelloWait = DefaultHelloWait
+	}
 	if opts.MaxBufferBytes <= 0 {
 		opts.MaxBufferBytes = DefaultMaxBufferBytes
 	}
@@ -400,6 +421,8 @@ func Open(opts Options) (*Broker, error) {
 		idTokenTimeout: opts.IDTokenTimeout,
 		pingEvery:      opts.PingInterval,
 		silence:        2 * opts.PingInterval,
+		clock:          opts.Clock,
+		helloWait:      opts.HelloWait,
 		log:            opts.Logger,
 		sleep:          opts.sleep,
 		jitter:         opts.jitter,
@@ -409,6 +432,7 @@ func Open(opts Options) (*Broker, error) {
 		done:           make(chan struct{}),
 		machineID:      opts.MachineID,
 		session:        closedChan(),
+		heard:          closedChan(),
 		waiters:        map[string]*waiter{},
 		sinks:          map[string]*sink{},
 		pending:        map[string][]protocol.Update{},
@@ -609,7 +633,7 @@ func (b *Broker) Report(ctx context.Context, runID string, u protocol.Update) er
 		b.mu.Unlock()
 	}
 
-	ack, err := b.request(ctx, frame{Kind: kindUpdate, Update: &updateFrame{RunID: runID, Update: b.updateForPeer(u)}})
+	ack, err := b.sendUpdate(ctx, runID, u)
 	if err != nil {
 		// No answer: the link failed, the request timed out, or the control
 		// plane threw while handling it and sent nothing back, which is what
@@ -755,8 +779,7 @@ func (b *Broker) Heartbeat(ctx context.Context, h protocol.MachineHealth) error 
 	b.hasHB = true
 	b.mu.Unlock()
 
-	h = b.healthForPeer(h)
-	err := b.send(ctx, frame{Kind: kindHeartbeat, Heartbeat: &h})
+	err := b.sendHealth(ctx)
 	if errors.Is(err, ErrDisconnected) || errors.Is(err, ErrRevoked) {
 		return nil
 	}
@@ -947,9 +970,93 @@ func (b *Broker) speaksReleases() bool {
 	return versionAtLeast(b.peerVersion, 2, 16)
 }
 
-// healthForPeer is h without 2.2's toolchains, for a control plane that has
-// not said 2.2.
-func (b *Broker) healthForPeer(h protocol.MachineHealth) protocol.MachineHealth {
+// sendHealth sends the last beat's health, and what the clock says as it is
+// written. It is the last one's and not its caller's: of two that wait for the
+// link, neither may say again what the other has changed.
+func (b *Broker) sendHealth(ctx context.Context) error {
+	if err := b.awaitHello(ctx); err != nil {
+		return err
+	}
+	return b.sendBuilt(ctx, nil, kindHeartbeat, func(version string) (frame, error) {
+		b.mu.Lock()
+		h := b.health
+		b.mu.Unlock()
+		h = b.healthForPeer(h, version)
+		if b.clock != nil && versionAtLeast(version, 2, 17) {
+			now, started := b.clock()
+			h.Now, h.StartedAt = now.UTC(), started.UTC()
+		}
+		return frame{Kind: kindHeartbeat, Heartbeat: &h}, nil
+	})
+}
+
+// sendUpdate sends one transition and waits for its answer. A run's end takes
+// along what this machine's disk says of its release and its first step
+// (A132): from the store each time, so that one sent again after a restart
+// says the same.
+func (b *Broker) sendUpdate(ctx context.Context, runID string, u protocol.Update) (protocol.Ack, error) {
+	var (
+		facts    store.RunFacts
+		factsErr error
+	)
+	if u.State.IsTerminal() {
+		if facts, factsErr = b.st.Facts(ctx, runID); errors.Is(factsErr, store.ErrNotFound) {
+			factsErr = nil
+		}
+	}
+	if err := b.awaitHello(ctx); err != nil {
+		return protocol.Ack{}, err
+	}
+	return b.requestBuilt(ctx, kindUpdate, func(version string) (frame, error) {
+		u := b.updateForPeer(u)
+		u.ReleaseUsed, u.Began = nil, nil
+		if u.State.IsTerminal() {
+			b.mu.Lock()
+			silent := version == "" && versionAtLeast(b.peerVersion, 2, 17)
+			b.mu.Unlock()
+			switch {
+			case silent:
+				// It took them on its last connection, and has said nothing on
+				// this one. An end that is answered isn't sent again, so it waits.
+				return frame{}, errors.New("remote: the control plane has not said hello on this connection")
+			case versionAtLeast(version, 2, 17) && factsErr != nil:
+				return frame{}, fmt.Errorf("remote: reading what the end of %s says: %w", runID, factsErr)
+			case versionAtLeast(version, 2, 17):
+				u.ReleaseUsed, u.Began = facts.ReleaseUsed, facts.Began
+			}
+		}
+		return frame{Kind: kindUpdate, Update: &updateFrame{RunID: runID, Update: u}}, nil
+	}, nil)
+}
+
+// awaitHello waits until the current connection has said what it speaks, or
+// has had its time to. A caller without a connection isn't held up.
+func (b *Broker) awaitHello(ctx context.Context) error {
+	b.mu.Lock()
+	heard, session := b.heard, b.session
+	b.mu.Unlock()
+	select {
+	case <-heard:
+	case <-session:
+	case <-b.done:
+	case <-ctx.Done():
+		return fmt.Errorf("remote: waiting for the control plane's hello: %w", ctx.Err())
+	}
+	return nil
+}
+
+// healthForPeer is h without what the control plane has not said it takes.
+// version is what this very connection's hello said: 2.17's fields go by it
+// and not by the last connection's, since the control plane compares them from
+// beat to beat.
+func (b *Broker) healthForPeer(h protocol.MachineHealth, version string) protocol.MachineHealth {
+	h.Now, h.StartedAt = time.Time{}, time.Time{}
+	if !versionAtLeast(version, 2, 17) {
+		h.Repos = slices.Clone(h.Repos)
+		for i := range h.Repos {
+			h.Repos[i].ReleaseEnvironments = nil
+		}
+	}
 	if !b.SpeaksRequires() {
 		h.Toolchains = nil
 	}

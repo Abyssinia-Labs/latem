@@ -920,6 +920,13 @@ type harnessOptions struct {
 	// hello is what the control plane says first, set before the broker
 	// dials it.
 	hello *helloFrame
+	// wrap puts a test's own store in front of the database.
+	wrap func(Store) Store
+	// helloWait overrides [DefaultHelloWait]. Without it a control plane that
+	// says no hello is given next to no time to.
+	helloWait time.Duration
+	// clock is [Options.Clock] (A132).
+	clock func() (now, started time.Time)
 	// setup takes a setup (A124); nil is an agent that installs nothing.
 	setup func(ctx context.Context, req protocol.SetupRequest) error
 }
@@ -935,10 +942,16 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 	cp.ThrowUpdates(ho.throwUpdates)
 	if ho.hello != nil {
 		cp.SetHello(ho.hello)
+	} else if ho.helloWait == 0 {
+		ho.helloWait = time.Millisecond
 	}
 	db := ho.db
 	if db == nil {
 		db = newStore(t)
+	}
+	var st Store = db
+	if ho.wrap != nil {
+		st = ho.wrap(db)
 	}
 	clock := newFakeClock()
 
@@ -953,7 +966,7 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 		URL:            cp.URL(),
 		TokenFile:      tokenFile,
 		MachineID:      "mch_test",
-		Store:          db,
+		Store:          st,
 		Artifacts:      ho.artifacts,
 		Setup:          ho.setup,
 		LogMode:        ho.logMode,
@@ -963,6 +976,8 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 		PingInterval:   ho.pingEvery,
 		RequestTimeout: ho.reqTimeout,
 		IDTokenTimeout: ho.idTokenTimeout,
+		HelloWait:      ho.helloWait,
+		Clock:          ho.clock,
 		Logger:         logger,
 		sleep:          clock.sleep,
 		// A fixed midpoint makes the schedule assertable. The dithering itself

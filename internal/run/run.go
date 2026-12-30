@@ -168,6 +168,9 @@ type Options struct {
 
 	// Now is the clock. Nil uses time.Now.
 	Now func() time.Time
+	// Started is when the agent began, by that clock, asked now: a release
+	// from before it doesn't count (A132). Nil is when [New] was called.
+	Started func() time.Time
 
 	// IDTokens is the agent's loopback endpoint for identity tokens (A121).
 	// Nil gives no job the variables, and a job that asks is told why.
@@ -229,7 +232,10 @@ type Orchestrator struct {
 	cfg *config.Config
 	// liveCfg is the config a reload last applied (A54); [Orchestrator.config]
 	// reads it. cfg stays the one the agent started with.
-	liveCfg      atomic.Pointer[config.Config]
+	liveCfg atomic.Pointer[config.Config]
+	// gate is held for reading from a run's last look at the config until its
+	// first step may start, and for writing while a config is applied (A132).
+	gate         sync.RWMutex
 	store        Store
 	brks         []broker.Broker
 	alwaysRedact [][]byte
@@ -251,6 +257,7 @@ type Orchestrator struct {
 	// startedAt is when this process's orchestrator began: a run created
 	// before it came through a restart, and holds no tokens (A75).
 	startedAt  time.Time
+	started    func() time.Time
 	toolchains func() *system.Toolchains
 
 	reporter *reporter
@@ -312,6 +319,10 @@ func New(opts Options) (*Orchestrator, error) {
 		o.now = time.Now
 	}
 	o.startedAt = o.now()
+	if o.started = opts.Started; o.started == nil {
+		at := o.startedAt
+		o.started = func() time.Time { return at }
+	}
 	o.reporter = newReporter(brks, opts.ReportAttempts, opts.ReportBackoff)
 	return o, nil
 }
@@ -346,9 +357,24 @@ type Result struct {
 // on a reload, with a config whose restart-only fields — the runners, the
 // paths — are the ones this orchestrator was built with.
 func (o *Orchestrator) SetConfig(c *config.Config) {
-	if c != nil {
-		o.liveCfg.Store(c)
+	_ = o.Apply(c, func() error { return nil })
+}
+
+// Apply is SetConfig for a config that is written down first: record runs
+// while no run is between its last look at the config and its first step, and
+// when it fails the config is not applied. Once Apply returns, no run begins
+// by the config before (A132).
+func (o *Orchestrator) Apply(c *config.Config, record func() error) error {
+	if c == nil {
+		return nil
 	}
+	o.gate.Lock()
+	defer o.gate.Unlock()
+	if err := record(); err != nil {
+		return err
+	}
+	o.liveCfg.Store(c)
+	return nil
 }
 
 // config is the live config: the last one [Orchestrator.SetConfig] gave, or

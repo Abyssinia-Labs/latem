@@ -81,6 +81,11 @@ func TestConformance_AgentEmissions(t *testing.T) {
 		LogMode:        remote.LogsAlways,
 		RequestTimeout: 20 * time.Second,
 		Setup:          answerSetup,
+		// A132: this machine's clock, and when its agent started by it.
+		Clock: func() (now, started time.Time) {
+			started = time.Date(2026, 12, 30, 9, 12, 44, 103926000, time.UTC)
+			return started.Add(7 * time.Minute), started
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +124,12 @@ func TestConformance_AgentEmissions(t *testing.T) {
 		Repos: []protocol.RepoInfo{
 			// A129: and the refs it deploys only with a release.
 			{Key: "myapp", GitHub: "Abyssinia-Labs/myapp", Vars: map[string]string{"LATEM": "b5bea41b6c623f7c"},
-				ReleaseRefs: []string{"*-incident-fix-*"}},
+				ReleaseRefs: []string{"*-incident-fix-*"},
+				// A132: and the environments, from any ref. ready is always said.
+				ReleaseEnvironments: []protocol.ReleaseEnvironment{
+					{Name: "production", Since: "2026-12-30T09:12:44.103926Z", Ready: true},
+					{Name: "Prod EU", Since: "2026-12-30T10:00:00Z"},
+				}},
 			{Key: "scratch"},
 		},
 		LabelAliases: map[string][]string{"blacksmith-6vcpu-macos-26": {"macos"}},
@@ -275,6 +285,45 @@ func TestConformance_AgentEmissions(t *testing.T) {
 		"s-refused": {State: protocol.StateRejected, FinishedAt: &fin, ErrorCode: protocol.ErrSetupOff, ErrorMsg: "why, for a person"},
 	} {
 		if err := b.Report(ctx, id, u); err != nil {
+			t.Fatalf("report: %v", err)
+		}
+	}
+
+	// --- what a run's last report proves of its release (A132) --------------
+	for _, r := range []struct {
+		id          string
+		used, begun bool
+		update      protocol.Update
+	}{
+		{"r-released", true, true, protocol.Update{State: protocol.StateSucceeded}},
+		{"r-too-late", true, false, protocol.Update{State: protocol.StateFailed, ErrorCode: protocol.ErrRelease, ErrorMsg: "why, for a person"}},
+		{"r-no-release", false, false, protocol.Update{State: protocol.StateRejected, ErrorCode: protocol.ErrRelease, ErrorMsg: "why, for a person"}},
+	} {
+		seed(t, db, r.id, protocol.StateQueued)
+		if err := db.Enqueue(ctx, r.id, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Claim(ctx, r.id); err != nil {
+			t.Fatal(err)
+		}
+		if r.used {
+			if err := db.SpendRelease(ctx, store.SpentRelease{ApprovalID: "a-" + r.id, RunID: r.id, Repo: "Abyssinia-Labs/myapp",
+				SHA: "3bf12613f4a2a8f9d24a5e0c1b7d9e3a5c8f0b21", Environment: "production", At: at}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if r.begun {
+			for _, s := range []protocol.RunState{protocol.StatePreparing, protocol.StateRunning} {
+				if err := db.Transition(ctx, r.id, s, protocol.Update{State: s}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Begin(ctx, r.id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.update.FinishedAt = &fin
+		if err := b.Report(ctx, r.id, r.update); err != nil {
 			t.Fatalf("report: %v", err)
 		}
 	}

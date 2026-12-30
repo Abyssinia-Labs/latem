@@ -988,13 +988,36 @@ func checkJob(
 			}
 		}
 	}
-	who := secrets.Reader{Repo: t.repoKey, Env: job.Environment, From: job.SecretsFrom}
+	locked := cfg.NeedsRelease(t.slug, job.Environment)
+	if locked {
+		checkReleased(cfg, job, &jr, fail)
+	}
+	who := secrets.Reader{Repo: t.repoKey, Env: job.Environment, From: job.SecretsFrom, Released: locked}
 	checkSecrets(ctx, cfg, inv, who, job, &jr)
 	if t.local {
 		checkOwnToken(ctx, inv, who, job, &jr)
 	}
 	checkJobVars(fsys, w, pj.Key, t, set, job.Environment, &jr)
 	return jr
+}
+
+// checkReleased says what a job needs whose environment only its owner's
+// release deploys to (A132), and gives it the runner that a release goes to.
+func checkReleased(cfg *config.Config, job *registry.Job, jr *jobReport, fail func(string, ...string)) {
+	jr.findings = append(jr.findings, finding{level: levelWarn, text: fmt.Sprintf(
+		"it deploys to %s, which this machine lets a job do only with its owner's release", job.Environment)})
+	if jr.runner == "" {
+		return
+	}
+	i := slices.IndexFunc(cfg.Runners, func(r *config.Runner) bool {
+		return r.Executor == config.ExecutorDocker && hasAllLabels(r.Labels, job.RunsOn)
+	})
+	if i < 0 {
+		fail(fmt.Sprintf("a released job runs on a docker runner, and %s is none", jr.runner),
+			"# give the job the labels of a docker runner in its runs-on")
+		return
+	}
+	jr.runner, jr.carrier = cfg.Runners[i].Name, cfg.Runners[i].Name
 }
 
 // checkJobVars names the variables the job reads that no store here holds,
@@ -1297,13 +1320,13 @@ func checkSecrets(
 				name, jr.runner), fixes: []string{"# give the job the labels of a native runner in its runs-on"}})
 		case got.Held:
 			jr.fromVault = jr.fromVault || inv.onlyInVault(ctx, who, name)
-		case who.Passed(name) == "":
+		case !who.Released && who.Passed(name) == "":
 			notPassed = append(notPassed, name)
 		default:
 			// Most specific first, but what a caller passes is never its
 			// environment's.
 			for _, l := range who.Lookups(name) {
-				if l.Name == who.Passed(name) && (who.From == nil || len(l.Scope) < 2) {
+				if who.Released || l.Name == who.Passed(name) && (who.From == nil || len(l.Scope) < 2) {
 					missing, at[l.Name] = append(missing, l.Name), l.Scope
 					break
 				}

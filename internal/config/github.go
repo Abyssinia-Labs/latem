@@ -1,9 +1,13 @@
 package config
 
 import (
+	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/Abyssinia-Labs/latem/internal/registry"
 )
 
 // githubSlugPattern is owner/name as GitHub allows them: an owner of letters,
@@ -19,6 +23,59 @@ func (r Repo) GitHubRepository() (string, bool) {
 		return r.GitHub, true
 	}
 	return githubSlugFromURL(r.URL)
+}
+
+// gitHubSlug is [Repo.GitHubRepository] as names are compared: GitHub's are
+// the same in any capitals. "" is a repository without one.
+func (r Repo) gitHubSlug() string {
+	slug, _ := r.GitHubRepository()
+	return strings.ToLower(slug)
+}
+
+// GitHubOf is every entry's repository on GitHub, in lower case, by its key.
+// An entry without a name there is left out.
+func (c *Config) GitHubOf() map[string]string {
+	out := map[string]string{}
+	for key, r := range c.Repos {
+		if slug := r.gitHubSlug(); slug != "" {
+			out[key] = slug
+		}
+	}
+	return out
+}
+
+// ReleaseEnvironmentsOf are the environments that need a release for a
+// repository on GitHub, as its entries' lists write them: every entry with
+// that name is held to all of them, so that a second entry is no way past the
+// first one's list (A132). Of two spellings the first key's stands.
+func (c *Config) ReleaseEnvironmentsOf(repository string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, key := range slices.Sorted(maps.Keys(c.Repos)) {
+		r := c.Repos[key]
+		if len(r.ReleaseEnvironments) == 0 || repository == "" || r.gitHubSlug() != strings.ToLower(repository) {
+			continue
+		}
+		for _, name := range r.ReleaseEnvironments {
+			if fold := registry.FoldEnvironment(name); !seen[fold] {
+				seen[fold] = true
+				out = append(out, name)
+			}
+		}
+	}
+	return out
+}
+
+// NeedsRelease is whether a job of repository, a name on GitHub, may deploy to
+// environment only with its owner's release.
+func (c *Config) NeedsRelease(repository, environment string) bool {
+	if environment == "" {
+		return false
+	}
+	fold := registry.FoldEnvironment(environment)
+	return slices.ContainsFunc(c.ReleaseEnvironmentsOf(repository), func(name string) bool {
+		return registry.FoldEnvironment(name) == fold
+	})
 }
 
 // FetchToken is what a fetch of r may send of the token its work came with

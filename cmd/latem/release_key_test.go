@@ -43,7 +43,7 @@ func TestReleaseKey_APersonPinsItAtATerminalAfterComparingTheFingerprint(t *test
 		t.Fatalf("%v\n%s\n%s", err, screen, stderr)
 	}
 	lacks(t, screen, "fingerprint  "+shown, "https://gatherd.dev", "Copy its public key from Gatherd")
-	lacks(t, stderr, "pinned "+shown, "no repository has release_refs yet")
+	lacks(t, stderr, "pinned "+shown, "no repository needs a release yet")
 	if got, want := loadConfigIn(t, dir).ReleaseKey, (config.ReleaseKey{PublicKey: key, Origin: release.DefaultOrigin}); got != want {
 		t.Errorf("release_key = %+v, want %+v", got, want)
 	}

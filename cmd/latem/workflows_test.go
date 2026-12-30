@@ -611,3 +611,35 @@ func TestWorkflowsCheck_AnotherVersion(t *testing.T) {
 	lacks(t, out, "Bun has another version: package.json's packageManager asks for 1.3.14, this machine has 1.4.5; the job runs with that",
 		"latem setup apply bun-1.3.14", "1 of 1 jobs can run on this machine")
 }
+
+// A job that names an environment on the machine's list is checked as the
+// release that it will be: on a docker runner, with its environment's secrets.
+func TestWorkflowsCheck_AJobThatNeedsARelease(t *testing.T) {
+	locked := strings.Replace(baseConfig, `allowed_refs = ["main"]`, "allowed_refs = [\"main\"]\nrelease_environments = [\"Production\"]", 1) +
+		"\n[label_aliases]\nubuntu-latest = [\"linux\"]\n"
+	native := "[[runner]]\nname = \"host\"\nexecutor = \"native\"\nlabels = [\"linux\"]\n\n"
+	check := func(body string, set ...string) string {
+		t.Helper()
+		dir := configDirWith(t, body)
+		fakeStores(t, true)
+		noAgentRunning(t)
+		fakeOrigin(t, "git@github.com:me/app.git")
+		if len(set) > 0 {
+			if out, err := latemIn(t, dir, "value\n", append([]string{"secrets", "set"}, set...)...); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+		}
+		out, _ := latemIn(t, dir, "", "workflows", "check", checkout(t, map[string]string{"deploy.yml": deployWorkflow}), "--repo", "app", "--no-color")
+		return out
+	}
+	const says = "it deploys to production, which this machine lets a job do only with its owner's release"
+
+	// Stored for the whole repository, the released job doesn't get it.
+	lacks(t, check(locked, "--repo", "app", "CONVEX_DEPLOY_KEY"), says, "secrets with no value for environment production: CONVEX_DEPLOY_KEY")
+	out := check(strings.Replace(locked, "[[runner]]", native+"[[runner]]", 1), "--repo", "app", "--env", "production", "CONVEX_DEPLOY_KEY")
+	lacks(t, out, says, "runs on linux", "1 of 1 jobs")
+	before, _, _ := strings.Cut(locked, "[[runner]]")
+	_, aliases, _ := strings.Cut(locked, "[label_aliases]")
+	out = check(before+native+"[label_aliases]"+aliases, "--repo", "app", "--env", "production", "CONVEX_DEPLOY_KEY")
+	lacks(t, out, "a released job runs on a docker runner, and host is none")
+}

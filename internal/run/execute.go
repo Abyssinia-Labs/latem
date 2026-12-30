@@ -37,6 +37,8 @@ type execution struct {
 	h   *handle
 
 	started time.Time
+	// deadline is when the job's own time is up, once that is known.
+	deadline time.Time
 	// toolResults are what came of a setup's tools (A124); nil on every other run.
 	toolResults []protocol.ToolResult
 
@@ -71,6 +73,18 @@ type execution struct {
 	release      *release.Intent
 	releaseSpent bool
 	releaseReads string
+	// slug is the repository's name on GitHub as this run was let in, or "",
+	// and named whether it was read ([execution.githubRepository]).
+	slug  string
+	named bool
+	// clock ends a run that came with a release: with the release's hour until
+	// its first step, and with the job's own time from then on. began is
+	// whether that step was let through, remains what the run may have left
+	// running, and remainsRecorded whether that is on disk (A132).
+	clock           *clockContext
+	began           bool
+	remains         string
+	remainsRecorded bool
 	// xcodeAtStart is the machine's Xcodes as the job began on a native
 	// runner, for the note that they changed under it (A64).
 	xcodeAtStart *string
@@ -163,6 +177,11 @@ func (o *Orchestrator) Execute(ctx context.Context, r store.Run) (Result, error)
 	req.Token = o.store.Token(r.ID)
 	req.FetchToken = o.store.FetchToken(r.ID)
 	x := &execution{o: o, req: req, run: r, h: h, started: o.now()}
+	if req.Release != nil {
+		x.clock = newClockContext(runCtx, o.now, releaseEnd(r))
+		defer x.clock.stop()
+		runCtx = x.clock
+	}
 	if req.Token == "" && req.FetchToken == "" && o.restored(r) {
 		x.awaitTokens(runCtx)
 	}
@@ -270,6 +289,7 @@ func (x *execution) drive(ctx context.Context) Result {
 	deadline := x.started.Add(resolved.Timeout)
 	jobCtx, cancelJob := context.WithDeadline(ctx, deadline)
 	defer cancelJob()
+	x.deadline = deadline
 
 	// Gate 15, first half: a pull request's run that would reach the
 	// machine's secrets, declared or within a step's reach, waits for its
@@ -285,7 +305,7 @@ func (x *execution) drive(ctx context.Context) Result {
 		}
 		return x.finish(ctx, fromDecision(dec))
 	}
-	if out, ok := x.spendRelease(jobCtx); !ok {
+	if out, ok := x.useRelease(jobCtx); !ok {
 		return x.finish(ctx, out)
 	}
 
@@ -320,7 +340,8 @@ func (x *execution) drive(ctx context.Context) Result {
 		took, err := x.installTools(ctx)
 		if took > 0 {
 			var cancel context.CancelFunc
-			jobCtx, cancel = context.WithDeadline(ctx, deadline.Add(took))
+			x.deadline = deadline.Add(took)
+			jobCtx, cancel = context.WithDeadline(ctx, x.deadline)
 			defer cancel()
 		}
 		if err != nil {
@@ -365,6 +386,7 @@ func (x *execution) drive(ctx context.Context) Result {
 // never from anything a broker said. A control plane supplies the job's name;
 // this is where the name becomes something executable, or does not.
 func (x *execution) acquire(ctx context.Context) (*registry.Registry, registry.Decision, error) {
+	x.githubRepository() // from the config that lets it in, once for the whole run
 	policy, repoCfg, ok := x.o.repoPolicy(x.req.Repo)
 	if !ok {
 		// Gate 1 again. The allowlist can have changed between admission and
@@ -491,6 +513,11 @@ func (x *execution) acquire(ctx context.Context) (*registry.Registry, registry.D
 	}
 	if job := reg.Jobs[x.req.Job]; job != nil && !job.Skip {
 		if d := x.checkCompiled(job, src); !d.OK() {
+			return nil, d, nil
+		}
+		// Before a runner is chosen and before anything holds the run: no
+		// approval is a way past the list (A132).
+		if d := x.needsRelease(x.o.config(), job.Environment); !d.OK() {
 			return nil, d, nil
 		}
 	}
@@ -650,6 +677,8 @@ func (x *execution) finish(ctx context.Context, out outcome) Result {
 	cancelled, reason, actor := x.h.enterCollecting()
 	if cancelled {
 		out = cancelOutcome(out, reason, actor)
+	} else {
+		out = x.releaseOver(out)
 	}
 
 	x.noteXcodeChanged()
@@ -738,6 +767,13 @@ func (x *execution) terminateWith(ctx context.Context, out outcome, refs []proto
 	out = x.afterRelease(out)
 	out.msg = x.redact(out.msg)
 	out.reason = x.redact(out.reason)
+
+	// A run is over only once what it may have left is on disk: until then the
+	// next start of the agent has it to clear up (A132).
+	if err := x.recordLeft(ctx, ""); err != nil {
+		x.note("the run is not over yet: %v", err)
+		return Result{RunID: x.run.ID, State: x.run.State, ErrorMsg: err.Error()}
+	}
 
 	u := x.o.terminalUpdate(out, refs)
 	u.Tools, u.Installs = x.toolResults, x.installs
@@ -847,6 +883,9 @@ func (x *execution) teardown(ctx context.Context) {
 		t := x.teardowns[i]
 		if err := t.fn(tctx); err != nil {
 			x.note("tearing down %s: %v", t.what, x.redact(err.Error()))
+			if t.what == environmentTeardown {
+				_ = x.recordLeft(ctx, "its environment could not be cleared: "+x.redact(err.Error()))
+			}
 		}
 	}
 	x.teardowns = nil

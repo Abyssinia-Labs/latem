@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -362,7 +363,8 @@ func TestReap_RefusesARecordNamingTheAgentsOwnGroup(t *testing.T) {
 	if err := holder.Start(); err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = holder.Wait() }()
+	exited := make(chan struct{})
+	go func() { _ = holder.Wait(); close(exited) }()
 	t.Cleanup(func() { _ = syscall.Kill(-processGroupOf(holder), syscall.SIGKILL) })
 	if err := os.WriteFile(g.path, []byte(strconv.Itoa(syscall.Getpgrp())+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -375,6 +377,24 @@ func TestReap_RefusesARecordNamingTheAgentsOwnGroup(t *testing.T) {
 	// Reaching this line at all is most of the assertion.
 	if !errors.Is(err, errRefusedPgid) {
 		t.Fatalf("Reap over a record naming the agent's own group = %v, want %v", err, errRefusedPgid)
+	}
+
+	// Its step still runs, and the next reap must be able to see that, also
+	// where the agent died before it wrote the number.
+	if err := os.WriteFile(g.path, nil, 0o600); err != nil {
+		t.Fatalf("the record is gone while its step runs: %v", err)
+	}
+	if _, err := e.Reap(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "its step still runs") {
+		t.Errorf("Reap over a held record without a number: %v", err)
+	}
+	_ = g.file.Close()
+	_ = syscall.Kill(-processGroupOf(holder), syscall.SIGKILL)
+	<-exited
+	if _, err := e.Reap(t.Context(), nil); err != nil {
+		t.Errorf("Reap once the step is over: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the directory was not removed: %v", err)
 	}
 }
 
@@ -541,12 +561,15 @@ func TestReapGroups_ARecordItCannotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	killed, err := reapGroups(dir, 0)
+	killed, remains, err := reapGroups(dir, 0)
 	if err == nil {
 		t.Fatal("reapGroups reported success over a record it could not read")
 	}
 	if len(killed) != 0 {
 		t.Errorf("reapGroups signalled %v from a record it could not read", killed)
+	}
+	if !remains {
+		t.Error("reapGroups gives up a record that it could not ask about")
 	}
 }
 

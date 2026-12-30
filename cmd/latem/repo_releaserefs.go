@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bufio"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -108,16 +106,8 @@ func runRepoReleaseRefs(cmd *cobra.Command, arg string, patterns []string) error
 		printf(out, "\nA branch that is no longer in release_refs and that allowed_refs matches is trusted\n"+
 			"like main: every secret, and the native runner.\n")
 	}
-	if err := discardTypeAhead(in); err != nil {
-		return fmt.Errorf("clearing what was typed ahead: %w", err)
-	}
-	p := &prompter{in: bufio.NewReader(in), out: out}
-	yes, err := p.confirm("\nWrite this to config.toml?", false)
-	if err != nil {
+	if err := confirmWrite(in, out); err != nil {
 		return err
-	}
-	if !yes {
-		return errors.New("nothing was written: the answer was no")
 	}
 
 	table := []string{"repos", key}
@@ -175,11 +165,15 @@ type missingForRelease struct {
 	command bool
 }
 
-// releaseMissing says what a repository with release_refs still needs before a
-// release can run. Nothing for a repository without.
+// releaseMissing says what a repository with release_refs or
+// release_environments still needs before a release can run. Nothing for a
+// repository with neither.
 func releaseMissing(cfg *config.Config, key string) []missingForRelease {
 	repo := cfg.Repos[key]
-	if repo == nil || len(repo.ReleaseRefs) == 0 {
+	if repo == nil {
+		return nil
+	}
+	if slug, _ := repo.GitHubRepository(); len(repo.ReleaseRefs) == 0 && len(cfg.ReleaseEnvironmentsOf(slug)) == 0 {
 		return nil
 	}
 	var out []missingForRelease

@@ -105,19 +105,22 @@ func TestReapGroups_IgnoresWhatIsNotARecord(t *testing.T) {
 	}
 	writeRecord(t, dir, "unwritten", "")
 
-	killed, err := reapGroups(dir, 0)
+	killed, remains, err := reapGroups(dir, 0)
 	if err != nil {
 		t.Fatalf("reapGroups: %v", err)
 	}
 	if len(killed) != 0 {
 		t.Errorf("reapGroups signalled %v", killed)
 	}
+	if remains {
+		t.Error("reapGroups says something may be alive, and nothing holds a record")
+	}
 }
 
 func TestReapGroups_MissingDirectoryIsNotAnError(t *testing.T) {
-	killed, err := reapGroups(filepath.Join(t.TempDir(), "gone"), 0)
-	if err != nil || killed != nil {
-		t.Errorf("reapGroups on a missing directory = (%v, %v), want (nil, nil)", killed, err)
+	killed, remains, err := reapGroups(filepath.Join(t.TempDir(), "gone"), 0)
+	if err != nil || killed != nil || remains {
+		t.Errorf("reapGroups on a missing directory = (%v, %v, %v)", killed, remains, err)
 	}
 }
 
@@ -128,7 +131,7 @@ func TestReapGroups_ReportsACorruptRecord(t *testing.T) {
 	dir := t.TempDir()
 	writeRecord(t, dir, "corrupt", "not-a-pid\n")
 
-	if _, err := reapGroups(dir, 0); err == nil {
+	if _, remains, err := reapGroups(dir, 0); err == nil || remains {
 		t.Fatal("reapGroups accepted a record that is not a number")
 	}
 }
