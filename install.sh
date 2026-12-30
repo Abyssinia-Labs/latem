@@ -133,6 +133,14 @@ else
 	die "neither curl nor wget is installed"
 fi
 
+# fetch FILE URL. The file is looked at as well as the exit code: the curl in
+# macOS 27.3 exits 0 when --retry gives up, whether on a 404 or on a server
+# that is not there. A partial file still gets past this, and the checksum is
+# what catches that.
+fetch() {
+	$FETCH "$1" "$2" && [ -s "$1" ]
+}
+
 # ------------------------------------------------------------- platform
 
 step "Detecting platform"
@@ -179,7 +187,7 @@ cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT INT TERM
 
 step "Downloading $ASSET"
-$FETCH "$TMP/$ASSET" "$URL" || die "download failed: $URL"
+fetch "$TMP/$ASSET" "$URL" || die "download failed: $URL"
 
 # ---------------------------------------------------------------- verify
 
@@ -195,7 +203,7 @@ $FETCH "$TMP/$ASSET" "$URL" || die "download failed: $URL"
 # agent with auto_update does for itself, on every release, with the key
 # compiled into it (RUNNER_SPEC §20).
 step "Verifying the download"
-$FETCH "$TMP/checksums.txt" "$SUMS_URL" || die "could not download checksums: $SUMS_URL"
+fetch "$TMP/checksums.txt" "$SUMS_URL" || die "could not download checksums: $SUMS_URL"
 
 # The signature first, then the manifest it authenticates, then the archive
 # that manifest names. In that order, because a checksum read out of a file
@@ -215,7 +223,7 @@ check the rest by hand:
   brew install minisign        # or: sudo apt-get install minisign
   minisign -V -P '$PUBKEY' -m latem_${VERSION#v}_checksums.txt"
 else
-	$FETCH "$TMP/checksums.txt.minisig" "$SUMS_URL.minisig" ||
+	fetch "$TMP/checksums.txt.minisig" "$SUMS_URL.minisig" ||
 		die "could not download the signature: $SUMS_URL.minisig
 
 Every release carries one. A release that does not is not one to install."
