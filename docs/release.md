@@ -220,6 +220,19 @@ What then runs, in order, with each stage gating the next:
 | `publish` | `gh release create` with all six assets and notes |
 | `tap` | Starts the Homebrew tap's `bump.yml` for this release, so brew has it in minutes. Skipped for a prerelease, and a warning without `HOMEBREW_TAP_TOKEN` (§2) |
 
+### Approving it
+
+`sign` uses the `release` environment, which holds the signing key and waits for
+its reviewer. About ten minutes after the tag, the run stops there and says
+"waiting". Open it under Actions, choose "Review deployments", tick `release` and
+approve. Signing, publishing and the tap take about a minute from there.
+
+Do it within 7 days. The archives that `build` made are deleted then, and `sign`
+fails without them. If it is later than that, reject the run, choose "Re-run all
+jobs" and approve the new one.
+
+The release is out when `publish` is green and the release page has its six files.
+
 ---
 
 ## 5. When it goes wrong
@@ -228,18 +241,31 @@ What then runs, in order, with each stage gating the next:
 it fails if the release exists. A re-run over a published artefact, or a moved
 tag, wants a person rather than a retry.
 
-To withdraw a release and start again:
+**A pushed tag is final.** The ruleset "Protect release tags" lets nobody move or
+delete a `v*` tag, and nobody can bypass it. So a mistake in what was tagged
+means the next version: fix it on `main` and tag v0.1.1. Don't reuse the number
+in any other way either. Agents refuse a version that is not strictly newer than
+the one they are running, so a machine that has one v0.1.0 would never take
+another.
+
+To withdraw a release that is out, delete it and leave its tag:
 
 ```bash
 gh release delete v0.1.0 --yes
-git push --delete origin v0.1.0
-git tag -d v0.1.0
 ```
 
-That is safe *only* before anyone has installed it. Afterwards, do not reuse the
-number: agents refuse a version that is not strictly newer than the one they are
-running, so a v0.1.0 that was replaced by a different v0.1.0 is a machine that
-will never move again. Cut v0.1.1.
+Nobody can download it after that. A machine that already has it keeps it until
+v0.1.1 is out.
+
+**The run says "waiting":** it waits at `sign` for the approval (§4). GitHub
+shows no error for that, and v0.18.1 never came out because nobody gave it.
+
+**No Mac tested it:** ours didn't answer and GitHub had none free. `sign` is
+skipped then, and nothing is published. Choose "Re-run failed jobs" on the run.
+It needs no new tag.
+
+**Our Mac said no, or built other bytes:** the release stops on purpose. Find out
+why before you run anything again.
 
 **A failed `sign` leaves the archives built and unpublished**, which is the
 right place to fail. Fix the secret and re-run the workflow.
