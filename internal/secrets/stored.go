@@ -50,16 +50,16 @@ func separators(s string) (n int) {
 // exactName is the exact form: each part with its underscores written "_0",
 // so that "__" is only ever between two parts.
 func exactName(name string, scope ...string) string {
-	parts := make([]string, 0, len(scope)+1)
-	for _, p := range append(foldAll(scope), name) {
-		parts = append(parts, strings.ReplaceAll(p, "_", "_0"))
+	parts := append(foldAll(scope), name)
+	for i, p := range parts {
+		parts[i] = strings.ReplaceAll(p, "_", "_0")
 	}
 	return exactPrefix + strings.Join(parts, ScopeSeparator)
 }
 
 // foldAll is each part as [ScopedName] writes it.
 func foldAll(scope []string) []string {
-	out := make([]string, 0, len(scope)+1)
+	out := make([]string, 0, len(scope))
 	for _, p := range scope {
 		out = append(out, strings.TrimSuffix(ScopedName("", p), ScopeSeparator))
 	}
