@@ -5658,8 +5658,8 @@ refusing to let the federated identity act as the service account (no
 
 > **A design, not yet built.** Merging this accepts the design. LAT-54 and LAT-55 build it, and until
 > they do the body of this document says what ships. "What it changes in the body" has the text they
-> put there. Everything said here of Homebrew and rustup was read or run on 2026-12-29; "Sources" has
-> the versions.
+> put there. Everything said here of Homebrew was read or run on 2026-12-29; "Sources" has the version.
+> A125 was merged first, and what is said of it here is A125 as merged.
 
 | # | Section | Change | Why |
 |---|---|---|---|
@@ -5719,13 +5719,13 @@ passed nothing has been started, and nothing written but the refused run's row:
    start.
 
 Then the run is written as `queued`, acknowledged, and takes its turn on the first native runner in
-config.toml. For each tool in the order given, just before it starts, the agent checks again:
-`install_tools` still on, the runner's `min_free_gb`, and the limit. Turning the setting off therefore
+config.toml. For each tool, in the list's own order (A125), just before it starts, the agent checks
+again: `install_tools` still on, the runner's `min_free_gb`, and the limit. Turning the setting off therefore
 stops a setup job after the tool it is on. A tool that a step already finds is `present`, and nothing
 is run for it. A tool whose next step is a person's is `yours`, with that step, and is not a failure of
 the rest. After each install the machine is probed again as a step would see it, and a tool that is
-not found then has failed, whatever its installer's exit code was. One failure does not stop the next
-tool, unless the disk is full or the limit is reached.
+not found then has failed, whatever its installer's exit code was. One failure stops only the tools
+that need the one that failed (A125), unless the disk is full or the limit is reached.
 
 **What is reported back.** The setup job is a run, with `update` and `logs` frames under its `id` and
 the log through the redactor (INV-4). Its last `update` carries `tools`, one entry for each name asked
@@ -5747,7 +5747,7 @@ up stays off.
 - **Nothing else writes it.** Not `latem setup --like` (A102), which names it as left out when the
   other machine has it on. Not `--kind K`, `latem mcp`, a setup job or any frame.
 - **It is about installs nobody at the machine asked for.** `latem setup apply go`, typed at the
-  machine or by an agent with a shell there, works as A94 left it whatever the setting says.
+  machine or by an agent with a shell there, works as A94 and A125 have it, whatever the setting says.
 
 An agent from before this amendment refuses a config.toml with a key it does not know. Going back to
 an older latem means turning the setting off first, and the release notes have to say so.
@@ -5776,29 +5776,31 @@ A limit is needed, and on the machine, because a stolen control plane does not k
 bounds do it: one setup job at a time, 16 names, and 20 installs started in 24 hours, counted in
 `state.db` over setup jobs and jobs' own installs together. A name that is already there counts for
 nothing. Exact versions are the only part of the list without an end, so a tool has at most 5 of them
-on disk, a sixth is refused, and the daily pass removes one that no run has used for 30 days.
+on disk, a sixth is refused, and the daily pass removes one that no run has used for 30 days. One that
+a `[repos.<key>] tools` line names (A125) was a person's choice, and the pass leaves it.
 
 The way to make "only the owner" something the machine checks is a signature. A123, if it is adopted,
 enrols the owner's phone at the machine's terminal, and the same key could sign a setup request. It
 is not in this amendment, because the button is in the browser and what it protects is small. If the
 list ever grows to something that is worth more, this is the change to make first.
 
-**2. What stops an install from breaking or replacing the owner's own versions?** Today, too little.
-`brew install X` upgrades X if it is installed and outdated, unless `HOMEBREW_NO_INSTALL_UPGRADE` is
-set, which latem does not set. It also upgrades a dependency that is installed and older than the one
-X's bottle was built with, and Homebrew has no setting against that.
+**2. What stops an install from breaking or replacing the owner's own versions?** Too little, also
+after A125. Its `HOMEBREW_NO_INSTALL_UPGRADE` stops `brew install X` from upgrading X itself. Homebrew
+still upgrades a dependency that is installed and older than the one X's bottle was built with, and
+has no setting against that.
 `HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK`, which A60 relies on, is about the packages that depend on X
 and not those X depends on. Dry runs on the MacBook, which install nothing, with the settings latem
-uses today:
+had before A125:
 
 | Asked for | Homebrew would also |
 |---|---|
 | `fastlane` | upgrade `ruby` 4.0.10 → 4.1.0 |
-| `rust`, already there | upgrade it, 1.100.1 → 1.101.0, with `llvm` and `lz4` |
+| `rust`, already there | upgrade it, 1.100.1 → 1.101.0, with `llvm` and `lz4`. A125's settings leave it alone |
 | `openjdk@21` | upgrade `fontconfig`, `pcre2`, `glib`, `jpeg-turbo` and `lz4` |
 
-And one install in 30 days runs `brew cleanup` over everything, which removes old versions and unused
-packages. So an install started by latem.dev or by a job follows these rules:
+With A125's settings the first row is the same. Before them, one install in 30 days also ran `brew
+cleanup` over everything, which removes old versions and unused packages. So an install started by
+latem.dev or by a job follows these rules:
 
 - **A protected package is never moved.** Protected are the installed packages of every tool on the
   list, at any version, and every formula the owner installed by name (`installed_on_request` in
@@ -5825,9 +5827,9 @@ packages. So an install started by latem.dev or by a job follows these rules:
   given. If one of them sets a variable from the list above to something else, latem does not install
   with Homebrew and says which file and line.
 - **No tap but Homebrew's own.** Every formula or cask on the list is from `homebrew/core` or
-  `homebrew/cask`. `gaps.go` has Bun as `oven-sh/bun/bun` today. A tap is Ruby that Homebrew runs, and
-  off a terminal `brew install` of a full name trusts it for good without asking. Homebrew's own
-  `bun` exists, and is what the list has to use.
+  `homebrew/cask`, as they are since A125, which took Bun from `oven-sh/bun/bun` to Homebrew's own. A
+  tap is Ruby that Homebrew runs, and off a terminal `brew install` of a full name trusts it for good
+  without asking.
 
 Homebrew checks a bottle's sha256 and, by default, an attestation that its own workflow built it (on an
 Intel Mac it installs one that has none), and
@@ -5835,32 +5837,30 @@ runs a formula's post-install step in a sandbox that cannot read the home direct
 against a swapped download. It does nothing against a bad release that Homebrew packaged in good
 faith, and the sandbox ends when the install does: the tool itself runs in a job as the owner's user.
 
-**3. Which exact versions, and who sees them?** One shape: three numbers after the tool's name,
-`rust-1.100.1`. Not `latest`, `stable`, `nightly`, a range, a date, a pre-release or a host. A JDK
-takes a major, from the majors the list has. The list says for each tool whether it takes no version,
-a major or an exact one, and `go-1.27.5` is an unknown tool until the list says that Go takes them.
-Homebrew publishes only the current release of a formula, so an exact version never comes from it.
-Rust's comes from rustup:
-
-- `rustup toolchain install 1.100.1 --no-self-update`, run by Homebrew's `rustup`, which is keg-only
-  and so on nobody's PATH, with `RUSTUP_HOME` and `CARGO_HOME` under
-  `~/.latem/tools/rustup`. The owner's `~/.rustup` is never opened. That matters because rustup makes
-  the first toolchain it installs the default when there is none, and updates itself unless told not
-  to.
-- Any other exact version goes to `~/.latem/tools/<tool>/<version>`, unpacked beside it and renamed
-  into place once its published checksum matched. The directory is 0700 and on nobody's PATH.
+**3. Which exact versions, and who sees them?** One shape, A125's: three numbers after the tool's name,
+`rust-1.100.1`. Not `latest`, `stable`, `nightly`, a range, a date, a pre-release or a host. `jdk-17` and
+`android-sdk-36` take one number, since those live side by side on a machine. The list says for each
+tool which form it takes, and a name in another form is not on the list: `node-24` is refused.
+Homebrew publishes only the current release of a formula, so an exact version never comes from it. It
+comes from its maker, as A125 has it: downloaded over HTTPS, checked against the SHA-256 that the maker
+publishes, unpacked as this user without running anything of it, and renamed into place at
+`~/.latem/tools/rust-1.100.1` once it is whole. `~/.latem/tools` is 0700 and on nobody's PATH. Rust comes
+the same way and not through rustup, so the owner's `~/.rustup` is never opened.
 
 **Installing puts a version on disk. Only a commit selects it.** When a job starts, the agent reads
-what the job's pinned commit needs (A59), and puts the directory of exactly that version first on that
-run's PATH. For Rust that is the toolchain's own `bin` and not rustup's proxies, which would install
-whatever a `rust-toolchain.toml` names. A job whose commit does not pin 1.100.1 gets what it got before.
-So `repo` in the command has nothing to decide, and a thief who has an old version installed has given
-it to nobody. A keg-only JDK works the same way: a run whose commit asks for JDK 17 gets its `bin` and
-`JAVA_HOME`, unless the runner's `env` already sets one. That is why a setup job never writes
-config.toml, where `JAVA_HOME = 17` would have reached every other project too.
+what the job's pinned commit needs (A59), and puts the `bin` of exactly that version first on that run's
+PATH. A job whose commit does not pin 1.100.1 gets what it got before. So `repo` in the command has
+nothing to decide, and a thief who has an old version installed has given it to nobody.
 
-rustup downloads over HTTPS and compares each file with a sha256 from the same server. It does not
-check signatures. Whoever controls that server controls the toolchain, as for anyone who uses rustup.
+**A setup job never writes config.toml.** A person's `latem setup apply` does (A125): `[repos.<key>] tools`
+for an exact version, and `path_prepend`, `JAVA_HOME` or `ANDROID_HOME` for a tool that no step would find
+otherwise, such as a keg-only JDK or Ruby. Those lines go on working. From a setup job they would have
+reached every other project too, so for a tool that one installed the agent gives the same values to
+the runs whose commit needs it and to no other: a run that asks for JDK 17 gets its `bin` and
+`JAVA_HOME`, unless the runner's `env` already sets one. The look after an install uses them as well.
+
+The checksum comes from the same maker as the archive, and no signature is checked. Whoever controls
+the maker's server controls the tool, as for anyone who downloads it from there.
 
 **4. Can an agent with a shell turn it on?** Not in the course of its work: it gets exit 4, and the line
 for the person. An agent that makes itself a terminal can answer the question, and so can anything
@@ -5906,9 +5906,9 @@ unless the owner has added more, that is the only branch.
 
 - **Cancelled.** Between two tools it stops there. During one, the installer's whole process group gets
   SIGTERM, then SIGKILL after 30 seconds, as a step does (§11). Today's `runInstall` would kill `brew`
-  alone and at once, and leave its children running. Homebrew and rustup undo a step when they are
-  interrupted. After a SIGKILL they may not, so the machine is always probed again before the result
-  is sent: `failed` for the tool that was stopped, `not_tried` for the rest. An agent that dies is the
+  alone and at once, and leave its children running. An exact version is latem's own download, which
+  stops and removes what it had. Homebrew undoes a step when it is interrupted. After a SIGKILL it may
+  not, so the machine is always probed again before the result is sent: `failed` for the tool that was stopped, `not_tried` for the rest. An agent that dies is the
   same: the run is `interrupted` at the next start, what was being unpacked under `~/.latem/tools` is
   removed, and the next beat says what is there. One tool has 60 minutes.
 - **A full disk.** Below the runner's `min_free_gb` (60 GB unless set) the next tool does not start and
@@ -5925,8 +5925,8 @@ unless the owner has added more, that is the only branch.
 
 - latem.dev, or whoever has taken it, can pose as the owner on every machine with the setting on.
 - An installed tool is other people's code, and on a native runner it runs beside `secrets.env` and
-  the Keychain. The machine trusts Homebrew, Rust, Google and Apple for it, as it does when the owner
-  installs it. What is new is that nobody at the machine chose the moment.
+  the Keychain. The machine trusts Homebrew, Google, Apple and the makers of the exact versions for it,
+  as it does when the owner installs it. What is new is that nobody at the machine chose the moment.
 - A library can move under the owner's other programs. The look afterwards covers the listed tools
   and nothing else.
 - Homebrew's metadata is as old as the owner's last `brew update`, so an install can be of a version
@@ -5991,8 +5991,8 @@ makes `needs` a gate: A59's reading explains, and an `inferred` need stops no jo
   closes an item is `latem setup` on the machine (A69)."
 - A60's "so installing one tool cannot upgrade the JDK or Ruby a working build relies on" becomes: "so
   installing one tool does not upgrade what depends on it. It can still upgrade what it depends on
-  (A124)." What a person starts with `latem setup` should get question 2's rules too. That is LAT-53's
-  to decide, and nothing here waits for it.
+  (A124)." What a person starts with `latem setup` keeps A125's rules, because they typed it. Question
+  2's are for an install that nobody at the machine asked for.
 - §7.1: `CommandSetup` and `SetupRequest`. §8: `install_tools`. §10: gate 17a, a job's own install.
   §19: `install-tools`, `--off`.
 - §21: `E_SETUP_OFF`, `E_SETUP_UNKNOWN_TOOL`, `E_SETUP_BUSY` and `E_SETUP_LIMIT`, all rejected and only
@@ -6007,11 +6007,7 @@ named), `formula_installer.rb` (`expand_dependencies_for_formula_once`, `forbidd
 `post_install`), `cleanup/installation.rb`, `trust/taps.rb`, `sandbox/write_access.rb` and `bin/brew`
 (the order of the `brew.env` files); its [manual](https://docs.brew.sh/Manpage),
 [security page](https://docs.brew.sh/Homebrew-Security-and-Supply-Chain) and
-[tap trust](https://docs.brew.sh/Tap-Trust). rustup at `63291365`: `src/cli/rustup_mode.rs` (the default
-toolchain, self-update) and `src/dist/download.rs` (sha256); its book on
-[security](https://rust-lang.github.io/rustup/security.html),
-[overrides](https://rust-lang.github.io/rustup/overrides.html) and
-[environment variables](https://rust-lang.github.io/rustup/environment-variables.html). Here:
+[tap trust](https://docs.brew.sh/Tap-Trust). Here:
 `cmd/latem/toolchains.go` (`runInstall`), `cmd/latem/repo.go` (`pullRequestRefs`),
 `internal/needs/gaps.go`, `internal/run/pullrequest.go` and `internal/run/workflowrun.go` (`pin`).
 
