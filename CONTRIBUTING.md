@@ -6,9 +6,9 @@
 $ make check
 ```
 
-Build, `go vet`, `go test -race`, and lint. CI runs the same four and nothing
-else, so a green `make check` is the contract — with one setup step, because
-lint is the part that can silently differ:
+Build, `go vet`, `go test -race`, and lint. CI runs the same four, so a green
+`make check` is the contract — with one setup step, because lint is the part
+that can silently differ:
 
 ```console
 $ make lint-install     # fetches the exact golangci-lint CI pins
@@ -32,6 +32,12 @@ They run serially on purpose (`-p 1`): the packages share one daemon and one
 removes containers belonging to another. Every one of them skips itself when no
 daemon answers, so this is safe without Docker — and CI checks for a daemon
 before running them, because a skipped suite and a passing one look identical.
+
+On a pull request CI runs only the tests the change can reach, and everything
+again on `main`. `go run ./scripts/affected origin/main` prints that list for
+your commits. It follows imports, so a test that opens a file outside its own
+package needs a rule in `scripts/affected/main.go`; a test there fails when one
+is missing.
 
 ## The specification is the argument
 

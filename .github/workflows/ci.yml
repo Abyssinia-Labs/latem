@@ -13,6 +13,16 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# What scripts/affected compares with, to test only the packages a pull request
+# reaches. HEAD is then the merge GitHub made of the pull request and main, and
+# its first parent is the main it was made with, so the difference is the pull
+# request however far main has moved. It takes a checkout two commits deep.
+#
+# Empty on main, which tests everything: a package missed on a pull request
+# fails there.
+env:
+  AFFECTED_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+
 jobs:
   # The gate every workstream must pass, on both platforms the agent targets.
   # macOS is not optional here: the Tart and native executors, the keychain
@@ -26,6 +36,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
 
       - uses: actions/setup-go@v6
         with:
@@ -57,7 +69,14 @@ jobs:
         run: go vet ./...
 
       - name: test
-        run: go test -race -count=1 ./...
+        shell: bash
+        run: |
+          pkgs=$(go run ./scripts/affected $AFFECTED_BASE)
+          if [ -z "$pkgs" ]; then
+            echo "No test can see this change."
+            exit 0
+          fi
+          go test -race -count=1 $pkgs
 
   lint:
     runs-on: ubuntu-24.04
@@ -99,10 +118,15 @@ jobs:
   # latem's own CI runs here and never on latem's machines: a public
   # repository's pull requests are anyone's code. What a maintainer has tagged
   # is another matter: release-mac.yml.
+  #
+  # Only packages that hold integration tests: check has run the others, on a
+  # runner that has a daemon too. scripts/affected finds them by the build tag.
   integration:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -120,4 +144,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          go test -race -count=1 -p 1 -tags=integration ./... 2>&1 | tee /dev/stderr
+          pkgs=$(go run ./scripts/affected -tag integration $AFFECTED_BASE)
+          if [ -z "$pkgs" ]; then
+            echo "No integration test can see this change."
+            exit 0
+          fi
+          go test -race -count=1 -p 1 -tags=integration $pkgs 2>&1 | tee /dev/stderr
