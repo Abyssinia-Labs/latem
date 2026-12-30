@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -230,6 +231,15 @@ func (e *runEnv) Exec(ctx context.Context, step executor.Step, stdout, stderr io
 	// assertion it enforces. The runner's env is the same kind of default,
 	// one the operator wrote (A60).
 	env := mergeEnv(baseEnv(), e.runner, e.spec.Env, e.carried, step.Env)
+	if len(e.spec.PathPrepend) > 0 {
+		// What [afterProfile] puts back in front: this run's versions, behind
+		// what earlier steps added. A job that sets PATH replaces all of it.
+		front := ""
+		if own := mergeEnv(e.spec.Env, e.carried, step.Env); own["PATH"] == "" {
+			front = strings.Join(slices.Concat(e.pathAdds, e.spec.PathPrepend), ":") + ":"
+		}
+		env[stepPathVar] = front
+	}
 	// Both set after the merge, so that a job which wrote either name into
 	// $LATEM_ENV cannot point the next step's bookkeeping somewhere else.
 	env[EnvFileVar] = e.envFile
@@ -314,11 +324,30 @@ func (e *runEnv) Exec(ctx context.Context, step executor.Step, stdout, stderr io
 	return executor.Result{ExitCode: code, Outputs: outputs, State: state, OOM: oom}, nil
 }
 
+// stepPathVar holds what goes back in front of PATH once a login profile has
+// run, and afterProfile is what puts it there, on the script's own first line
+// so that its line numbers stay.
+//
+// §9's shell is a login shell, and on every Mac /etc/profile runs path_helper,
+// which moves the system's directories and Homebrew's in front of whatever
+// PATH it was handed. A machine's path_prepend lives with that: it says where
+// a tool is, and the profile is the owner's. A version a project pins cannot
+// (A125), since behind Homebrew's it is never the one that runs. GitHub's
+// shells read no profile, and need none of this.
+const (
+	stepPathVar  = "LATEM_STEP_PATH"
+	afterProfile = `PATH="$` + stepPathVar + `$PATH"; `
+)
+
 // run starts one shell, streams it, and reaps it.
 func (e *runEnv) run(
 	ctx context.Context, step executor.Step, env map[string]string, stdout, stderr io.Writer,
 ) (int, error) {
-	argv := StepArgv(e.shell, step.Run)
+	script := step.Run
+	if len(e.spec.PathPrepend) > 0 {
+		script = afterProfile + script
+	}
+	argv := StepArgv(e.shell, script)
 	if gh := executor.GitHubArgv(step.Shell, step.Run); gh != nil {
 		// A50: a step compiled from a workflow runs under GitHub's shell, and
 		// GitHub's are not login shells — the step sees the agent's own
@@ -330,7 +359,8 @@ func (e *runEnv) run(
 	// argv is built by [StepArgv] or [executor.GitHubArgv]: argv[0] is a shell
 	// fixed by the agent and never from a broker, the elements between are
 	// literal flags, and the last is step.Run passed to execve as one element.
-	// Nothing is concatenated, so no character in step.Run can be read as argv
+	// Nothing but the constant [afterProfile] is ever put before it, so no
+	// character in step.Run can be read as argv
 	// structure — the shell parses it as a script, which is the documented
 	// contract (§9, A50), rather than the agent parsing it as a command line,
 	// which would be the injection. step.Run itself comes from the job

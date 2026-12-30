@@ -1057,3 +1057,25 @@ func TestLoad_DockerHostRefusals(t *testing.T) {
 		t.Errorf("a misspelt key: %v", err)
 	}
 }
+
+// A repository's tools are exact versions, one of each tool (A125).
+func TestValidate_RepoTools(t *testing.T) {
+	for _, c := range []struct {
+		tools []string
+		want  string
+	}{
+		{[]string{"rust-1.100.1", "node-24.9.0"}, ""},
+		{[]string{"go"}, "takes exact versions"},
+		{[]string{"jdk-17"}, "takes exact versions"},
+		{[]string{"rust-1.100.1", "rust-1.99.0"}, "both rust-1.100.1 and rust-1.99.0"},
+		{[]string{"../../bin"}, "not a tool"},
+	} {
+		problems := validateRepoTools("kist", c.tools)
+		switch {
+		case c.want == "" && len(problems) > 0:
+			t.Errorf("%v: %v", c.tools, problems)
+		case c.want != "" && (len(problems) != 1 || !strings.Contains(problems[0].Error(), c.want)):
+			t.Errorf("%v: %v, want %q", c.tools, problems, c.want)
+		}
+	}
+}

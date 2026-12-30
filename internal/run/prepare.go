@@ -14,6 +14,8 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/registry"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
 	"github.com/Abyssinia-Labs/latem/internal/source"
+	"github.com/Abyssinia-Labs/latem/internal/tools"
+	"github.com/Abyssinia-Labs/latem/internal/toolstore"
 	"github.com/Abyssinia-Labs/latem/internal/workflow"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
@@ -313,15 +315,16 @@ func (x *execution) prepareEnv(ctx context.Context, mounts []executor.CacheMount
 	}
 
 	spec := executor.Spec{
-		RunID:      x.run.ID,
-		Workspace:  x.ws.Path,
-		Image:      image,
-		Env:        x.buildEnv(),
-		Secrets:    x.secretNames(),
-		Caches:     mounts,
-		ActionsDir: actionsDir,
-		ToolCache:  x.toolCache(),
-		Event:      x.eventJSON(),
+		RunID:       x.run.ID,
+		PathPrepend: x.projectTools(),
+		Workspace:   x.ws.Path,
+		Image:       image,
+		Env:         x.buildEnv(),
+		Secrets:     x.secretNames(),
+		Caches:      mounts,
+		ActionsDir:  actionsDir,
+		ToolCache:   x.toolCache(),
+		Event:       x.eventJSON(),
 		Labels: map[string]string{
 			"latem.run-id": x.run.ID,
 			"latem.repo":   x.run.Repo,
@@ -337,6 +340,39 @@ func (x *execution) prepareEnv(ctx context.Context, mounts []executor.CacheMount
 	x.env = env
 	x.onTeardown("environment", env.Close)
 	return nil
+}
+
+// projectTools are the folders of the exact versions this run's repository
+// pins (A125), for a runner whose steps run on the host. One that is not
+// there is said in the run's log rather than failing it: the job may well do
+// with the machine's own, and its error says more than this could.
+func (x *execution) projectTools() []string {
+	cfg := x.o.config()
+	if x.o.cfg == nil || cfg == nil || x.runner.Executor.Name() != "native" {
+		return nil
+	}
+	repo := cfg.Repos[x.run.Repo]
+	if repo == nil {
+		return nil
+	}
+	store := toolstore.Store{Dir: x.o.cfg.Paths.Tools}
+	var dirs, names []string
+	for _, name := range repo.Tools {
+		c, err := tools.Parse(name)
+		if err != nil {
+			continue // config refused it when it loaded
+		}
+		bin, there := store.Bin(c)
+		if !there {
+			x.note("%s, which config.toml gives this repository, is not on this machine; `latem setup apply %s` puts it there", c.Title(), name)
+			continue
+		}
+		dirs, names = append(dirs, bin), append(names, c.Title())
+	}
+	if len(names) > 0 {
+		x.note("this repository's own versions: %s", strings.Join(names, ", "))
+	}
+	return dirs
 }
 
 // actionsDir is the host directory holding fetched actions, created if needed.
