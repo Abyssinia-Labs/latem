@@ -401,3 +401,5 @@ func (c *Client) Apps(ctx context.Context, token string) (AppsResult, error) {
 	sort.Strings(out.BundleIDs)
 	return out, nil
 }
+
+// Measuring CI.
