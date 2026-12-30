@@ -80,12 +80,17 @@ func (h *harness) job(t *testing.T, o *Orchestrator, id, body string, files map[
 	if res.State != protocol.StateSucceeded {
 		t.Fatalf("%s/%s (%s)\n%s", res.State, res.ErrorCode, res.ErrorMsg, log)
 	}
+	// A run does not wait for its reports, so its end says nothing about them.
 	var said []protocol.ToolVersion
-	for _, u := range h.broker.updates() {
-		if u.runID == id && u.update.State == protocol.StateRunning {
-			said = u.update.Versions
+	waitFor(t, "the running report", func() bool {
+		for _, u := range h.broker.updates() {
+			if u.runID == id && u.update.State == protocol.StateRunning {
+				said = u.update.Versions
+				return true
+			}
 		}
-	}
+		return false
+	})
 	return log, said
 }
 

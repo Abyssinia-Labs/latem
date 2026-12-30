@@ -791,7 +791,9 @@ A `versions` entry:
 
 A version is digits and dots, a range has `>=` and `<` besides, and a file is one
 of the names in `test/conformance/testdata/versions.json`: never a path, and never
-a file's own text. Take an unknown `from` or `tool` as it is, since a newer agent
+a file's own text. A `running` that a restarted agent replays (§6)
+is made from the stored run and has no `versions`: they are in the run's log all
+the same. Take an unknown `from` or `tool` as it is, since a newer agent
 has a longer list.
 
 `ref_normalized` and `sha` together are the answer to the only question anyone
