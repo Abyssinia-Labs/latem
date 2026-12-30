@@ -1017,6 +1017,7 @@ func (d *doctor) checkRepos(ctx context.Context) []check {
 		out = append(out, d.withFetchToken(name, d.checkRemote(ctx, "repo."+name, "repo / "+name, name, d.cfg.Repos[name].URL)))
 	}
 	out = append(out, d.checkKeyringLogin(ctx)...)
+	out = append(out, d.checkReleases()...)
 	// A34, per repo and from the mirror rather than the remote.
 	return append(out, d.checkSchemes(ctx)...)
 }

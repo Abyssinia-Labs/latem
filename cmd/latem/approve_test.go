@@ -51,7 +51,12 @@ type terminalSession struct {
 	answer    string
 	// then answers the prompt each time it shows again, in order.
 	then []string
+	// later answers other questions once those are answered, in order.
+	later []terminalAnswer
 }
+
+// terminalAnswer is what a person types when the screen shows prompt.
+type terminalAnswer struct{ prompt, answer string }
 
 // askedForSHA is the end of the question `latem approve` asks.
 const askedForSHA = "type its short sha"
@@ -112,6 +117,12 @@ func atTerminal(t *testing.T, s terminalSession, args ...string) (screen, stderr
 				return
 			}
 			_, _ = master.Write([]byte(answer + "\n"))
+		}
+		for _, l := range s.later {
+			if !waitForScreen(l.prompt, done) {
+				return
+			}
+			_, _ = master.Write([]byte(l.answer + "\n"))
 		}
 	}()
 
