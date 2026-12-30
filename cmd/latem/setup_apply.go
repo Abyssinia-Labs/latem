@@ -267,9 +267,18 @@ func exactFor(repos []string, wanted []tools.Choice) ([]string, error) {
 	return keys, nil
 }
 
+// configDirFlag is what a command to type needs when latem runs on another
+// config directory than its own.
+func configDirFlag() string {
+	if global.configDir == "" {
+		return ""
+	}
+	return " --config-dir " + shellWord(global.configDir)
+}
+
 // tools sets up each tool, with a line for what came of it.
 func (a *applier) tools(wanted []tools.Choice, repos []string) {
-	t := &toolSetup{ctx: a.ctx, deps: a.deps.toolchains, out: a.w, files: a.files, repos: repos}
+	t := &toolSetup{ctx: a.ctx, deps: a.deps.toolchains, out: a.w, view: a.view, repos: repos}
 	t.finished = func(r toolOutcome) {
 		name := r.choice.Name()
 		a.wrote = a.wrote || len(r.wrote) > 0
@@ -295,21 +304,7 @@ func (a *applier) tools(wanted []tools.Choice, repos []string) {
 		}
 	}
 	t.all(wanted)
-}
-
-// files are a repository's, as the plan read them.
-func (a *applier) files(cfg *config.Config, key string) (*repoFiles, error) {
-	if a.view == nil {
-		v, err := openMachineView(a.ctx, cfg, a.deps.toolchains, fromMirrorThenRemote)
-		if err != nil {
-			return nil, err
-		}
-		a.view = v
-	}
-	if f, ok := a.view.files[key]; ok {
-		return f, nil
-	}
-	return nil, errors.New("it could not be read")
+	a.view = t.view
 }
 
 // applyTargets reads the command line against the plan: every id named must
@@ -586,10 +581,7 @@ func applyLine(t applyTarget) string {
 	if t.kind != "" {
 		line += " --kind " + t.kind
 	}
-	if global.configDir != "" {
-		line += " --config-dir " + shellWord(global.configDir)
-	}
-	return line
+	return line + configDirFlag()
 }
 
 // change writes changes to config.toml as the screen's apply hook does. A

@@ -317,3 +317,104 @@ func TestRunStep(t *testing.T) {
 		t.Errorf("found a file nobody can run: %q", got)
 	}
 }
+
+// firstSetup is a Mac nothing has set up, with fakes for all it reaches.
+func firstSetup(t *testing.T) (string, *setupRecorder) {
+	t.Helper()
+	rec := fakeSetup(t, false)
+	rec.goos = "darwin"
+	noAgentRunning(t)
+	m := rec.machine
+	m.versions = map[string]string{"go": "1.27.5", "node": "24.9.0"}
+	m.dirs["node"] = "/opt/homebrew/bin"
+	m.gives["brew install go"] = [2]string{"go", "/opt/homebrew/bin"}
+	return filepath.Join(privateTempDir(t), "new"), rec
+}
+
+// The command latem.dev gives for a machine and its tools: one line for each
+// after the approval, what is a person's at the end, and setup goes on.
+func TestSetupTools(t *testing.T) {
+	cp := newControlPlane(t, "token")
+	noSleep(t)
+	dir, rec := firstSetup(t)
+	out, err := latemIn(t, dir, "", "setup", "--url", cp.agentURL(), "--name", "m", "--tools", "ios-simulator, go,node")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !slices.Equal(rec.machine.installs, []string{"brew install go"}) || rec.svc.installs != 1 || rec.doctors != 1 {
+		t.Errorf("installs %q, service %d, doctor %d", rec.machine.installs, rec.svc.installs, rec.doctors)
+	}
+	at := 0
+	for _, want := range []string{"3/6 register", "approved", "4/6 tools", "✓ Node           already here, 24.9.0", "✓ Go             brew install go  0s",
+		"! iOS simulator  needs Xcode first  yours", "5/6 service", "6/6 doctor", "yours to do", "1  iOS simulator",
+		"install Xcode from the App Store and open it once", "then run:  latem setup apply ios-simulator"} {
+		i := strings.Index(out[at:], want)
+		if i < 0 {
+			t.Fatalf("lacks %q, or has it too early:\n%s", want, out)
+		}
+		at += i
+	}
+	if strings.Contains(out, "toolchains") || strings.Contains(out, "[Y/n]") {
+		t.Errorf("it asked about toolchains:\n%s", out)
+	}
+}
+
+// A machine its person did not approve gets nothing.
+func TestSetupTools_NothingBeforeTheApproval(t *testing.T) {
+	cp := newControlPlane(t, "access_denied")
+	noSleep(t)
+	dir, rec := firstSetup(t)
+	out, err := latemIn(t, dir, "", "setup", "--url", cp.agentURL(), "--name", "m", "--tools", "go")
+	if err == nil || len(rec.machine.installs) != 0 {
+		t.Errorf("%v, installs %q\n%s", err, rec.machine.installs, out)
+	}
+}
+
+// One that fails is said with what it printed, the rest of setup goes on, and
+// the exit says that something is left.
+func TestSetupTools_AFailure(t *testing.T) {
+	dir, rec := firstSetup(t)
+	delete(rec.machine.gives, "brew install go")
+	out, err := latemIn(t, dir, "", "setup", "--no-register", "--tools", "go,node")
+	if exitCode(err) != ExitFailure || !strings.Contains(err.Error(), "not installed: go; ") || !strings.Contains(err.Error(), "latem setup apply go") {
+		t.Errorf("exit %d, %v", exitCode(err), err)
+	}
+	if rec.svc.installs != 1 || rec.doctors != 1 {
+		t.Errorf("setup stopped: service %d, doctor %d", rec.svc.installs, rec.doctors)
+	}
+	lacks(t, out, "✗ Go    `brew install go` failed: exit status 1", "$ brew install go", "✓ Node  already here")
+}
+
+// Four tools that wait for one thing are one thing to do.
+func TestSetupTools_OneThingForSeveral(t *testing.T) {
+	dir, rec := firstSetup(t)
+	rec.machine.notInstalled["brew"] = true
+	out, err := latemIn(t, dir, "", "setup", "--no-register", "--tools", "go,jdk-17,android-sdk")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	lacks(t, out, "1  Go, JDK 17, Android SDK", "install Homebrew, from https://brew.sh", "then run:  latem setup apply go jdk-17 android-sdk")
+	if strings.Contains(out, "\n  2  ") {
+		t.Errorf("more than one:\n%s", out)
+	}
+}
+
+func TestSetupTools_UsageErrors(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--tools", "go,cobol"}, `"cobol": it is not a tool latem installs. The tools are node, bun`},
+		{[]string{"--tools", ""}, "--tools takes names"},
+		{[]string{"--tools", "go", "--json"}, "--json changes nothing"},
+	} {
+		dir, rec := firstSetup(t)
+		_, err := latemIn(t, dir, "", append([]string{"setup"}, c.args...)...)
+		if exitCode(err) != ExitUsage || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q: %v", c.args, err)
+		}
+		if _, err := os.Stat(dir); err == nil || rec.svc.installs != 0 {
+			t.Errorf("%q: something was written", c.args)
+		}
+	}
+}

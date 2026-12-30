@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -49,6 +50,7 @@ type toolOutcome struct {
 	where      string // the program a step finds
 	why        string // of a failure, or what a person's step waits for
 	todo       []tools.Step
+	after      string // the tool a person's step is for, when it is another's
 	notes      []string
 	took       time.Duration
 }
@@ -73,8 +75,9 @@ type toolSetup struct {
 	deps toolchainDeps
 	// out takes what the commands print.
 	out io.Writer
-	// files are a repository's, for the versions it pins.
-	files func(cfg *config.Config, key string) (*repoFiles, error)
+	// view has the repositories' files, for the versions they pin; read when
+	// one is asked for, and closed by whoever made this.
+	view *machineView
 	// repos are the repositories an exact version is for, when someone says.
 	repos []string
 	// starting is told of each tool before it, and finished after.
@@ -82,6 +85,27 @@ type toolSetup struct {
 	finished func(toolOutcome)
 
 	done []toolOutcome
+}
+
+// files are a repository's.
+func (t *toolSetup) files(cfg *config.Config, key string) (*repoFiles, error) {
+	if t.view == nil {
+		v, err := openMachineView(t.ctx, cfg, t.deps, fromMirrorThenRemote)
+		if err != nil {
+			return nil, err
+		}
+		t.view = v
+	}
+	if f, ok := t.view.files[key]; ok {
+		return f, nil
+	}
+	return nil, errors.New("it could not be read")
+}
+
+func (t *toolSetup) close() {
+	if t.view != nil {
+		t.view.close()
+	}
 }
 
 // parseTools reads names of tools, each once, in the order the list installs
@@ -190,6 +214,9 @@ func (t *toolSetup) machine(c tools.Choice) toolOutcome {
 		if err != nil {
 			return r.failed("%v", err)
 		}
+		if p.runner == nil && c.Tool.Name != tools.Docker && len(r.notes) == 0 {
+			r.note("this machine has no native runner, so no job here uses it: a docker runner's jobs have what their image has")
+		}
 		l := t.look(c, p)
 		if l.here || len(l.prepend)+len(l.env) > 0 {
 			if err := t.wire(&r, p, l); err != nil {
@@ -249,6 +276,7 @@ func (t *toolSetup) blocked(r toolOutcome, need string) toolOutcome {
 	for _, d := range t.done {
 		if d.choice.Tool.Name == c.Tool.Name && d.state != toolReady {
 			if d.state == toolPerson {
+				r.after = d.choice.Name()
 				return r.persons("needs " + c.Title() + " first")
 			}
 			return r.failed("needs %s, which failed", c.Title())
@@ -446,7 +474,7 @@ func (t *toolSetup) wire(r *toolOutcome, p place, l toolLook) error {
 		return nil
 	}
 	if p.runner == nil {
-		return nil // check says there is none
+		return nil // machine said there is none
 	}
 	lines, _, err := wireRunner(p.cfg, p.runner, l.prepend, l.env)
 	r.wrote = append(r.wrote, lines...)
@@ -476,9 +504,6 @@ func (t *toolSetup) check(r toolOutcome) toolOutcome {
 	p, err := t.place()
 	if err != nil {
 		return r.failed("%v", err)
-	}
-	if p.runner == nil && r.choice.Tool.Name != tools.Docker {
-		r.note("this machine has no native runner, so no job here uses it: a docker runner's jobs have what their image has")
 	}
 	script, ok := toolProbes[r.choice.Tool.Name]
 	if !ok {
@@ -818,4 +843,124 @@ func todoLines(steps []tools.Step) []string {
 		}
 	}
 	return out
+}
+
+// setupTools is setup's step for --tools: a line for each, and what is left
+// for a person said by the caller, after doctor, where it is the last thing
+// read. What a command prints is shown only when it fails.
+func setupTools(ctx context.Context, out io.Writer, deps toolchainDeps, choices []tools.Choice) []toolOutcome {
+	st := newStyler(out)
+	width := 0
+	for _, c := range choices {
+		width = max(width, len(c.Title()))
+	}
+	var log bytes.Buffer
+	t := &toolSetup{ctx: ctx, deps: deps, out: &log}
+	defer t.close()
+	t.starting = func(c tools.Choice) {
+		log.Reset()
+		if st.color { // a terminal: the line is replaced by what came of it
+			printf(out, "  %s %s  %s", st.accent("·"), st.column(c.Title(), width), st.dim("installing, if it is not here…"))
+		}
+	}
+	t.finished = func(r toolOutcome) {
+		if st.color {
+			printf(out, "\r\x1b[K")
+		}
+		mark, said := st.ok("✓"), ""
+		switch {
+		case r.state == toolPerson:
+			mark, said = st.warn("!"), firstOf(r.why, "a command that is a person's")+"  "+st.warn("yours")
+		case r.state == toolFailed:
+			mark, said = st.bad("✗"), r.why
+		case len(r.ran) > 0:
+			said = strings.Join(r.ran, "; ") + "  " + st.dim(r.took.Round(time.Second).String())
+		default:
+			said = "already here" + prefixed(", ", r.version)
+		}
+		printf(out, "  %s %s  %s\n", mark, st.column(r.choice.Title(), width), said)
+		for _, l := range r.wrote {
+			printf(out, "      in config.toml: %s\n", l)
+		}
+		for _, n := range r.notes {
+			printf(out, "      %s\n", n)
+		}
+		if r.state == toolFailed {
+			for _, l := range printedLast(log.String(), 12) {
+				printf(out, "      %s\n", st.dim(l))
+			}
+		}
+	}
+	return t.all(choices)
+}
+
+func prefixed(before, s string) string {
+	if s == "" {
+		return ""
+	}
+	return before + s
+}
+
+// printedLast is the end of what a command printed, as safe to show.
+func printedLast(text string, n int) []string {
+	var out []string
+	for _, l := range strings.Split(text, "\n") {
+		if l = displayText(strings.TrimRight(l, " \r")); strings.TrimSpace(l) != "" {
+			out = append(out, l)
+		}
+	}
+	return out[max(0, len(out)-n):]
+}
+
+// printYours is what setup leaves to a person, numbered: what to do, and the
+// one command that goes on from there with every tool that waited for it.
+func printYours(out io.Writer, results []toolOutcome) {
+	type todo struct {
+		title string
+		steps []string
+		names []string
+	}
+	var list []*todo
+	for _, r := range results {
+		if r.state != toolPerson {
+			continue
+		}
+		steps := todoLines(r.todo)
+		i := slices.IndexFunc(list, func(t *todo) bool {
+			return slices.Contains(t.names, r.after) || r.after == "" && slices.Equal(t.steps, steps)
+		})
+		if i < 0 {
+			list = append(list, &todo{title: r.choice.Title(), steps: steps, names: []string{r.choice.Name()}})
+			continue
+		}
+		list[i].title += ", " + r.choice.Title()
+		list[i].names = append(list[i].names, r.choice.Name())
+	}
+	if len(list) == 0 {
+		return
+	}
+	st := newStyler(out)
+	printf(out, "\n%s\n", st.heading("yours to do"))
+	for i, t := range list {
+		printf(out, "  %d  %s\n", i+1, t.title)
+		for _, l := range t.steps {
+			printf(out, "       %s\n", l)
+		}
+		printf(out, "     then run:  %s\n", st.accent("latem setup apply "+strings.Join(t.names, " ")+configDirFlag()))
+	}
+}
+
+// failedTools names the tools that failed, for setup's exit.
+func failedTools(results []toolOutcome) error {
+	var names []string
+	for _, r := range results {
+		if r.state == toolFailed {
+			names = append(names, r.choice.Name())
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return fmt.Errorf("not installed: %s; once what is said above is put right: latem setup apply %s%s",
+		strings.Join(names, ", "), strings.Join(names, " "), configDirFlag())
 }
