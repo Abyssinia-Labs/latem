@@ -223,7 +223,11 @@ func (t *toolSetup) machine(c tools.Choice) toolOutcome {
 				return r.failed("config.toml was left as it was: %v", err)
 			}
 		}
-		r.notes = append(r.notes, l.notes...)
+		for _, n := range l.notes { // each look says them again
+			if !slices.Contains(r.notes, n) {
+				r.notes = append(r.notes, n)
+			}
+		}
 		switch {
 		case l.here:
 			return t.check(r)
