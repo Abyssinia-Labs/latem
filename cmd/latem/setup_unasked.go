@@ -305,21 +305,34 @@ func (t *toolSetup) found() map[string]foundTool {
 	return out
 }
 
-// exact puts an exact version on disk. Nothing is told of it: which job
-// finds it is its commit's to say, and no commit asked for this.
+// exact puts an exact version, or the newest of a line, on disk. Nothing is
+// written of it: which job gets it is in the job's own commit (A127).
 func (u *unasked) exact(t *toolSetup, r toolOutcome, p place) toolOutcome {
 	c := r.choice
 	store := t.deps.store(p.cfg.Paths)
-	if _, there := store.Bin(c); !there {
+	// A line may have moved on, which only its maker can say.
+	exact, here := store.Copy(c)
+	if !here || c.Line() {
 		if _, err := u.hold(t.ctx, p.cfg.Paths); err != nil {
 			return r.skipped("%v", err)
 		}
+		exact, here = store.Copy(c)
 	}
-	if _, there := store.Bin(c); !there {
-		if here := store.Versions(c.Tool); len(here) >= maxExactVersions {
+	if c.Line() {
+		var err error
+		if exact, here, err = store.Due(t.ctx, c); err != nil {
+			return r.failed("%v", err)
+		}
+	}
+	if !here {
+		if have := store.Versions(c.Tool); len(have) >= maxExactVersions && !slices.ContainsFunc(have, func(h tools.Choice) bool { return h.Version == exact.Version }) {
+			var names []string
+			for _, h := range have {
+				names = append(names, h.Name())
+			}
 			return r.failed("this machine has %s already, and %d exact versions of %s is the most latem installs unasked. "+
-				"One no job has used for 30 days is removed by itself. At this machine, latem setup apply %s --repo <key> installs it all the same",
-				strings.Join(here, ", "), maxExactVersions, c.Tool.Title, c.Name())
+				"One no job has used for 30 days is removed by itself. At this machine, latem setup apply %s installs it all the same",
+				strings.Join(names, ", "), maxExactVersions, c.Tool.Title, c.Name())
 		}
 		if err := u.begin(t, c); err != nil {
 			u.stop = err
@@ -332,10 +345,14 @@ func (u *unasked) exact(t *toolSetup, r toolOutcome, p place) toolOutcome {
 		if fetched {
 			r.ran = append(r.ran, "downloaded it from "+c.Tool.Version.From)
 		}
+		exact, _ = store.Copy(c)
 	}
-	store.Used(c)
-	if r = t.exactInStep(r, p, store); r.state == toolReady {
-		r.note("it is on this machine's disk. No job's PATH has it for that")
+	// Being asked for starts its 30 days again.
+	if release, err := store.Use(exact); err == nil {
+		release()
+	}
+	if r = t.exactInStep(r, p, store, exact); r.state == toolReady {
+		r.note("it is on this machine's disk, and a job gets it when its commit asks for it")
 	}
 	return r
 }

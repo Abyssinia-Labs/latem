@@ -12,6 +12,7 @@ import (
 
 	"github.com/Abyssinia-Labs/latem/internal/capacity"
 	"github.com/Abyssinia-Labs/latem/internal/config"
+	"github.com/Abyssinia-Labs/latem/internal/executor"
 	"github.com/Abyssinia-Labs/latem/internal/executor/docker"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
 	"github.com/Abyssinia-Labs/latem/internal/selfupdate"
@@ -229,6 +230,9 @@ func testConfig(dir string) *config.Config {
 		},
 	}
 }
+
+// No test asks what this machine's own tools are (A127).
+func init() { stepTools = func(*config.Runner) executor.ToolAsker { return nil } }
 
 // newTestDoctor wires a doctor with every external dependency faked.
 func newTestDoctor(goos, dir string, cmds map[string]fakeCmd, cfg *config.Config, cfgErr error) *doctor {

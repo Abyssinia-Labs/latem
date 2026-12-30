@@ -11,6 +11,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/executor"
 	"github.com/Abyssinia-Labs/latem/internal/idtoken"
 	"github.com/Abyssinia-Labs/latem/internal/logstream"
+	"github.com/Abyssinia-Labs/latem/internal/needs"
 	"github.com/Abyssinia-Labs/latem/internal/registry"
 	"github.com/Abyssinia-Labs/latem/internal/result"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
@@ -63,7 +64,13 @@ type execution struct {
 	// xcodeAtStart is the machine's Xcodes as the job began on a native
 	// runner, for the note that they changed under it (A64).
 	xcodeAtStart *string
-	sec          *secrets.Set
+	// mirror is where the run's commit was read from, needs what the job was
+	// read to need, nil when it could not be, and versions what it got of each
+	// tool (A127).
+	mirror   Mirror
+	needs    *needs.Report
+	versions []protocol.ToolVersion
+	sec      *secrets.Set
 	// vars reads the job's variables when an expression first does (A96).
 	vars *varsReader
 	// secretPaths is where each secret that is a file was written, in the
@@ -298,7 +305,7 @@ func (x *execution) drive(ctx context.Context) Result {
 	x.describeResult()
 
 	// Gate 19: execute.
-	if err := x.to(jobCtx, protocol.StateRunning, protocol.Update{Runner: runner.Name}); err != nil {
+	if err := x.to(jobCtx, protocol.StateRunning, protocol.Update{Runner: runner.Name, Versions: x.versions}); err != nil {
 		return x.raced(err)
 	}
 	return x.finish(ctx, x.runSteps(jobCtx, resolved.Timeout))
@@ -374,7 +381,7 @@ func (x *execution) acquire(ctx context.Context) (*registry.Registry, registry.D
 	if err != nil {
 		return nil, registry.Decision{}, err
 	}
-	x.ws = ws
+	x.ws, x.mirror = ws, mirror
 	x.onTeardown("workspace", func(context.Context) error { return ws.Remove() })
 	x.note("checked out %s at %s", normalized, shortSHA(ws.SHA))
 

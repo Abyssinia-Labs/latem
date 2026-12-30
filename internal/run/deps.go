@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"io/fs"
 
 	"github.com/Abyssinia-Labs/latem/internal/artifact"
 	"github.com/Abyssinia-Labs/latem/internal/source"
@@ -44,6 +45,9 @@ type Mirror interface {
 	// it (A53).
 	ContainingRefs(ctx context.Context, sha string, prefixes []string) ([]string, error)
 	PackSince(ctx context.Context, sha, have string) ([]byte, error)
+	// RootFiles are the files at the pinned commit's root that say which
+	// versions of its tools it wants (A127).
+	RootFiles(ctx context.Context, sha string, names []string, maxBytes int) (fs.FS, error)
 }
 
 // Source is the subset of [source.Manager] the gate chain uses.

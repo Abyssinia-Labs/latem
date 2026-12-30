@@ -185,7 +185,14 @@ func TestConformance_AgentEmissions(t *testing.T) {
 	}
 
 	// --- update (§4.2), twice: a minimal one and a maximal one --------------
-	if err := b.Report(ctx, "r-alpha", protocol.Update{State: protocol.StateRunning}); err != nil {
+	// A127: which version of each tool the job got, and which file asked.
+	if err := b.Report(ctx, "r-alpha", protocol.Update{State: protocol.StateRunning, Runner: "mac", Versions: []protocol.ToolVersion{
+		{Tool: "bun", Used: "1.4.5", From: protocol.FromMachine, Asked: "1.3.14", File: "package.json",
+			Differs: true, Install: "bun-1.3.14", OtherFile: ".bun-version", OtherAsked: "1.3.3"},
+		{Tool: "node", Used: "22.21.0", From: protocol.FromLatem, Asked: "22", File: ".nvmrc"},
+		{Tool: "go", From: protocol.FromAction},
+		{Tool: "rust", Used: "1.100.1", From: protocol.FromConfig},
+	}}); err != nil {
 		t.Fatalf("report: %v", err)
 	}
 

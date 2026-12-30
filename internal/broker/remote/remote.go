@@ -939,15 +939,6 @@ func (b *Broker) speaksSetup() bool {
 	return versionAtLeast(b.peerVersion, 2, 14)
 }
 
-// updateForPeer is u without 2.14's tools, for a control plane that has not
-// said 2.14.
-func (b *Broker) updateForPeer(u protocol.Update) protocol.Update {
-	if len(u.Tools) > 0 && !b.speaksSetup() {
-		u.Tools = nil
-	}
-	return u
-}
-
 // healthForPeer is h without 2.2's toolchains, for a control plane that has
 // not said 2.2.
 func (b *Broker) healthForPeer(h protocol.MachineHealth) protocol.MachineHealth {
@@ -980,6 +971,21 @@ func (b *Broker) healthForPeer(h protocol.MachineHealth) protocol.MachineHealth 
 		h.InstallTools = nil
 	}
 	return h
+}
+
+// updateForPeer is u without what an older control plane does not know: it
+// decodes an update strictly, and would refuse the whole of it (2.13, A127;
+// 2.14, A124).
+func (b *Broker) updateForPeer(u protocol.Update) protocol.Update {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !versionAtLeast(b.peerVersion, 2, 13) {
+		u.Versions = nil
+	}
+	if !versionAtLeast(b.peerVersion, 2, 14) {
+		u.Tools = nil
+	}
+	return u
 }
 
 // versionAtLeast compares a "major.minor" protocol version.

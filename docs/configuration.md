@@ -90,7 +90,10 @@ that reads it (A96); see
 **`tools` under a repository are exact versions only its jobs have**, on a
 native runner: `latem setup apply rust-1.100.1` downloads the version to
 `~/.latem/tools` and writes `tools = ["rust-1.100.1"]` for each repository whose
-files pin it. They come before the machine's own on the job's PATH. An older
+files pin it. They come before the machine's own on the job's PATH. A version
+that the job's commit asks for comes before both, where this machine has it, so
+the line decides for a commit that names none, and stands in for one whose
+version is not here ([Commands](commands.md), RUNNER_SPEC A127). An older
 latem than this refuses the key, so take the line out before going back to one.
 
 **Edit `config.toml` by hand for anything else**, then tell the running

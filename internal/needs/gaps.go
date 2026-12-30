@@ -1,6 +1,7 @@
 package needs
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -16,6 +17,10 @@ type Gap struct {
 	Missing string
 	// Have is what the machine has instead, when it has something.
 	Have string
+	// File is set on a tool that is there in another version than the job's
+	// commit asks for, and is the file that asks (A127). Missing is then the
+	// version it wants and Have the one it gets, and the job runs all the same.
+	File string
 	// Fix are commands that would close it, each an argv: `latem setup` runs
 	// one as it is, once asked, and never through a shell (INV-3). Yours are
 	// commands too, for a person to type: they want sudo, or a licence read
@@ -24,6 +29,14 @@ type Gap struct {
 	Fix    [][]string
 	Yours  [][]string
 	Manual []string
+}
+
+// Another is a gap that is only another version, said whole: "Bun has
+// another version: .bun-version asks for 1.3.3, this machine has 1.4.5". got
+// is the words between the two: "this machine has".
+func (g Gap) Another(got string) string {
+	tool := strings.TrimSuffix(g.Missing, " "+g.Requirement.Version)
+	return fmt.Sprintf("%s has another version: %s asks for %s, %s %s", tool, g.File, g.Requirement.Version, got, g.Have)
 }
 
 // Fixes renders Fix as command lines a person could type.

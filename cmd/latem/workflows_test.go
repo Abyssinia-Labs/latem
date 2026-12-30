@@ -589,3 +589,25 @@ func TestWorkflowsCheck_SaysWhatEachJobNeeds(t *testing.T) {
 		}
 	}
 }
+
+// A127: `latem workflows check` says which tool a job would get in another
+// version. It is no failure, since the job runs.
+func TestWorkflowsCheck_AnotherVersion(t *testing.T) {
+	stepsHave(t, steps{"bun": "1.4.5"})
+	dir := configDirWith(t, baseConfig+"\n[[runner]]\nname = \"mac\"\nexecutor = \"native\"\nlabels = [\"macos\"]\n")
+	fakeStores(t, true)
+	noAgentRunning(t)
+	fakeOrigin(t, "git@github.com:me/app.git")
+	repo := checkout(t, map[string]string{"web.yml": "on: push\njobs:\n  test:\n    runs-on: macos\n    steps:\n      - run: bun test\n"})
+	for name, body := range map[string]string{".bun-version": "1.3.3", "package.json": `{"packageManager":"bun@1.3.14"}`} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := latemIn(t, dir, "", "workflows", "check", repo)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	lacks(t, out, "Bun has another version: package.json's packageManager asks for 1.3.14, this machine has 1.4.5; the job runs with that",
+		"latem setup apply bun-1.3.14", "1 of 1 jobs can run on this machine")
+}

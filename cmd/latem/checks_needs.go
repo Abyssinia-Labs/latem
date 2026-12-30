@@ -154,7 +154,8 @@ func (d *doctor) checkRunnerLabels(ctx context.Context) []check {
 // needsCheck is one repository's: what its jobs on this machine need that
 // the machine lacks.
 func (d *doctor) needsCheck(id, title, key string, rep checkReport, tcFor func(*config.Runner) system.Toolchains) check {
-	var lines, fixes, manual []string
+	// another are the tools that are here in another version (A127).
+	var lines, another, fixes, manual []string
 	here, elsewhere := 0, 0
 	mine := checkReport{} // this machine's jobs, for the count of kinds
 	for _, wr := range rep.workflows {
@@ -178,13 +179,19 @@ func (d *doctor) needsCheck(id, title, key string, rep checkReport, tcFor func(*
 					}
 				}
 			}
-			for _, g := range needs.Gaps(*j.needs, tcFor(runner), string(runner.Executor)) {
+			for _, g := range j.gapsOf(tcFor(runner), string(runner.Executor)) {
 				line := fmt.Sprintf("%s needs %s", ref, g.Missing)
-				if g.Have != "" {
+				switch {
+				case g.File != "":
+					line = fmt.Sprintf("%s: %s", ref, g.Another("this machine has"))
+				case g.Have != "":
 					line += "; this machine has " + g.Have
 				}
-				if !slices.Contains(lines, line) {
-					lines = append(lines, line)
+				if list := &lines; !slices.Contains(lines, line) && !slices.Contains(another, line) {
+					if g.File != "" {
+						list = &another
+					}
+					*list = append(*list, line)
 				}
 				for _, f := range append(g.Fixes(), g.YourLines()...) {
 					if !slices.Contains(fixes, f) {
@@ -207,11 +214,16 @@ func (d *doctor) needsCheck(id, title, key string, rep checkReport, tcFor func(*
 	if elsewhere > 0 {
 		summary += fmt.Sprintf("; %d %s for another machine", elsewhere, map[bool]string{true: "is", false: "are"}[elsewhere == 1])
 	}
-	if len(lines) == 0 {
+	if len(lines)+len(another) == 0 {
 		return pass(id, title, summary+"; nothing they need is missing")
 	}
-	return warn(id, title, summary+"; "+strconv.Itoa(len(lines))+" of what they need is missing here", fixes...).
-		withNotes(lines...).withManual(manual...)
+	if len(lines) > 0 {
+		summary += "; " + strconv.Itoa(len(lines)) + " of what they need is missing here"
+	}
+	if n := len(another); n > 0 {
+		summary += "; " + strconv.Itoa(n) + " of what they need is here in another version"
+	}
+	return warn(id, title, summary, fixes...).withNotes(append(lines, another...)...).withManual(manual...)
 }
 
 func plural(n int) string {

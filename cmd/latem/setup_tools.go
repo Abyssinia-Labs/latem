@@ -23,6 +23,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/system"
 	"github.com/Abyssinia-Labs/latem/internal/tools"
 	"github.com/Abyssinia-Labs/latem/internal/toolstore"
+	"github.com/Abyssinia-Labs/latem/internal/versions"
 	"github.com/Abyssinia-Labs/latem/internal/workflow/ghcmd"
 )
 
@@ -138,7 +139,7 @@ func (t *toolSetup) all(choices []tools.Choice) []toolOutcome {
 		}
 		start := time.Now()
 		var r toolOutcome
-		if c.ForProject() {
+		if c.ForProject() || c.Line() {
 			r = t.project(c)
 		} else {
 			r = t.machine(c)
@@ -562,10 +563,7 @@ func (t *toolSetup) inStep(r toolOutcome, p place, path string, extra map[string
 		return r.failed("a job's step cannot run it (%v)%s", err, said)
 	}
 	r.where, r.version = where, versionIn.FindString(rest)
-	if v := r.choice.Version; r.choice.ForProject() && r.version != v {
-		return r.failed("a job's step runs %s, and not %s", firstOf(r.version, rest), v)
-	}
-	if cmd := r.choice.Tool.Command; cmd != "" && !r.choice.ForProject() {
+	if cmd := r.choice.Tool.Command; cmd != "" && !r.choice.ForProject() && !r.choice.Line() {
 		// §9's shell is a login shell, and what a profile puts first is its
 		// owner's to say. GitHub's shells, every workflow's, read none.
 		// It may also print, before the answer.
@@ -614,8 +612,9 @@ func sameFile(a, b string) bool {
 	return err1 == nil && err2 == nil && os.SameFile(x, y)
 }
 
-// project puts an exact version here for the repositories that pin it. The
-// machine's own version of the tool is not looked at.
+// project puts an exact version, or the newest of a line, here for the
+// repositories that ask for it. The machine's own version of the tool is not
+// looked at.
 func (t *toolSetup) project(c tools.Choice) toolOutcome {
 	r := toolOutcome{choice: c}
 	p, err := t.place()
@@ -628,7 +627,7 @@ func (t *toolSetup) project(c tools.Choice) toolOutcome {
 	if t.unasked != nil {
 		return t.unasked.exact(t, r, p)
 	}
-	keys, extra, err := t.pinnedBy(c, p.cfg)
+	keys, extra, err := t.askedBy(c, p.cfg)
 	if err != nil {
 		return r.failed("%v", err)
 	}
@@ -645,7 +644,17 @@ func (t *toolSetup) project(c tools.Choice) toolOutcome {
 	if fetched {
 		r.ran = append(r.ran, "downloaded it from "+c.Tool.Version.From)
 	}
-	if r = t.exactInStep(r, p, store); r.state != toolReady {
+	exact, _ := store.Copy(c)
+	if r = t.exactInStep(r, p, store, exact); r.state != toolReady {
+		return r
+	}
+	if c.Line() {
+		// Which jobs get it is in their commits, and nothing is written.
+		if len(keys) == 0 {
+			r.note("no repository on this machine asks for it yet: a job gets it when its commit does")
+		} else {
+			r.note("the jobs of %s get it, and of any other repository that asks", strings.Join(keys, ", "))
+		}
 		return r
 	}
 	for _, key := range keys {
@@ -661,22 +670,25 @@ func (t *toolSetup) project(c tools.Choice) toolOutcome {
 	return r
 }
 
-// exactInStep checks that a step with c's folder first runs c.
-func (t *toolSetup) exactInStep(r toolOutcome, p place, store toolstore.Store) toolOutcome {
-	c := r.choice
-	bin, _ := store.Bin(c)
-	if r = t.inStep(r, p, ghcmd.PrependPath([]string{bin}, p.path), nil, toolProbes[c.Tool.Name]); r.state != toolReady {
+// exactInStep checks that a step with exact's folder first runs exact.
+func (t *toolSetup) exactInStep(r toolOutcome, p place, store toolstore.Store, exact tools.Choice) toolOutcome {
+	bin, _ := store.Bin(exact)
+	if r = t.inStep(r, p, ghcmd.PrependPath([]string{bin}, p.path), nil, toolProbes[exact.Tool.Name]); r.state != toolReady {
 		return r
 	}
-	if !sameFile(r.where, filepath.Join(bin, c.Tool.Command)) {
+	if !sameFile(r.where, filepath.Join(bin, exact.Tool.Command)) {
 		return r.failed("a job's step finds %s before it", displayText(r.where))
+	}
+	if r.version != exact.Version {
+		return r.failed("a job's step runs %s, and not %s", firstOf(r.version, "one that does not say its version"), exact.Version)
 	}
 	return r
 }
 
-// pinnedBy is the repositories c is for: those said, or those whose files
-// name exactly this version.
-func (t *toolSetup) pinnedBy(c tools.Choice, cfg *config.Config) ([]string, toolstore.Extra, error) {
+// askedBy is the repositories c is for: those said, or those whose files ask
+// for it. An exact version that none asks for is refused, and a line is not:
+// it is in no job's way.
+func (t *toolSetup) askedBy(c tools.Choice, cfg *config.Config) ([]string, toolstore.Extra, error) {
 	keys := t.repos
 	said := len(keys) > 0
 	if !said {
@@ -695,19 +707,23 @@ func (t *toolSetup) pinnedBy(c tools.Choice, cfg *config.Config) ([]string, tool
 			continue
 		}
 		match := false
-		for _, pin := range toolstore.Pins(files.fsys, c.Tool) {
-			if pin.Version == c.Version {
+		for _, ask := range versions.Read(files.fsys, c.Tool) {
+			if asksFor(ask, c) {
 				match = true
-				extra.Targets = append(extra.Targets, pin.Extra.Targets...)
+				extra.Targets = append(extra.Targets, ask.Targets...)
 				break
 			}
-			others = append(others, fmt.Sprintf("%s has %s in %s", key, displayText(pin.Version), pin.File))
+			wants := ask.Text()
+			if ask.Unread {
+				wants = "a version latem cannot read"
+			}
+			others = append(others, fmt.Sprintf("%s has %s in %s", key, wants, ask.Where()))
 		}
 		if match || said {
 			out = append(out, key)
 		}
 	}
-	if len(out) > 0 {
+	if len(out) > 0 || c.Line() {
 		return out, extra, nil
 	}
 	why := "no repository on this machine pins " + c.Title()
@@ -716,6 +732,16 @@ func (t *toolSetup) pinnedBy(c tools.Choice, cfg *config.Config) ([]string, tool
 	}
 	return nil, extra, fmt.Errorf("%s. Its files say so in %s; or name the repository: latem setup apply %s --repo <key>",
 		why, strings.Join(c.Tool.Version.Pins, ", "), c.Name())
+}
+
+// asksFor reports whether an ask is for c: the version it pins or, for one
+// that names a least version, that version itself, and for a line the name
+// that would meet it.
+func asksFor(a versions.Ask, c tools.Choice) bool {
+	if want, ok := a.Choice(); ok && want.Name() == c.Name() {
+		return true
+	}
+	return c.ForProject() && !a.Unread && a.Pin == "" && a.Min.String() == c.Version
 }
 
 // giveRepoTool writes c into [repos.<key>] tools, in place of another version

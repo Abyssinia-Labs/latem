@@ -792,3 +792,26 @@ func TestTools_OnlyToAControlPlaneThatSays212(t *testing.T) {
 		t.Error("stripping for an old control plane wrote the caller's heartbeat")
 	}
 }
+
+// A127: which versions a job got goes to a control plane that says 2.13. An
+// older one, which would refuse the whole transition over the field, gets the
+// transition without them.
+func TestVersions_OnlyToAControlPlaneThatSays213(t *testing.T) {
+	update := protocol.Update{State: protocol.StateRunning, Runner: "mac",
+		Versions: []protocol.ToolVersion{{Tool: "bun", Used: "1.3.3", From: protocol.FromLatem}}}
+	for version, want := range map[string]bool{"2.12": false, "2.13": true, "3.0": true, "2.2": false} {
+		h := newHarness(t, nil)
+		h.CP.SetHello(&helloFrame{Version: version})
+		h.CP.Partition()
+		h.CP.Await(t, "the partition", func() bool { return !h.Connected() })
+		h.CP.Heal()
+		h.AwaitConnected(t)
+		h.CP.Await(t, "the hello", func() bool { return h.SpeaksRequires() })
+		if got := h.updateForPeer(update); (got.Versions != nil) != want || got.Runner != "mac" {
+			t.Errorf("hello %q: sent %+v", version, got)
+		}
+	}
+	if update.Versions == nil {
+		t.Error("stripping for an old control plane wrote the caller's update")
+	}
+}

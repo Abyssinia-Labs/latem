@@ -59,10 +59,50 @@ type Update struct {
 	// a secret.
 	Outputs map[string]string `json:"outputs,omitempty"`
 
+	// Versions are the tools the job has and which version of each, on the
+	// update to running of a job on a native runner (2.13, A127). They explain
+	// a build and decide nothing. Sent only to a control plane that said 2.13.
+	Versions []ToolVersion `json:"versions,omitempty"`
+
 	// Tools are what came of each tool a setup asked for, in the order it was
 	// asked, on its terminal update only (2.14, A124). Sent only to a control
 	// plane that says 2.14.
 	Tools []ToolResult `json:"tools,omitempty"`
+}
+
+// Where a job's version of a tool is from.
+const (
+	// FromMachine is the machine's own.
+	FromMachine = "machine"
+	// FromLatem is a copy latem keeps, because the commit asks for it.
+	FromLatem = "latem"
+	// FromConfig is a copy latem keeps, because config.toml names it for the
+	// repository.
+	FromConfig = "config"
+	// FromAction is whatever a setup action of the job puts there.
+	FromAction = "action"
+)
+
+// ToolVersion is one tool of a job: the version it has, whose that is, and
+// what the repository asked for. Numbers, names of latem's own list and names
+// of its version files, and never a path or a file's text.
+type ToolVersion struct {
+	// Tool is its name as `latem setup --tools` takes it, without a version.
+	Tool string `json:"tool"`
+	// Used is the version, "" when the tool did not say or is not there.
+	Used string `json:"used,omitempty"`
+	From string `json:"from"`
+	// File is the file that asks and Asked what it asks for: "1.3.3", "22",
+	// ">=22.18 <23". Asked is "" where the file names no version latem reads.
+	Asked string `json:"asked,omitempty"`
+	File  string `json:"file,omitempty"`
+	// Differs: Used is not what was asked for, and Install is the name that
+	// `latem setup apply` takes to change that, where there is one.
+	Differs bool   `json:"differs,omitempty"`
+	Install string `json:"install,omitempty"`
+	// OtherFile is a second file that asks for something else, OtherAsked.
+	OtherFile  string `json:"other_file,omitempty"`
+	OtherAsked string `json:"other_asked,omitempty"`
 }
 
 // Ack is a transport's reply to an inbound [Command].

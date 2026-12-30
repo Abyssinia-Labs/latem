@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -115,6 +117,10 @@ func (m *fakeMachine) deps() toolchainDeps {
 		store: func(p config.Paths) toolstore.Store {
 			s := m.store
 			s.Dir = p.Tools
+			if s.Client == nil {
+				// A test that means to download has a maker of its own.
+				s.Client = &http.Client{Transport: noMaker{}}
+			}
 			return s
 		},
 		stores: func(p config.Paths) (secretStores, error) {
@@ -136,6 +142,14 @@ func (m *fakeMachine) deps() toolchainDeps {
 			return *m.docker
 		},
 	}
+}
+
+// noMaker answers for the tools' makers in a test that set up none, so that a
+// test never downloads the real thing.
+type noMaker struct{}
+
+func (noMaker) RoundTrip(r *http.Request) (*http.Response, error) {
+	return nil, fmt.Errorf("a test asked %s", r.URL.Host)
 }
 
 // step answers a tool's check from what the machine has: the program found on

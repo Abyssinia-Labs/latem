@@ -22,6 +22,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/readiness"
 	"github.com/Abyssinia-Labs/latem/internal/system"
 	"github.com/Abyssinia-Labs/latem/internal/tools"
+	"github.com/Abyssinia-Labs/latem/internal/toolstore"
 )
 
 // asked is a machine that a control plane asks for tools: bareMac with a
@@ -312,7 +313,7 @@ func TestUnasked_ExactVersions(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(at, "bin", "go")); err != nil {
 		t.Error(err)
 	}
-	lacks(t, a.log.String(), "No job's PATH has it for that")
+	lacks(t, a.log.String(), "a job gets it when its commit asks for it")
 	// Asked for again it is used, which keeps it.
 	old := time.Now().Add(-40 * 24 * time.Hour)
 	if err := os.Chtimes(at, old, old); err != nil {
@@ -320,7 +321,7 @@ func TestUnasked_ExactVersions(t *testing.T) {
 	}
 	got, err = a.ask(t.Context(), "go-1.26.3")
 	a.want(got, err, "go-1.26.3 present 1.26.3")
-	if info, err := os.Stat(at); err != nil || time.Since(info.ModTime()) > time.Hour {
+	if c, err := tools.Parse("go-1.26.3"); err != nil || time.Since((toolstore.Store{Dir: filepath.Join(a.dir, "tools")}).LastUsed(c)) > time.Hour {
 		t.Errorf("not marked as used: %v", err)
 	}
 	if !slices.Equal(a.begun, []string{"go-1.26.3"}) {
@@ -328,16 +329,57 @@ func TestUnasked_ExactVersions(t *testing.T) {
 	}
 
 	for i := range maxExactVersions - 1 {
-		if err := os.MkdirAll(filepath.Join(a.dir, "tools", "go-1.25."+strconv.Itoa(i), "bin"), 0o755); err != nil {
+		bin := filepath.Join(a.dir, "tools", "go-1.25."+strconv.Itoa(i), "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bin, "go"), nil, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	got, err = a.ask(t.Context(), "go-1.27.1")
 	a.want(got, err, "go-1.27.1 failed")
-	lacks(t, a.log.String(), "5 exact versions of Go is the most", "latem setup apply go-1.27.1 --repo <key>")
+	lacks(t, a.log.String(), "5 exact versions of Go is the most", "latem setup apply go-1.27.1 installs it all the same")
 	if len(a.begun) != 1 {
 		t.Errorf("a sixth was started: %q", a.begun)
 	}
+}
+
+// A line is an exact version its maker chose (A127): it counts as one of the
+// five, and asking again moves it only when there is a newer one and room.
+func TestUnasked_ALine(t *testing.T) {
+	a := newAsked(t)
+	a.dirs["go"], a.versions["go"], a.store = "/opt/homebrew/bin", "1.26.3", goRelease(t, "1.26.3")
+	got, err := a.ask(t.Context(), "go-1.26")
+	a.want(got, err, "go-1.26 installed 1.26.3")
+	got, err = a.ask(t.Context(), "go-1.26")
+	a.want(got, err, "go-1.26 present 1.26.3")
+	if !slices.Equal(a.begun, []string{"go-1.26"}) {
+		t.Errorf("counted %q", a.begun)
+	}
+
+	for i := range maxExactVersions - 1 {
+		bin := filepath.Join(a.dir, "tools", "go-1.25."+strconv.Itoa(i), "bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bin, "go"), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.versions["go"], a.store = "1.26.4", goRelease(t, "1.26.4")
+	got, err = a.ask(t.Context(), "go-1.26")
+	a.want(got, err, "go-1.26 failed")
+	lacks(t, a.log.String(), "5 exact versions of Go is the most")
+	if name, err := os.Readlink(filepath.Join(a.dir, "tools", "go-1.26")); err != nil || name != "go-1.26.3" {
+		t.Errorf("the line names %q now (%v)", name, err)
+	}
+	// With room again, it moves.
+	if err := os.RemoveAll(filepath.Join(a.dir, "tools", "go-1.25.0")); err != nil {
+		t.Fatal(err)
+	}
+	got, err = a.ask(t.Context(), "go-1.26")
+	a.want(got, err, "go-1.26 installed 1.26.4")
 }
 
 // Another install on this machine is waited for, and what it brought is not

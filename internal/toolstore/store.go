@@ -1,7 +1,8 @@
 // Package toolstore keeps the exact versions of tools that projects pin
-// (A125): rust-1.100.1 in a folder of its own under the config directory,
-// which only the jobs of the repositories that ask for it find on their PATH.
-// The machine's own version of the tool is not touched.
+// (A125), and the newest of the lines they ask for (A127): rust-1.100.1 in a
+// folder of its own under the config directory, which only the jobs of the
+// repositories that ask for it find on their PATH. The machine's own version
+// of the tool is not touched.
 //
 // Each comes from its maker over HTTPS, is checked against the SHA-256 the
 // maker publishes beside it, and is unpacked as this user. No script of an
@@ -73,9 +74,16 @@ type archive struct {
 // ErrNoVersion is a version its maker does not have for this machine.
 var ErrNoVersion = errors.New("its maker has no such version for this machine")
 
-// Install puts c in the store. It reports whether anything was downloaded:
-// a version already there, with its extras, is left as it is.
+// Install puts c in the store: an exact version, or the newest of a line. It
+// reports whether anything came of it: a version already there, with its
+// extras, is left as it is.
 func (s Store) Install(ctx context.Context, w io.Writer, c tools.Choice, extra Extra) (bool, error) {
+	if c.Line() {
+		if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+			return false, err
+		}
+		return s.installLine(ctx, w, c, extra)
+	}
 	if !c.ForProject() {
 		return false, fmt.Errorf("%s is not an exact version", c.Name())
 	}
@@ -101,7 +109,6 @@ func (s Store) Install(ctx context.Context, w io.Writer, c tools.Choice, extra E
 		if err := s.place(ctx, w, archives, "", s.Path(c), finish); err != nil {
 			return false, err
 		}
-		s.Used(c)
 		fetched = true
 	}
 	if c.Tool.Name != tools.Rust {
@@ -192,59 +199,9 @@ func (s Store) sweepOlder(than time.Duration) {
 	}
 }
 
-// Versions are the exact versions of t that are here, by name.
-func (s Store) Versions(t tools.Tool) []string {
-	var out []string
-	for _, c := range s.all() {
-		if c.Tool.Name == t.Name {
-			out = append(out, c.Name())
-		}
-	}
-	return out
-}
-
-// all are the versions here. A folder that is no version of the list is
-// somebody else's, and not looked at.
-func (s Store) all() []tools.Choice {
-	entries, _ := os.ReadDir(s.Dir)
-	var out []tools.Choice
-	for _, e := range entries {
-		if c, err := tools.Parse(e.Name()); err == nil && c.ForProject() && e.IsDir() {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-// Used notes that c was used now, for [Store.Prune].
-func (s Store) Used(c tools.Choice) {
-	now := time.Now()
-	_ = os.Chtimes(s.Path(c), now, now)
-}
-
-// Prune removes the versions last used before then, but for those keep names,
-// and returns the names of those it removed. For a caller that holds the
-// install lock.
-func (s Store) Prune(before time.Time, keep []string) []string {
-	var out []string
-	for _, c := range s.all() {
-		info, err := os.Stat(s.Path(c))
-		if err != nil || !info.ModTime().Before(before) || slices.Contains(keep, c.Name()) {
-			continue
-		}
-		// Gone from its name at once: a job must not find half of it.
-		gone := filepath.Join(s.Dir, workPrefix+c.Name())
-		if os.Rename(s.Path(c), gone) == nil {
-			_ = os.RemoveAll(gone)
-			out = append(out, c.Name())
-		}
-	}
-	return out
-}
-
-// archives are what c is made of on this machine.
-func (s Store) archives(c tools.Choice) ([]archive, error) {
-	goos, goarch := s.GOOS, s.GOARCH
+// machine is what the versions are for, where their makers have any.
+func (s Store) machine() (goos, goarch string, err error) {
+	goos, goarch = s.GOOS, s.GOARCH
 	if goos == "" {
 		goos = runtime.GOOS
 	}
@@ -252,7 +209,16 @@ func (s Store) archives(c tools.Choice) ([]archive, error) {
 		goarch = runtime.GOARCH
 	}
 	if !slices.Contains([]string{"darwin", "linux"}, goos) || !slices.Contains([]string{"arm64", "amd64"}, goarch) {
-		return nil, fmt.Errorf("%w: %s on %s", ErrNoVersion, goos, goarch)
+		return "", "", fmt.Errorf("%w: %s on %s", ErrNoVersion, goos, goarch)
+	}
+	return goos, goarch, nil
+}
+
+// archives are what c is made of on this machine.
+func (s Store) archives(c tools.Choice) ([]archive, error) {
+	goos, goarch, err := s.machine()
+	if err != nil {
+		return nil, err
 	}
 	pick := func(arm, amd string) string {
 		if goarch == "arm64" {

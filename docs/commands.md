@@ -192,6 +192,28 @@ go: the rest is a person's to do
 of the repositories whose files pin that version find it. `--repo <key>` names
 the repository when no file does. Your own Node or Rust stays as it is.
 
+**A line is its newest version.** `node-22`, `bun-1.3`, `go-1.27` and
+`rust-1.100` are looked up at the maker, and the exact version is installed and
+named: `node-22 is 22.21.0 today`. Every job whose commit asks for `22` then has
+it, where the machine's own is another. It moves to a newer one when you run the
+command again, and never by itself. `bun-1`, `latest` and `lts` are refused: they
+would mean the newest there is.
+
+**Which version a job gets** is read from its commit as it starts: from
+`.bun-version`, `.node-version`, `.nvmrc`, `.tool-versions`, `package.json`,
+`go.mod`, `rust-toolchain.toml`, `.python-version`, `.ruby-version` and
+`.java-version`. A job that sets the tool up itself, with `setup-node` or
+`setup-bun`, has what that action puts there. Where the right version is not on
+the machine, the job runs with the machine's own, and its log says so with the
+command that closes it:
+
+```
+asked for Bun 1.3.3 (.bun-version), used 1.4.5, the machine's own; `latem setup apply bun-1.3.3` puts it here
+```
+
+`latem doctor` and `latem workflows check` say the same beforehand (RUNNER_SPEC
+A127).
+
 The same names go to `latem setup --tools node,go,jdk-17`, for a new machine
 ([Install](install.md)).
 

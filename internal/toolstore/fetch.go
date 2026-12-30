@@ -41,16 +41,21 @@ var makers = &http.Client{
 	},
 }
 
-func (s Store) get(ctx context.Context, url string) (io.ReadCloser, int64, error) {
+// do is one request to a maker, whatever it answers.
+func (s Store) do(ctx context.Context, url string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.address(url), nil)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	client := s.Client
 	if client == nil {
 		client = makers
 	}
-	resp, err := client.Do(req)
+	return client.Do(req)
+}
+
+func (s Store) get(ctx context.Context, url string) (io.ReadCloser, int64, error) {
+	resp, err := s.do(ctx, url)
 	if err != nil {
 		return nil, 0, err
 	}

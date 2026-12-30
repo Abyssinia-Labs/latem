@@ -368,7 +368,11 @@ routes on it. The agent sends it only to a control plane whose `hello` said 2.12
 or later, because a 2.11 one decodes a heartbeat strictly. A control plane
 answers a 2.12 agent's hello with 2.12.
 
-2.13 is LAT-58's, `versions` on an update.
+**2.13 (amendment A127)** added `versions` to an `update` (§4.2): which version
+of each tool a job got, and which file asked for one. It explains and decides
+nothing. The agent sends it only to a control plane whose `hello` said 2.13 or
+later, because an older one decodes an update strictly and would refuse the
+transition with it. A control plane answers a 2.13 agent's hello with 2.13.
 
 **2.14 (amendment A124)** added the inbound `setup` command (§3.2), `update.tools`
 (§4.2) and a heartbeat's `install_tools` (§4.5), and the codes `E_SETUP_OFF`,
@@ -809,7 +813,27 @@ is the second recorded contract defect.
 | RefNormalized | `ref_normalized` | string | A21. The fully-qualified ref policy matched (INV-5). |
 | SHA | `sha` | string | A21. The commit it resolved to. |
 | Outputs | `outputs` | object, string → string | 2.0, A52. A workflow job's `outputs:`, evaluated as it ended, on its **terminal** update only. One holding a value the redactor knows is dropped and named in the run's log. |
+| Versions | `versions` | array | 2.13, A127. On the `running` update of a job on a native runner: one for each tool of latem's list that has version files and that the job uses. Below. |
 | Tools | `tools` | array of `{name, result, version}` | 2.14, A124. What came of each tool a `setup` asked for, on its **terminal** update only: one entry for each name. `result` is `installed`, `present` (it was here already), `yours` (its next step is a person's, which the log says), `failed` or `not_tried`. `version` is what the tool says it is, and is absent when it was not asked. Absent when the setup was refused, or its agent died. |
+
+A `versions` entry:
+
+| JSON | Type | Notes |
+|---|---|---|
+| `tool` | string | Its name on latem's list: `bun`. |
+| `used` | string, omitted when unknown | The version the job has: `1.3.3`. A JDK's is one number. |
+| `from` | string | Whose it is. `machine`: the machine's own. `latem`: a copy latem keeps, because the commit asks for it. `config`: one that the machine's config.toml names for the repository. `action`: whatever a setup action of the job puts there, which latem does not know; nothing else is set then. |
+| `asked`, `file` | strings, omitted when no file asks | What the deciding file asks for, `1.3.3`, `22` or `>=22.18 <23`, and its name. `file` alone means that it names no version latem can read. |
+| `differs` | boolean, omitted when false | `used` is not what was asked for. The job runs all the same. |
+| `install` | string, omitted when none | The name `latem setup apply` takes to put the right one on that machine: `bun-1.3.3`, `node-22`. |
+| `other_file`, `other_asked` | strings, omitted when none | A second file, the first one that disagrees with `file`, and what it asks for. |
+
+A version is digits and dots, a range has `>=` and `<` besides, and a file is one
+of the names in `test/conformance/testdata/versions.json`: never a path, and never
+a file's own text. A `running` that a restarted agent replays (§6)
+is made from the stored run and has no `versions`: they are in the run's log all
+the same. Take an unknown `from` or `tool` as it is, since a newer agent
+has a longer list.
 
 A setup's run is `succeeded` when none of its tools is `failed` or `not_tried`, else
 `failed` with `E_INSTALL` or, below the runner's disk floor, `E_DISK`. `cancelled`

@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/Abyssinia-Labs/latem/internal/config"
+	"github.com/Abyssinia-Labs/latem/internal/executor"
 	"github.com/Abyssinia-Labs/latem/internal/system"
 )
 
@@ -143,5 +147,81 @@ func TestDoctorRunnerLabels_SaysWhatALabelPromisesAndTheMachineLacks(t *testing.
 	d.cfg.Runners[1].Labels = []string{"macos", "xcode", "ios"}
 	if got := d.checkRunnerLabels(t.Context()); len(got) != 0 {
 		t.Errorf("a Mac with Xcode and a runtime: %+v", got)
+	}
+}
+
+// steps is a machine whose tools say these versions, wherever they are.
+type steps map[string]string
+
+func (s steps) AskTools(_ context.Context, _ bool, queries []executor.ToolQuery) []executor.ToolAnswer {
+	out := make([]executor.ToolAnswer, len(queries))
+	for i, q := range queries {
+		if v, ok := s[q.Program]; ok {
+			out[i] = executor.ToolAnswer{Path: "/opt/homebrew/bin/" + q.Program, Said: v}
+		}
+	}
+	return out
+}
+
+func stepsHave(t *testing.T, s steps) {
+	t.Helper()
+	prev := stepTools
+	stepTools = func(*config.Runner) executor.ToolAsker { return s }
+	t.Cleanup(func() { stepTools = prev })
+}
+
+var bunRepo = fstest.MapFS{
+	".bun-version": {Data: []byte("1.3.3\n")},
+	".github/workflows/web.yml": {Data: []byte(`on: pull_request
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - run: bun test
+  setup:
+    runs-on: macos-latest
+    steps:
+      - uses: oven-sh/setup-bun@v2
+      - run: bun test
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - run: bun test
+`)}}
+
+// A127: a tool that is here in another version than the repository asks for is
+// said with both, the file that asks and the command, and not as missing.
+func TestDoctorNeeds_AnotherVersion(t *testing.T) {
+	stepsHave(t, steps{"bun": "1.4.5"})
+	d := needsDoctor(t, bunRepo, system.Toolchains{Tools: map[string]bool{"bun": true}})
+	d.cfg.Paths.Tools = t.TempDir()
+	got := checkByID(d.checkNeeds(t.Context()), "needs.app")
+	if got == nil || got.Level != levelWarn || !strings.Contains(got.Detail, "1 of what they need is here in another version") ||
+		strings.Contains(got.Detail, "missing") {
+		t.Fatalf("needs.app = %+v", got)
+	}
+	if want := []string{"web.yml test: Bun has another version: .bun-version asks for 1.3.3, this machine has 1.4.5"}; !slices.Equal(got.Notes, want) {
+		t.Errorf("notes %q, want %q", got.Notes, want)
+	}
+	if want := []string{"latem setup apply bun-1.3.3"}; !slices.Equal(got.Fix, want) {
+		t.Errorf("fix %q, want %q", got.Fix, want)
+	}
+
+	// With latem's copy there is nothing to say, even on a machine that has no
+	// Bun of its own.
+	bin := filepath.Join(d.cfg.Paths.Tools, "bun-1.3.3", "bin")
+	if err := os.MkdirAll(bin, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "bun"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stepsHave(t, steps{})
+	d.toolchains = func(context.Context, string) system.Toolchains { return system.Toolchains{Tools: map[string]bool{}} }
+	got = checkByID(d.checkNeeds(t.Context()), "needs.app")
+	for _, n := range got.Notes {
+		if strings.HasPrefix(n, "web.yml test ") {
+			t.Errorf("with a copy of latem's: %q", got.Notes)
+		}
 	}
 }
