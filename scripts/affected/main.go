@@ -184,12 +184,15 @@ func (m *module) changedSince(base string) (map[string]map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
+	return m.reaches(strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 }))
+}
+
+// reaches returns the packages whose tests can see a change to these files, or
+// why that cannot be told.
+func (m *module) reaches(files []string) (map[string]map[string]bool, error) {
 	picked := map[string]map[string]bool{}
 	code := map[string]bool{} // packages that are different for whoever imports them
-	for _, file := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
-		if file == "" {
-			continue
-		}
+	for _, file := range files {
 		if err := m.place(file, picked, code); err != nil {
 			return nil, err
 		}
