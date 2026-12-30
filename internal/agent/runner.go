@@ -238,7 +238,10 @@ type gatedExecutor struct {
 	slots *slots
 }
 
-var _ executor.Executor = (*gatedExecutor)(nil)
+var (
+	_ executor.Executor  = (*gatedExecutor)(nil)
+	_ executor.ToolAsker = (*gatedExecutor)(nil)
+)
 
 func (g *gatedExecutor) Name() string { return g.inner.Name() }
 
@@ -246,6 +249,20 @@ func (g *gatedExecutor) Preflight(ctx context.Context) error { return g.inner.Pr
 
 func (g *gatedExecutor) Reap(ctx context.Context, live func(string) bool) ([]executor.Reaped, error) {
 	return g.inner.Reap(ctx, live)
+}
+
+// AskTools is the runner's own, which a job's versions are chosen by (A127)
+// and its missing tools found with (A128): a wrapper that hid it had every job
+// told that the machine has nothing. A runner that cannot be asked is unsure.
+func (g *gatedExecutor) AskTools(ctx context.Context, login bool, queries []executor.ToolQuery) []executor.ToolAnswer {
+	if asker, ok := g.inner.(executor.ToolAsker); ok {
+		return asker.AskTools(ctx, login, queries)
+	}
+	out := make([]executor.ToolAnswer, len(queries))
+	for i := range out {
+		out[i].Unsure = true
+	}
+	return out
 }
 
 func (g *gatedExecutor) Prepare(ctx context.Context, spec executor.Spec) (executor.Env, error) {

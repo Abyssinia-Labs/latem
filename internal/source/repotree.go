@@ -163,6 +163,16 @@ func (mi *Mirror) Tree(ctx context.Context, rev string, lim TreeLimits) (fs.FS, 
 	return t, sha, nil
 }
 
+// Files is [Mirror.Tree] for a commit that is known by its SHA, within
+// [DefaultTreeLimits].
+func (mi *Mirror) Files(ctx context.Context, sha string) (fs.FS, error) {
+	if err := validateSHA(sha); err != nil {
+		return nil, err
+	}
+	fsys, _, err := mi.Tree(ctx, sha, DefaultTreeLimits)
+	return fsys, err
+}
+
 // commitFS is one commit's regular files, read by object id when opened.
 type commitFS struct {
 	ctx   context.Context //nolint:containedctx // an fs.FS has no context of its own; this is Tree's

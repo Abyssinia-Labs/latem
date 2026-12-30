@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -27,6 +28,10 @@ const (
 type Leg struct {
 	Labels []string
 	Matrix map[string]any
+	// Computed are the matrix's keys whose values an expression gives, "*"
+	// for all of them: an input's, the event's. The file does not say them, so
+	// no version is read from one ([workflow.ComputedMatrix]).
+	Computed []string
 }
 
 // Job reads one leg of a workflow job. fsys is the repository, for the
@@ -38,7 +43,7 @@ func Job(fsys fs.FS, wf *workflow.Workflow, key string, leg Leg) Report {
 		return Report{Kind: KindUnknown}
 	}
 	if j.Uses != "" {
-		r.c.unknown = append(r.c.unknown, Evidence{File: wf.Path, Where: "job " + key,
+		r.unread(Evidence{File: wf.Path, Where: "job " + key,
 			Snippet: "calls the reusable workflow " + j.Uses + ", which is not read here"})
 	}
 	if present(j.Services) {
@@ -56,6 +61,11 @@ func Job(fsys fs.FS, wf *workflow.Workflow, key string, leg Leg) Report {
 	if j.Defaults != nil && j.Defaults.Run != nil && j.Defaults.Run.WorkingDirectory != "" {
 		wd = j.Defaults.Run.WorkingDirectory
 	}
+	r.perhaps = maybe(j.ContinueOnError)
+	maps.Copy(r.brought, elsewhere(wf.Env))
+	maps.Copy(r.brought, elsewhere(j.Env))
+	r.shell = shellOf(wf.Defaults, "")
+	r.shell = shellOf(j.Defaults, r.shell)
 	r.steps(wf.Path, j.Steps, wd, 0)
 	r.repoFacts()
 	return r.c.report(r.platform)
@@ -74,7 +84,9 @@ func RegistryJob(fsys fs.FS, job *registry.Job) Report {
 				Evidence: Evidence{File: registry.Path, Where: where, Snippet: "image: " + st.Container.Image}})
 			continue
 		}
+		r.set = elsewhere(st.Env)
 		r.script(st.Run, registry.Path, where, "", 0)
+		r.set = nil
 	}
 	r.repoFacts()
 	return r.c.report(r.platform)
@@ -89,13 +101,105 @@ type reader struct {
 	// gradle notes a gradle build, which the repository's build files
 	// qualify as Android's or not.
 	gradle bool
+
+	// perhaps: what is being read may not run. brought are the keys of what
+	// something before it may have brought, set those the step at hand says
+	// for itself, and shell what the job's steps run in.
+	perhaps bool
+	brought map[string]bool
+	set     map[string]bool
+	shell   string
+}
+
+// anything is the key in reader.brought for every tool there is.
+const anything = "*"
+
+// add records a requirement, with how sure it is.
+func (r *reader) add(q Requirement, sure Certainty) {
+	if r.perhaps || r.brought[anything] || r.brought[q.Key] || r.set[anything] || r.set[q.Key] || q.ProvidedBy != "" || q.Strength < Invoked {
+		sure = Perhaps
+	}
+	q.Sure = sure
+	r.c.add(q)
+}
+
+func (r *reader) bring(keys ...string) {
+	for _, k := range keys {
+		r.brought[k] = true
+	}
+}
+
+// unread records what could not be read, which may bring anything.
+func (r *reader) unread(ev Evidence) {
+	r.c.unknown = append(r.c.unknown, ev)
+	r.bring(anything)
+}
+
+// elsewhere is what variables may give another copy of, or the wrong one.
+func elsewhere(env map[string]string) map[string]bool {
+	out := map[string]bool{}
+	bring := func(keys ...string) {
+		for _, k := range keys {
+			out[k] = true
+		}
+	}
+	for name, value := range env {
+		// A toolchain that an input or the event names is not the commit's.
+		if expr.Has(value) {
+			switch name {
+			case "GOTOOLCHAIN":
+				bring(Go)
+			case "RUSTUP_TOOLCHAIN":
+				bring(Rust)
+			}
+		}
+		switch name {
+		case "PATH", "BASH_ENV", "ENV":
+			bring(anything)
+		case "JAVA_HOME":
+			bring(JDK)
+		case "ANDROID_HOME", "ANDROID_SDK_ROOT":
+			bring(AndroidSDK, AndroidEmulator)
+		case "DEVELOPER_DIR":
+			bring(IOSSimulator)
+		case "GOROOT":
+			bring(Go)
+		}
+	}
+	return out
+}
+
+// maybe reports a continue-on-error that is not plainly false.
+func maybe(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	return s != "" && s != "null" && s != "false"
+}
+
+func shellOf(d *workflow.Defaults, shell string) string {
+	if d != nil && d.Run != nil && d.Run.Shell != "" {
+		return d.Run.Shell
+	}
+	return shell
+}
+
+// plainShell reports a `shell:` whose text is a shell script.
+func plainShell(shell string) bool {
+	name, _, _ := strings.Cut(strings.TrimSpace(shell), " ")
+	switch path.Base(name) {
+	case ".", "bash", "sh", "zsh": // "." is path.Base of nothing
+		return true
+	}
+	return false
 }
 
 func newReader(fsys fs.FS, leg Leg) *reader {
-	return &reader{fsys: fsys, leg: leg, platform: platformOf(leg.Labels), c: newCollector()}
+	return &reader{fsys: fsys, leg: leg, platform: platformOf(leg.Labels), c: newCollector(),
+		brought: map[string]bool{}}
 }
 
 func (r *reader) steps(file string, steps []workflow.Step, wd string, depth int) {
+	outer := r.perhaps
+	defer func() { r.perhaps = outer }()
 	for i, st := range steps {
 		where := fmt.Sprintf("step %d", i+1)
 		if st.Name != "" {
@@ -104,6 +208,7 @@ func (r *reader) steps(file string, steps []workflow.Step, wd string, depth int)
 		if r.skippedHere(st.If) {
 			continue
 		}
+		r.perhaps = outer || !runsAlways(st.If) || maybe(st.ContinueOnError)
 		stepWD := wd
 		if st.WorkingDirectory != "" {
 			stepWD = st.WorkingDirectory
@@ -112,8 +217,29 @@ func (r *reader) steps(file string, steps []workflow.Step, wd string, depth int)
 			r.action(file, where, st, depth)
 			continue
 		}
+		r.set = elsewhere(st.Env)
+		shell := st.Shell
+		if shell == "" && depth == 0 {
+			shell = r.shell
+		}
+		r.perhaps = r.perhaps || !plainShell(shell)
 		r.script(r.substitute(st.Run), file, where, stepWD, 0)
+		r.set = nil
 	}
+}
+
+// runsAlways reports an if: that is true as long as nothing has failed,
+// whatever else the run finds.
+func runsAlways(cond string) bool {
+	cond = strings.TrimSpace(cond)
+	if inner, ok := strings.CutPrefix(cond, "${{"); ok && strings.HasSuffix(inner, "}}") {
+		cond = strings.TrimSpace(strings.TrimSuffix(inner, "}}"))
+	}
+	switch strings.ReplaceAll(cond, " ", "") {
+	case "", "true", "success()", "always()", "!cancelled()", "success()&&!cancelled()":
+		return true
+	}
+	return false
 }
 
 // skippedHere reports whether an if: is false on this leg whatever the run
@@ -167,7 +293,7 @@ var anyExpr = regexp.MustCompile(`\$\{\{[^}]*\}\}`)
 func (r *reader) substitute(s string) string {
 	s = matrixRef.ReplaceAllStringFunc(s, func(m string) string {
 		key := matrixRef.FindStringSubmatch(m)[1]
-		if v, ok := r.leg.Matrix[key]; ok {
+		if v, ok := r.leg.Matrix[key]; ok && !slices.Contains(r.leg.Computed, key) && !slices.Contains(r.leg.Computed, "*") {
 			return fmt.Sprint(v)
 		}
 		return "$EXPR"
@@ -206,6 +332,14 @@ var silent = map[string]bool{
 	"actions/cache/restore": true, "actions/cache/save": true,
 }
 
+// installsNothing are the common actions that are not read either, and are
+// known to put no tool of latem's list anywhere.
+var installsNothing = map[string]bool{
+	"swatinem/rust-cache": true, "golangci/golangci-lint-action": true, "codecov/codecov-action": true,
+	"softprops/action-gh-release": true, "actions/labeler": true, "actions/configure-pages": true,
+	"actions/upload-pages-artifact": true, "actions/attest-build-provenance": true, "github/codeql-action/upload-sarif": true,
+}
+
 func (r *reader) action(file, where string, st workflow.Step, depth int) {
 	uses := st.Uses
 	ev := Evidence{File: file, Where: where, Snippet: "uses: " + uses}
@@ -238,6 +372,7 @@ func (r *reader) action(file, where string, st workflow.Step, depth int) {
 			r.c.add(Requirement{Key: Bundler, Strength: Invoked, ProvidedBy: name, Evidence: ev})
 		}
 		r.c.add(q)
+		r.bring(p.key)
 		return
 	}
 	switch {
@@ -249,30 +384,40 @@ func (r *reader) action(file, where string, st workflow.Step, depth int) {
 		}
 		r.c.add(q)
 	case name == "reactivecircus/android-emulator-runner":
-		r.c.add(Requirement{Key: AndroidEmulator, Strength: Invoked, Evidence: ev})
-		r.c.add(Requirement{Key: AndroidSDK, Strength: Invoked, Version: input("api-level"), Evidence: ev})
+		// It brings what it lacks of the SDK itself.
+		r.add(Requirement{Key: AndroidEmulator, Strength: Invoked, Evidence: ev}, Perhaps)
+		level := input("api-level")
+		if strings.Contains(level, "$") {
+			level = ""
+		}
+		r.add(Requirement{Key: AndroidSDK, Strength: Invoked, Version: level, Evidence: ev}, Perhaps)
+		r.bring(AndroidSDK, AndroidEmulator)
 		r.script(input("script"), file, where, "", 0)
 	case strings.HasPrefix(name, "docker/"):
-		r.c.add(Requirement{Key: DockerDaemon, Strength: Invoked, Evidence: ev})
+		r.add(Requirement{Key: DockerDaemon, Strength: Invoked, Evidence: ev}, Called)
 	case name == "cloudflare/wrangler-action":
-		r.c.add(Requirement{Key: Node, Strength: Invoked, Evidence: ev})
+		r.add(Requirement{Key: Node, Strength: Invoked, Evidence: ev}, Used)
 		cmd := input("command")
 		if cmd == "" {
 			cmd = "deploy"
 		}
 		r.wrangler(append([]string{"wrangler"}, strings.Fields(cmd)...), input("workingDirectory"), ev)
 	case name == "expo/expo-github-action":
-		r.c.add(Requirement{Key: Node, Strength: Invoked, Evidence: ev})
+		r.add(Requirement{Key: Node, Strength: Invoked, Evidence: ev}, Used)
 	default:
-		r.c.unknown = append(r.c.unknown, Evidence{File: file, Where: where,
+		had := r.brought[anything]
+		r.unread(Evidence{File: file, Where: where,
 			Snippet: "uses: " + uses + " — a remote action, whose contents are not read here"})
+		if installsNothing[name] && !had {
+			delete(r.brought, anything)
+		}
 	}
 }
 
 func (r *reader) localAction(file, where, uses string, depth int) {
 	dir := path.Clean(strings.TrimPrefix(uses, "./"))
 	if depth >= maxActionDepth || !fs.ValidPath(dir) {
-		r.c.unknown = append(r.c.unknown, Evidence{File: file, Where: where, Snippet: "uses: " + uses})
+		r.unread(Evidence{File: file, Where: where, Snippet: "uses: " + uses})
 		return
 	}
 	for _, name := range []string{"action.yml", "action.yaml"} {
@@ -292,12 +437,13 @@ func (r *reader) localAction(file, where, uses string, depth int) {
 			r.c.add(Requirement{Key: Container, Strength: Invoked,
 				Evidence: Evidence{File: file, Where: where, Snippet: "uses: " + uses + " (a Docker action)"}})
 		default:
-			r.c.add(Requirement{Key: Node, Strength: Invoked,
-				Evidence: Evidence{File: file, Where: where, Snippet: "uses: " + uses + " (a JavaScript action)"}})
+			r.add(Requirement{Key: Node, Strength: Invoked,
+				Evidence: Evidence{File: file, Where: where, Snippet: "uses: " + uses + " (a JavaScript action)"}}, Called)
+			r.bring(anything) // what it does is not read
 		}
 		return
 	}
-	r.c.unknown = append(r.c.unknown, Evidence{File: file, Where: where,
+	r.unread(Evidence{File: file, Where: where,
 		Snippet: "uses: " + uses + " — no action.yml there"})
 }
 
@@ -306,7 +452,14 @@ func (r *reader) localAction(file, where, uses string, depth int) {
 // script reads the commands a shell script runs. file and where name it for
 // evidence; wd is the directory it runs in, relative to the repository.
 func (r *reader) script(text, file, where, wd string, depth int) {
+	outer := r.perhaps
+	defer func() { r.perhaps = outer }()
 	for _, c := range commands(text) {
+		if c.finds {
+			r.bring(anything)
+			continue
+		}
+		r.perhaps = outer || c.perhaps
 		ev := Evidence{File: file, Where: where, Snippet: c.text}
 		if where == "" {
 			ev = Evidence{File: file, Line: c.line, Snippet: c.text}
@@ -329,17 +482,24 @@ func (r *reader) command(c command, ev Evidence, wd string, depth int) {
 			provider = w
 		}
 	}
-	add := func(key string) {
-		r.c.add(Requirement{Key: key, Strength: Invoked, ProvidedBy: provider, Evidence: ev})
+	words := c.words
+	name := path.Base(words[0])
+	args := words[1:]
+	need := func(key string, sure Certainty) {
+		if strings.Contains(words[0], "/") && name != "gradlew" {
+			sure = Perhaps // that copy of it, wherever a step finds another
+		}
+		r.add(Requirement{Key: key, Strength: Invoked, ProvidedBy: provider, Evidence: ev}, sure)
 	}
+	add := func(key string) { need(key, Used) }
+	// call is for the commands that are the tool's own.
+	call := func(key string) { need(key, Called) }
+	defer r.bring(broughtBy(c)...)
 	if dd := c.env["DEVELOPER_DIR"]; dd != "" {
 		if v := xcodeVersionIn(dd); v != "" {
 			r.c.add(Requirement{Key: Xcode, Version: v, Strength: Invoked, VersionStrength: Declared, Evidence: ev})
 		}
 	}
-	words := c.words
-	name := path.Base(words[0])
-	args := words[1:]
 	switch name {
 	case "xcodebuild":
 		add(Xcode)
@@ -349,7 +509,7 @@ func (r *reader) command(c command, ev Evidence, wd string, depth int) {
 		if tool := firstNonFlag(args); tool != "" {
 			switch tool {
 			case "simctl":
-				add(IOSSimulator)
+				call(IOSSimulator)
 			case "notarytool", "stapler":
 				add(Notarize)
 			}
@@ -364,7 +524,7 @@ func (r *reader) command(c command, ev Evidence, wd string, depth int) {
 			}
 		}
 	case "simctl":
-		add(IOSSimulator)
+		call(IOSSimulator)
 	case "codesign":
 		add(Codesign)
 	case "security":
@@ -377,33 +537,35 @@ func (r *reader) command(c command, ev Evidence, wd string, depth int) {
 	case "swift":
 		add(Swift)
 	case "xcodegen":
-		add(XcodeGen)
+		call(XcodeGen)
 	case "pod":
-		add(CocoaPods)
+		call(CocoaPods)
 	case "fastlane":
-		add(Fastlane)
+		call(Fastlane)
 		add(Ruby)
 	case "bundle":
 		add(Bundler)
-		add(Ruby)
+		call(Ruby)
 	case "gem", "ruby":
-		add(Ruby)
+		call(Ruby)
 	case "gradlew", "gradle":
 		add(Gradle)
-		add(JDK)
+		call(JDK)
 		r.gradle = true
 		for _, a := range args {
 			if strings.Contains(a, "assemble") || strings.Contains(a, "bundle") || strings.Contains(a, "AndroidTest") {
 				add(AndroidSDK)
 			}
 		}
-	case "sdkmanager", "avdmanager", "adb", "aapt", "aapt2", "apksigner", "zipalign", "bundletool":
+	case "sdkmanager", "avdmanager", "adb", "aapt", "aapt2", "apksigner", "zipalign":
+		call(AndroidSDK)
+	case "bundletool":
 		add(AndroidSDK)
 	case "emulator":
-		add(AndroidEmulator)
-		add(AndroidSDK)
+		call(AndroidEmulator)
+		call(AndroidSDK)
 	case "java", "javac", "keytool", "jarsigner":
-		add(JDK)
+		call(JDK)
 	case "expo":
 		r.expo(args, ev)
 	case "eas", "eas-cli":
@@ -417,17 +579,29 @@ func (r *reader) command(c command, ev Evidence, wd string, depth int) {
 	case "wrangler":
 		add(Node)
 		r.wrangler(words, wd, ev)
-	case "node", "npm", "npx", "pnpm", "yarn", "corepack":
+	case "node", "npm", "npx":
+		call(Node)
+		r.packageScript(name, args, wd, depth)
+	case "pnpm", "yarn", "corepack":
 		add(Node)
 		r.packageScript(name, args, wd, depth)
 	case "bun":
-		add(Bun)
+		call(Bun)
 		r.packageScript(name, args, wd, depth)
 	case "go", "gofmt":
-		add(Go)
-	case "python", "python3", "pip", "pip3", "pipx", "uv", "poetry":
+		call(Go)
+	case "python3", "pip3":
+		call(Python)
+	case "python", "pip", "pipx", "uv", "poetry":
 		add(Python)
-	case "cargo", "rustc", "rustup":
+	case "cargo", "rustc":
+		if len(args) > 0 && strings.HasPrefix(args[0], "+") {
+			add(Rust)
+			r.bring(Rust) // +nightly is rustup's, which fetches it
+		} else {
+			call(Rust)
+		}
+	case "rustup":
 		add(Rust)
 	case "playwright":
 		if slices.Contains(args, "install") {
@@ -441,7 +615,7 @@ func (r *reader) command(c command, ev Evidence, wd string, depth int) {
 	case "apt-get", "apt", "dpkg":
 		add(Apt)
 	case "eval":
-		r.c.unknown = append(r.c.unknown, Evidence{File: ev.File, Line: ev.Line, Where: ev.Where,
+		r.unread(Evidence{File: ev.File, Line: ev.Line, Where: ev.Where,
 			Snippet: ev.Snippet + " — eval runs text read at run time"})
 	case "bash", "sh", "zsh", "source", ".":
 		// A script's own `bash -c '…'`: its text is the script. Nothing here
@@ -454,6 +628,11 @@ func (r *reader) command(c command, ev Evidence, wd string, depth int) {
 		}
 		if s := firstNonFlag(args); s != "" {
 			r.follow(s, wd, ev, depth)
+			if strings.HasPrefix(s, "/") {
+				r.bring(anything)
+			}
+		} else {
+			r.bring(anything) // what is piped in: curl … | sh
 		}
 	default:
 		if strings.Contains(words[0], "/") || strings.HasSuffix(words[0], ".sh") {
@@ -474,18 +653,18 @@ func (r *reader) command(c command, ev Evidence, wd string, depth int) {
 	switch {
 	case slices.Contains(c.wrappers, "bundle exec"):
 		add(Bundler)
-		add(Ruby)
+		call(Ruby)
 	case slices.Contains(c.wrappers, "bunx") || slices.Contains(c.wrappers, "bun x"):
-		add(Bun)
+		call(Bun)
 	case slices.Contains(c.wrappers, "npx"):
-		add(Node)
+		call(Node)
 	}
 }
 
 var versionWord = regexp.MustCompile(`^[0-9]+(\.[0-9]+)*$`)
 
 func (r *reader) xcodebuild(args []string, ev Evidence) {
-	add := func(key string) { r.c.add(Requirement{Key: key, Strength: Invoked, Evidence: ev}) }
+	add := func(key string) { r.add(Requirement{Key: key, Strength: Invoked, Evidence: ev}, Called) }
 	test := slices.Contains(args, "test") || slices.Contains(args, "test-without-building")
 	for i, a := range args {
 		if i+1 >= len(args) {
@@ -521,7 +700,7 @@ func (r *reader) xcodebuild(args []string, ev Evidence) {
 }
 
 func (r *reader) expo(args []string, ev Evidence) {
-	r.c.add(Requirement{Key: Node, Strength: Invoked, Evidence: ev})
+	r.add(Requirement{Key: Node, Strength: Invoked, Evidence: ev}, Used)
 	switch sub := firstNonFlag(args); sub {
 	case "prebuild":
 		r.nativeBuild(flagValue(args, "--platform", "-p"), ev)
@@ -535,7 +714,7 @@ func (r *reader) expo(args []string, ev Evidence) {
 // nativeBuild is a React Native build done on this machine, for platform —
 // ios, android, or both when it is all or not said.
 func (r *reader) nativeBuild(platform string, ev Evidence) {
-	add := func(key string) { r.c.add(Requirement{Key: key, Strength: Invoked, Evidence: ev}) }
+	add := func(key string) { r.add(Requirement{Key: key, Strength: Invoked, Evidence: ev}, Used) }
 	if platform == "" || platform == "all" || platform == "ios" {
 		add(Xcode)
 		add(IOSSDK)
@@ -685,7 +864,7 @@ func (r *reader) follow(p, wd string, ev Evidence, depth int) {
 		p = strings.TrimPrefix(p, prefix)
 	}
 	if strings.ContainsAny(p, "$*?") {
-		r.c.unknown = append(r.c.unknown, Evidence{File: ev.File, Line: ev.Line, Where: ev.Where,
+		r.unread(Evidence{File: ev.File, Line: ev.Line, Where: ev.Where,
 			Snippet: ev.Snippet + " — a script named at run time"})
 		return
 	}
@@ -694,7 +873,7 @@ func (r *reader) follow(p, wd string, ev Evidence, depth int) {
 		return // a system command by path
 	}
 	if depth >= maxScriptDepth || r.files >= maxScriptFiles {
-		r.c.unknown = append(r.c.unknown, Evidence{File: ev.File, Line: ev.Line, Where: ev.Where,
+		r.unread(Evidence{File: ev.File, Line: ev.Line, Where: ev.Where,
 			Snippet: ev.Snippet + " — not followed: too deep or too many scripts"})
 		return
 	}
@@ -710,13 +889,22 @@ func (r *reader) follow(p, wd string, ev Evidence, depth int) {
 		}
 	}
 	if err != nil {
-		r.c.unknown = append(r.c.unknown, Evidence{File: ev.File, Line: ev.Line, Where: ev.Where,
+		r.unread(Evidence{File: ev.File, Line: ev.Line, Where: ev.Where,
 			Snippet: ev.Snippet + " — " + full + " is not in the repository"})
 		return
 	}
 	r.files++
+	outer := r.perhaps
+	defer func() { r.perhaps = outer }()
+	// Another language's file is read for the commands in it all the same,
+	// and none of them is sure.
+	if first, _, _ := strings.Cut(string(data), "\n"); strings.HasPrefix(first, "#!") && !shellLine.MatchString(first) {
+		r.perhaps = true
+	}
 	r.script(string(data), full, "", path.Dir(full), depth+1)
 }
+
+var shellLine = regexp.MustCompile(`\b(ba|z|da|k)?sh\b`)
 
 func readCapped(fsys fs.FS, p string) ([]byte, error) {
 	if fsys == nil {

@@ -27,6 +27,7 @@
 //  15. secret names      ┘   then secrets.ResolveAll for the values
 //  16. concurrency group     queued — wait, do not fail
 //  17. runner disk floor
+//     17a. install what the commit needs and the machine lacks (A128)
 //  18. cache acquire
 //  19. execute
 //

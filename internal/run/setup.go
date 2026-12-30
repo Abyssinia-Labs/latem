@@ -6,6 +6,7 @@ import (
 
 	"github.com/Abyssinia-Labs/latem/internal/install"
 	"github.com/Abyssinia-Labs/latem/internal/store"
+	"github.com/Abyssinia-Labs/latem/internal/system"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
@@ -22,6 +23,9 @@ type SetupRuns struct {
 	// it counts.
 	Allowed func(ctx context.Context) error
 	Start   func(ctx context.Context, runID, tool string) error
+	// Probe is what the machine has at this moment. Nil leaves what the agent
+	// last saw.
+	Probe func(ctx context.Context) system.Toolchains
 	// Done is told when the machine may have changed.
 	Done func()
 }
@@ -73,6 +77,17 @@ func (x *execution) driveSetup(ctx context.Context) Result {
 				return err
 			}
 			return s.Start(ctx, x.run.ID, tool)
+		},
+		// What a setup brought, or could not, is what the next job goes by.
+		Ended: func(o install.Outcome) {
+			switch o.Result {
+			case protocol.ToolInstalled, protocol.ToolPresent:
+				x.remember(ctx, o.Name, false)
+			case protocol.ToolFailed:
+				if ctx.Err() == nil {
+					x.remember(ctx, o.Name, true)
+				}
+			}
 		},
 		Out:  out.pw,
 		Note: x.note,

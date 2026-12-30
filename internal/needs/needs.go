@@ -114,7 +114,25 @@ type Requirement struct {
 	// machine but what the action needs.
 	ProvidedBy string   `json:"provided_by,omitempty"`
 	Evidence   Evidence `json:"evidence"`
+	// Sure is how sure it is that a step gets to the thing with only the
+	// machine to give it. It is what a job's own install goes by (A128) and
+	// explains nothing, so no control plane is told of it.
+	Sure Certainty `json:"-"`
 }
+
+// Certainty is how sure the reading is that a step of the job uses a thing,
+// and finds what the machine has of it.
+type Certainty int
+
+const (
+	// Perhaps: only a step or a line that may be skipped uses it, or something
+	// before it in the job may have brought it. The zero value.
+	Perhaps Certainty = iota
+	// Used: a step that runs uses it, by a command that needs it: pnpm and Node.
+	Used
+	// Called: such a step runs one of its own commands: node, npm.
+	Called
+)
 
 const pnpmAction = "pnpm/action-setup"
 
@@ -180,6 +198,7 @@ func (c *collector) add(q Requirement) {
 	if old.ProvidedBy == "" || old.ProvidedBy == pnpmAction && q.ByAction() {
 		old.ProvidedBy = q.ProvidedBy
 	}
+	old.Sure = max(old.Sure, q.Sure)
 	c.reqs[q.Key] = old
 }
 

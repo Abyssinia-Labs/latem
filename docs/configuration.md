@@ -139,7 +139,9 @@ names it. `latem run --changes`, typed by a person, needs no line: running it is
 the approval, as with `latem try`.
 
 **`install_tools = true` under `[agent]` lets latem.dev have tools installed on this
-machine** (A124): by name, from latem's own list, and nothing else. Leave it to
+machine** (A124): by name, from latem's own list, and nothing else. It also lets a
+job on a branch or tag in `allowed_refs` have a tool that its commit needs installed before
+its first step ([Jobs](jobs.md#a-tool-the-machine-lacks)), and never a pull request's. Leave it to
 `latem setup apply install-tools`, which says what you agree to and asks
 ([Commands](commands.md#latem-setup-apply-install-tools-let-latemdev-install-tools-here)).
 It is off without the line, and read from the file before every install, so it

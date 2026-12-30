@@ -28,25 +28,131 @@ type command struct {
 	env      map[string]string // NAME=value written before it, or exported earlier
 	line     int               // 1-based, in the script it came from
 	text     string            // that line, trimmed, for evidence
+	// perhaps: it may not run, or may fail and the script go on.
+	perhaps bool
+	// finds: no command, but a line after which commands are looked for
+	// somewhere else: a PATH that is set, or written to $GITHUB_PATH.
+	finds bool
 }
 
 // commands lists the simple commands in script, in order.
 func commands(script string) []command {
 	var out []command
 	exported := map[string]string{}
+	var f flow
 	for _, ll := range logicalLines(script) {
+		f.line(ll.text)
 		for _, piece := range liftSubstitutions(ll.text, 0) {
 			for _, words := range splitCommands(piece) {
+				perhaps := f.command(words)
 				c, ok := simplify(words, exported)
 				if !ok {
 					continue
 				}
-				c.line, c.text = ll.line, trimmed(ll.first)
+				c.line, c.text, c.perhaps = ll.line, trimmed(ll.first), perhaps
 				out = append(out, c)
 			}
 		}
+		if setsPath.MatchString(ll.text) {
+			out = append(out, command{finds: true, line: ll.line, text: trimmed(ll.first)})
+		}
 	}
 	return out
+}
+
+// setsPath is a line that changes where commands are found.
+var setsPath = regexp.MustCompile(`(^|[\s;&|"'({])(PATH=|GITHUB_PATH\b)|\$\{?GITHUB_PATH\b`)
+
+// flow follows which lines of a script are sure to run, and to end it when
+// they fail. Like the rest of this file it is no parser: what it cannot place
+// is a line that may not run.
+type flow struct {
+	// depth is how many if, case and loops are open, and function whether a
+	// function's body is.
+	depth    int
+	function bool
+	// rest: an earlier line may have ended the script, or told it to go on
+	// after a failure.
+	rest bool
+	// this: the line at hand has an operator or a question that leaves what
+	// follows in doubt.
+	this bool
+}
+
+var (
+	functionStart = regexp.MustCompile(`^\s*(function\s+[\w:-]+|[\w:-]+\s*\(\s*\))`)
+	orElse        = regexp.MustCompile(`\|\||(^|[^&>])&($|[^&>])`)
+	question      = regexp.MustCompile(`(^|&&|;)\s*(!\s|\[|test\s|command\s+-[vV]\s|which\s|type\s|hash\s)`)
+)
+
+func (f *flow) line(text string) {
+	bare := unquoted(text)
+	if f.function && strings.HasPrefix(text, "}") {
+		f.function = false
+	}
+	if functionStart.MatchString(bare) {
+		f.function = !strings.HasSuffix(strings.TrimSpace(bare), "}")
+		f.this = true
+		return
+	}
+	f.this = orElse.MatchString(bare) || strings.Contains(bare, "&&") && question.MatchString(bare)
+	if strings.Contains(bare, "set +e") {
+		f.rest = true
+	}
+}
+
+// command places one simple command, as split and not yet simplified.
+func (f *flow) command(words []string) (perhaps bool) {
+	perhaps = f.depth > 0 || f.function || f.rest || f.this
+	for _, w := range words {
+		switch w {
+		case "if", "case", "while", "until", "for", "select":
+			f.depth++
+			perhaps = true
+			if w == "case" || w == "for" || w == "select" {
+				return perhaps
+			}
+			continue
+		case "fi", "esac", "done":
+			f.depth = max(f.depth-1, 0)
+			continue
+		case "exit", "return", "exec":
+			// One that says it failed ends the job with it.
+			failed := w != "exec" && len(words) > 1 && words[len(words)-1] != "0" && !strings.HasPrefix(words[len(words)-1], "$")
+			f.rest = f.rest || !failed
+		}
+		if !keywords[w] {
+			break
+		}
+	}
+	return perhaps
+}
+
+// unquoted is text without what stands in quotes.
+func unquoted(text string) string {
+	var out strings.Builder
+	var quote byte
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch {
+		case quote != 0:
+			if c == '\\' && quote == '"' {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		case c == '\\':
+			i++
+			continue
+		case c == '\'' || c == '"':
+			quote = c
+			out.WriteByte('Q')
+			continue
+		}
+		out.WriteByte(c)
+	}
+	return out.String()
 }
 
 type logicalLine struct {

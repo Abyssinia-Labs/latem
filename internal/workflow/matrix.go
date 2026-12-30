@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sort"
@@ -537,4 +538,48 @@ func MatrixLegs(w *Workflow, job string, sc expr.Scope) ([]json.RawMessage, erro
 		out = append(out, m)
 	}
 	return out, nil
+}
+
+// ComputedMatrix are the keys of a job's matrix that an expression gives a
+// value: an input's, a variable's, the event's. What the file says as itself
+// is not among them. "*" is all of them, for a matrix that is an expression.
+func ComputedMatrix(w *Workflow, job string) []string {
+	j := w.Jobs[job]
+	if j == nil || len(j.Strategy) == 0 {
+		return nil
+	}
+	var raw struct {
+		Matrix json.RawMessage `json:"matrix"`
+	}
+	if json.Unmarshal(j.Strategy, &raw) != nil || len(raw.Matrix) == 0 {
+		return nil
+	}
+	var keys map[string]json.RawMessage
+	if json.Unmarshal(raw.Matrix, &keys) != nil {
+		return []string{"*"}
+	}
+	computed := map[string]bool{}
+	for k, v := range keys {
+		if !expr.Has(string(v)) {
+			continue
+		}
+		switch k {
+		case "exclude":
+		case "include":
+			var entries []map[string]json.RawMessage
+			if json.Unmarshal(v, &entries) != nil {
+				return []string{"*"}
+			}
+			for _, e := range entries {
+				for name, value := range e {
+					if expr.Has(string(value)) {
+						computed[name] = true
+					}
+				}
+			}
+		default:
+			computed[k] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(computed))
 }

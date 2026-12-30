@@ -21,7 +21,7 @@ import (
 )
 
 // Installs nobody at this machine typed (A124): the agent runs them for a
-// control plane's `setup`. The tools, the commands and the check at the end
+// control plane's `setup`, or before a job's first step (A128). The tools, the commands and the check at the end
 // are those of `latem setup apply`. What differs is here: nothing is written
 // to config.toml, the installer gets an environment made for it, no version
 // its owner has may move, and every install asks for leave first.
@@ -44,6 +44,10 @@ type unasked struct {
 	lock *install.Lock
 	// begun: the tool at hand has been given leave.
 	begun bool
+	// asked: Request.Held has been asked about it.
+	asked bool
+	// busy: another install never let it have its turn.
+	busy bool
 	// stop is why no tool after this one is tried.
 	stop error
 	// before is what a step found of the list before the last install.
@@ -73,7 +77,13 @@ func unaskedInstaller(deps toolchainDeps) install.Func {
 		t := &toolSetup{deps: deps, out: req.Out, unasked: u}
 		defer t.close()
 		var out []protocol.ToolResult
-		t.finished = func(r toolOutcome) { out = append(out, u.result(r)) }
+		t.finished = func(r toolOutcome) {
+			res := u.result(r)
+			out = append(out, res)
+			if req.Ended != nil {
+				req.Ended(install.Outcome{ToolResult: res, Why: r.why, Todo: todoLines(r.todo), Busy: u.busy})
+			}
+		}
 		for _, c := range choices {
 			u.one(ctx, t, c)
 		}
@@ -83,6 +93,9 @@ func unaskedInstaller(deps toolchainDeps) install.Func {
 
 // one sets up one tool, in its own time, and looks at the others after it.
 func (u *unasked) one(ctx context.Context, t *toolSetup, c tools.Choice) {
+	if u.req.Begins != nil {
+		u.req.Begins(c.Name())
+	}
 	skip := func(why error) {
 		r := toolOutcome{choice: c}.skipped("%v", why)
 		t.done = append(t.done, r)
@@ -100,7 +113,7 @@ func (u *unasked) one(ctx context.Context, t *toolSetup, c tools.Choice) {
 	}
 	toolCtx, cancel := context.WithTimeout(ctx, unaskedToolTime)
 	defer cancel()
-	t.ctx, u.begun = toolCtx, false
+	t.ctx, u.begun, u.asked, u.busy = toolCtx, false, false, false
 	defer func() {
 		u.lock.Release()
 		u.lock = nil
@@ -145,6 +158,7 @@ func (u *unasked) hold(ctx context.Context, paths config.Paths) (waited bool, er
 	if u.lock != nil {
 		return false, nil
 	}
+	all := ctx
 	if u.req.LockWait > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, u.req.LockWait)
@@ -154,7 +168,28 @@ func (u *unasked) hold(ctx context.Context, paths config.Paths) (waited bool, er
 		waited = true
 		u.req.Note("waiting for another install on this machine to finish")
 	})
+	if errors.Is(err, install.ErrBusy) && all.Err() == nil {
+		u.busy, err = true, fmt.Errorf("another install on this machine has not finished in %d minutes", int(u.req.LockWait.Minutes()))
+	}
 	return waited, err
+}
+
+// held asks whoever wants the tool to look once more, now that nobody else
+// installs anything. It reports what the tool came to when that settles it.
+func (u *unasked) held(t *toolSetup, r *toolOutcome) (toolOutcome, bool) {
+	if u.req.Held == nil || u.asked {
+		return toolOutcome{}, false
+	}
+	u.asked = true
+	switch err := u.req.Held(t.ctx, r.choice.Name()); {
+	case err == nil:
+		return toolOutcome{}, false
+	case errors.Is(err, install.ErrHere):
+		r.state = toolReady
+		return *r, true
+	default:
+		return r.skipped("%v", err), true
+	}
 }
 
 // begin asks for leave to start the tool at hand, once, and remembers what
@@ -312,19 +347,23 @@ func (u *unasked) exact(t *toolSetup, r toolOutcome, p place) toolOutcome {
 	store := t.deps.store(p.cfg.Paths)
 	// A line may have moved on, which only its maker can say.
 	exact, here := store.Copy(c)
-	if !here || c.Line() {
+	if !here || c.Line() || !store.HasTargets(exact, u.req.Targets[c.Tool.Name]) {
 		if _, err := u.hold(t.ctx, p.cfg.Paths); err != nil {
 			return r.skipped("%v", err)
 		}
+		if r, done := u.held(t, &r); done {
+			return r
+		}
 		exact, here = store.Copy(c)
 	}
+	targets := u.req.Targets[c.Tool.Name]
 	if c.Line() {
 		var err error
 		if exact, here, err = store.Due(t.ctx, c); err != nil {
 			return r.failed("%v", err)
 		}
 	}
-	if !here {
+	if whole := here && store.HasTargets(exact, targets); !whole {
 		if have := store.Versions(c.Tool); len(have) >= maxExactVersions && !slices.ContainsFunc(have, func(h tools.Choice) bool { return h.Version == exact.Version }) {
 			var names []string
 			for _, h := range have {
@@ -338,7 +377,7 @@ func (u *unasked) exact(t *toolSetup, r toolOutcome, p place) toolOutcome {
 			u.stop = err
 			return r.skipped("%v", err)
 		}
-		fetched, err := store.Install(t.ctx, t.out, c, toolstore.Extra{})
+		fetched, err := store.Install(t.ctx, t.out, c, toolstore.Extra{Targets: targets})
 		if err != nil {
 			return r.failed("%v", err)
 		}

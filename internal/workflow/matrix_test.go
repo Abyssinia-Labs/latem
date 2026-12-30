@@ -61,6 +61,27 @@ func TestMatrixIncludeAsGitHubDocumentsIt(t *testing.T) {
 
 // exclude removes every combination matching all of an entry's keys, before
 // include sees them; a key the matrix does not have is the file's mistake.
+// The keys of a matrix that an expression gives a value are named, so that
+// nothing takes an input's for the commit's own (A128).
+func TestComputedMatrix(t *testing.T) {
+	for matrix, want := range map[string][]string{
+		"{go: ['1.26', '1.27'], os: [linux]}":                             nil,
+		"{go: ['${{ inputs.go }}'], os: [linux]}":                         {"go"},
+		"{go: '${{ fromJSON(inputs.go) }}', os: [linux]}":                 {"go"},
+		"{os: [linux], include: [{os: linux, go: '${{ inputs.go }}'}]}":   {"go"},
+		"{os: [linux], include: '${{ fromJSON(needs.a.outputs.legs) }}'}": {"*"},
+		"'${{ fromJSON(needs.a.outputs.legs) }}'":                         {"*"},
+	} {
+		w := parse(t, "jobs:\n  b:\n    runs-on: [linux]\n    strategy:\n      matrix: "+matrix+"\n    steps: [{run: x}]\n")
+		if got := ComputedMatrix(w, "b"); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", matrix, got, want)
+		}
+	}
+	if got := ComputedMatrix(parse(t, "jobs:\n  b:\n    runs-on: [linux]\n    steps: [{run: x}]\n"), "b"); got != nil {
+		t.Errorf("no matrix: %q", got)
+	}
+}
+
 func TestMatrixExclude(t *testing.T) {
 	got := legsOf(t, `        os: [linux, macos]
         node: [20, 22]

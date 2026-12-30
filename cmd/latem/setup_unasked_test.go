@@ -41,6 +41,10 @@ type asked struct {
 	allowed func() error
 	start   func(tool string) error
 	wait    time.Duration
+	// A job's own questions (A128): nil for a setup's.
+	held    func(tool string) error
+	targets map[string][]string
+	told    []string
 }
 
 func newAsked(t *testing.T) *asked {
@@ -87,7 +91,18 @@ func (a *asked) ask(ctx context.Context, names ...string) ([]string, error) {
 			a.begun = append(a.begun, tool)
 			return nil
 		},
-		LockWait: a.wait, Out: &a.printed,
+		LockWait: a.wait, Out: &a.printed, Targets: a.targets,
+		Held: func(_ context.Context, tool string) error {
+			a.told = append(a.told, "held "+tool)
+			if a.held == nil {
+				return nil
+			}
+			return a.held(tool)
+		},
+		Begins: func(tool string) { a.told = append(a.told, "begins "+tool) },
+		Ended: func(o install.Outcome) {
+			a.told = append(a.told, fmt.Sprintf("ended %s %s busy=%v %q %q", o.Name, o.Result, o.Busy, o.Why, o.Todo))
+		},
 		Note: func(format string, args ...any) { fmt.Fprintf(&a.log, format+"\n", args...) },
 	})
 	if after := readConfigFile(a.t, a.dir); after != before {
@@ -411,6 +426,58 @@ func TestUnasked_WaitsForAnotherInstall(t *testing.T) {
 	a.want(got, err, "bun not_tried")
 	if len(a.installs) != 1 {
 		t.Errorf("ran %q", a.installs)
+	}
+}
+
+// Whoever wants a tool for a job looks once more with the lock held, and is
+// told of each tool before and after it (A128).
+func TestUnasked_AsksOnceTheLockIsHeld(t *testing.T) {
+	a := newAsked(t)
+	path := config.DerivePaths(a.dir).InstallLock
+	a.held = func(tool string) error {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if l, err := install.Acquire(ctx, path, nil); err == nil {
+			l.Release()
+			t.Errorf("asked about %s without the lock", tool)
+		}
+		return map[string]error{"bun": errors.New("it failed an hour ago"), "node": install.ErrHere}[tool]
+	}
+	got, err := a.ask(t.Context(), "go", "bun", "node", "xcodegen")
+	a.want(got, err, "node present", "bun not_tried", "go installed 1.27.5", "xcodegen installed 2.44.1")
+	if len(a.installs) != 2 || slices.Contains(a.begun, "bun") || slices.Contains(a.begun, "node") {
+		t.Errorf("started %q and ran %q", a.begun, a.installs)
+	}
+	for _, want := range []string{`ended bun not_tried busy=false "it failed an hour ago" []`, `ended node present busy=false "" []`, `ended go installed busy=false "" []`} {
+		if !slices.Contains(a.told, want) {
+			t.Errorf("told %q, not %q", a.told, want)
+		}
+	}
+	for _, tool := range []string{"go", "bun", "node", "xcodegen"} {
+		i := slices.Index(a.told, "begins "+tool)
+		if i < 0 || i+1 >= len(a.told) || a.told[i+1] != "held "+tool || !strings.HasPrefix(a.told[i+2], "ended "+tool) {
+			t.Errorf("%s: told %q", tool, a.told)
+		}
+	}
+
+	// An exact version is asked about the same way.
+	a = newAsked(t)
+	a.held = func(string) error { return errors.New("no") }
+	got, err = a.ask(t.Context(), "go-1.26.3")
+	a.want(got, err, "go-1.26.3 not_tried")
+
+	// An install that never ends is said as one that is busy.
+	a = newAsked(t)
+	lock, err := install.Acquire(t.Context(), config.DerivePaths(a.dir).InstallLock, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	a.wait = 50 * time.Millisecond
+	got, err = a.ask(t.Context(), "go")
+	a.want(got, err, "go not_tried")
+	if len(a.told) != 2 || !strings.HasPrefix(a.told[1], "ended go not_tried busy=true") {
+		t.Errorf("told %q", a.told)
 	}
 }
 

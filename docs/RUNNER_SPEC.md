@@ -799,6 +799,8 @@ Two gates from draft 01 are split in two here, because each had a cheap conserva
 15. secret resolution           → E_MISSING_SECRET  all declared names resolve non-empty
 16. concurrency group           → queued            wait, do not fail
 17. runner disk headroom        → E_DISK            selected runner's own min_free_gb
+17a. a job's own installs       → goes on           a listed tool the commit needs and a native
+                                                    runner lacks, if its owner allows it (A124)
 18. cache mount prep            → E_CACHE           volume create + flock (§14.3)
 19. execute
 ```
@@ -819,6 +821,8 @@ Draft 02 had this gate park the run instead, and amendment A27 removed that. A r
 If *any* expansion could match, proceed and let gate 8 decide for real against the one that actually exists. The check is sound in the direction that matters: it never lets something through that gate 8 would admit on its own.
 
 **Gate 5 vs gate 17.** The runner is not selected until gate 13, so gate 5 can only enforce the weakest floor across enabled runners. Gate 17 re-checks the selected runner's own `min_free_gb` — the Tart runner's 150 GB is not a sensible bar for admitting a Docker job. Checking twice costs one `statfs` and prevents both a false rejection and a build that dies at 80% with a full disk.
+
+**Gate 17a installs, and refuses nothing** (A124, A128). Where `[agent] install_tools` is on and the runner is native, a tool of latem's list that the job's commit surely needs, and that a step would not find, is installed before the first step, as a step of its own in the run's log. It is decided from what this machine knows and never from what a broker says: the ref it normalized has to be under `refs/heads/` or `refs/tags/` and match `allowed_refs` itself, the commit has to be on that ref, and the run may be neither local nor for a pull request's event. **Nothing is ever installed for a pull request, approved or not.** Where nothing is installed the job runs all the same, and the run says which tool is missing, why, and what a person can type. The one way it ends a job is gate 17's own: installs that leave the runner below `min_free_gb` end it with `E_DISK`.
 
 ---
 
@@ -5676,11 +5680,10 @@ refusing to let the federated identity act as the service account (no
 
 ### Amendment from letting latem.dev ask for a tool by name
 
-> **Built in part.** LAT-54 built the command, the setting and the rules for an install that nobody at
+> **Built.** LAT-54 built the command, the setting and the rules for an install that nobody at
 > the machine asked for; "As built" below says what the design left open. LAT-58 built question 3's choice
 > of a version from a job's commit, and A127 widens which names there are and what a commit can ask for.
-> Question 5, a job's own install (LAT-55), is still a design, and until it is built the body of this
-> document says what ships.
+> LAT-55 built question 5, a job's own install, and A128 says what that left open.
 > Everything said here of Homebrew was read or run on 2026-12-29; "Sources" has the version.
 
 | # | Section | Change | Why |
@@ -6027,7 +6030,7 @@ makes `needs` a gate: A59's reading explains, and an `inferred` need stops no jo
 - **An agent that is killed outright** takes no installer with it. The installer is in a session of its
   own, so it goes on to its end, and the next look says what is there.
 
-**What it changes in the body.** LAT-54 made these edits with the code, but for §10's, which is LAT-55's.
+**What it changes in the body.** LAT-54 made these edits with the code, and LAT-55 made §10's.
 
 - §5 INV-2, its first paragraph and a new one:
 
@@ -6323,3 +6326,64 @@ the command.
 image has, and nothing here reads or changes that. A job's own `PATH`, `$GITHUB_PATH` and setup actions
 still come before all of it (§13.3). Nothing is installed, upgraded or removed by Homebrew for a version. INV-5 is unchanged: the files are
 the pinned commit's, like the workflow is.
+
+### Amendment from a job that installs what it needs
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A128 | §8, §10 gate 17a, A59, A60, A92, A124 question 5, A127, PROTOCOL.md §4.2 | **Before its first step, a job on a native runner gets each tool of latem's list that its commit surely needs and that a step would not find, under A124's seven rules and through the same installer as a `setup`. A need counts only when the job cannot do without it: a line that may not run, may fail, or finds the tool for itself first is none. An install that is refused or fails never stops the job, whose error then names the tool, the reason and the command. After a failure no job tries that tool again for 24 hours. Protocol 2.15 adds `installs` to an update** | LAT-55. A124 said who may install and left open what "needs" and "lacks" mean closely enough to act on, what happens to the job, and how the control plane hears of it |
+
+**Sure is narrower than `invoked`.** A59's strengths were made for a note in a log, where being wrong costs a
+line. Here it costs an install, or a job that ran before and does not now. So a requirement also says how sure
+it is that this job stops without the machine's own:
+
+- *Called*: a line that is sure to run names the tool's own command. Only this gets a tool that is not here at all.
+- *Used*: the job uses it through something else, as `pnpm` uses Node. This is enough for a version the commit
+  asks for (A127), and not for a tool that is missing, because what is used through it may bring its own.
+- *Perhaps*: anything else, and nothing is installed. A step with an `if:` that is not always true, or with
+  `continue-on-error`; what is inside `if`, a loop, a function or a `||`; what follows `command -v`, or an exit that
+  may have come first; a script or a shell latem does not read; a command by a path; and every use after something
+  in the job that may have brought the tool: a setup action, a line that installs it, or one that writes
+  `$GITHUB_PATH` or `PATH`.
+
+`declared` needs go by the same three. What is missing is then asked of the machine at that moment, as a step of
+the job would find it. A shell that does not answer, a function or an alias of that name, or a program that does
+not say its version leaves the answer open, and nothing is installed. macOS's own Ruby counts as there; its
+`python3` without the Command Line Tools does not. Of an Android SDK, only one that is missing altogether counts:
+Gradle fetches a platform itself.
+
+**Which version.** The one A127 would give the job if the machine had it. Without a file that asks, Homebrew's, and
+for a JDK the number the build names, or 17. A version that an input, a variable, the event or another job's
+output gives is not the commit's, also through a matrix or `GOTOOLCHAIN`, and then nothing is installed.
+A JDK from Homebrew is on nobody's `PATH`. So a job that needs one, where a step finds none and
+neither the job nor its runner sets `JAVA_HOME`, gets the machine's own as `JAVA_HOME` and on its `PATH`.
+
+**What becomes of the job.** It runs. A job that passes without the tool passes, as today. One that fails at a step
+keeps the step's code, and its message goes on with what was missing, why it was not installed and the line to
+type. So a pull request's job, where no Go is on the machine, ends as it did before and says why. A version alone is
+never in that message: the job had another to run with (A127). An install that leaves the disk below the runner's
+floor ends the job with `E_DISK`, as gate 17 would have, and a cancel during one cancels it.
+
+**One install for all.** The job asks once more with the lock held, and finds what the job before it installed, or
+that it failed. The failure is a row in `state.db` for each tool, so a restart does not forget it. It ends after 24
+hours, or as soon as a `setup` or a job has the tool: a setup may try at once, and a person who installs it leaves
+nothing to try. A wait that ran out, a limit, a full disk, a cancel and a setting that is off are not failures of the
+tool, and are not remembered.
+
+**In the job's run, and not on its clock.** The run stays `preparing`, and has its place on the runner. Each install
+is a step in its log, `install 1/2: Go` to `install 1/2: Go finished in 38s` or `failed after 38s`, and
+in its result (A92), where a failed one is a forgiven failure. The time it takes is added to the job's
+own. A job's GitHub token is an hour old after an hour all the same.
+
+**What the control plane hears.** `installs` on the `running` update and the terminal one (PROTOCOL.md §4.2):
+the name, what came of it, a reason from a fixed list, and the times. No text of the installer's is in it. It is not
+kept with the run, so one that a restarted agent reports has none. A machine installs for jobs when its
+frames say 2.15 or later and its last heartbeat said `install_tools: true`.
+
+**Found on the way.** The agent wraps each runner's executor, and the wrapper did not pass on A127's question
+of which tools a step finds. A job in a real agent therefore never had the machine's own versions, and its run
+said none. It passes it on now.
+
+**What it does not do.** It installs nothing for a job whose needs are only in what its scripts call and latem does not
+read. It does not choose a machine: a job that needs Go still goes where its labels say. `.ruby-version` and
+`.python-version` install nothing, as latem has no copies of either (A127).

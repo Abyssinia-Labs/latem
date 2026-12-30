@@ -73,6 +73,8 @@ type fakeSource struct {
 	changed []string
 	// rootFiles are the files at the root of every commit, by name (A127).
 	rootFiles map[string]string
+	// files are the commit's in the mirror, nil for the workspace's own.
+	files fs.FS
 }
 
 // setSHA moves the ref, as a force-push does.
@@ -199,6 +201,19 @@ func (m *fakeMirror) RootFiles(_ context.Context, _ string, _ []string, _ int) (
 		out[name] = &fstest.MapFile{Data: []byte(data)}
 	}
 	return out, nil
+}
+
+// Files are the commit's: s.files, or what the last workspace was given.
+func (m *fakeMirror) Files(context.Context, string) (fs.FS, error) {
+	m.src.mu.Lock()
+	defer m.src.mu.Unlock()
+	if m.src.files != nil {
+		return m.src.files, nil
+	}
+	if len(m.src.workspaces) == 0 {
+		return nil, errors.New("no commit")
+	}
+	return os.DirFS(m.src.workspaces[len(m.src.workspaces)-1]), nil
 }
 
 // Resolve is gate 9. It answers with whatever the ref points at *now*, which

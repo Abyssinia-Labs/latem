@@ -32,6 +32,12 @@ func (f *fakeInstaller) install(ctx context.Context, r install.Request) ([]proto
 		out  []protocol.ToolResult
 		stop error
 	)
+	end := func(res protocol.ToolResult) {
+		out = append(out, res)
+		if r.Ended != nil {
+			r.Ended(install.Outcome{ToolResult: res})
+		}
+	}
 	for _, name := range r.Tools {
 		if stop == nil {
 			stop = r.Allowed(ctx)
@@ -40,11 +46,12 @@ func (f *fakeInstaller) install(ctx context.Context, r install.Request) ([]proto
 			stop = r.Start(ctx, name)
 		}
 		if stop != nil {
-			out = append(out, protocol.ToolResult{Name: name, Result: protocol.ToolNotTried})
+			end(protocol.ToolResult{Name: name, Result: protocol.ToolNotTried})
 			continue
 		}
 		f.mu.Lock()
 		f.ran = append(f.ran, name)
+		failed := f.fail[name]
 		f.mu.Unlock()
 		r.Note("installing %s", name)
 		_, _ = r.Out.Write([]byte("installer output for " + name + "\n"))
@@ -53,15 +60,15 @@ func (f *fakeInstaller) install(ctx context.Context, r install.Request) ([]proto
 			case <-f.hold:
 			case <-ctx.Done():
 				stop = ctx.Err()
-				out = append(out, protocol.ToolResult{Name: name, Result: protocol.ToolFailed})
+				end(protocol.ToolResult{Name: name, Result: protocol.ToolFailed})
 				continue
 			}
 		}
-		if f.fail[name] {
-			out = append(out, protocol.ToolResult{Name: name, Result: protocol.ToolFailed})
+		if failed {
+			end(protocol.ToolResult{Name: name, Result: protocol.ToolFailed})
 			continue
 		}
-		out = append(out, protocol.ToolResult{Name: name, Result: protocol.ToolInstalled, Version: "1.27.5"})
+		end(protocol.ToolResult{Name: name, Result: protocol.ToolInstalled, Version: "1.27.5"})
 	}
 	return out, stop
 }
@@ -357,5 +364,27 @@ func TestSetup_InterruptedIsNotRepeated(t *testing.T) {
 	ta.run(t)
 	if r := ta.ended("s_died"); r.State != protocol.StateInterrupted || len(f.names()) != 0 {
 		t.Errorf("ended %s, having installed %q", r.State, f.names())
+	}
+}
+
+// What a setup could not install no job tries for a day, and what it did
+// install ends that (A128).
+func TestSetup_IsWhatTheNextJobGoesBy(t *testing.T) {
+	ta, cp, f := setupAgent(t, configOptions{}, nil)
+	f.mu.Lock()
+	f.fail = map[string]bool{"go": true}
+	f.mu.Unlock()
+	cp.push(t, setupOf("s_one", "go"))
+	ta.ended("s_one")
+	if got, failed, err := ta.db.InstallFailed(t.Context(), "go"); err != nil || !failed || got.RunID != "s_one" {
+		t.Errorf("after a failure: %+v %v %v", got, failed, err)
+	}
+	f.mu.Lock()
+	f.fail = nil
+	f.mu.Unlock()
+	cp.push(t, setupOf("s_two", "go"))
+	ta.ended("s_two")
+	if _, failed, err := ta.db.InstallFailed(t.Context(), "go"); err != nil || failed {
+		t.Errorf("after it was installed: %v %v", failed, err)
 	}
 }

@@ -79,3 +79,45 @@ func (d *DB) InstallsSince(ctx context.Context, since time.Time) ([]time.Time, e
 	}
 	return out, nil
 }
+
+// InstallFailure is when a tool could last not be installed, and in which run.
+type InstallFailure struct {
+	RunID string
+	At    time.Time
+}
+
+// RecordInstallFailure writes down that tool, a name of internal/tools' list,
+// could not be installed, for the jobs that need it next (A128).
+func (d *DB) RecordInstallFailure(ctx context.Context, runID, tool string, at time.Time) error {
+	if _, err := d.db.ExecContext(ctx, `INSERT INTO install_failures (tool, run_id, failed_at) VALUES (?,?,?)
+		ON CONFLICT(tool) DO UPDATE SET run_id = excluded.run_id, failed_at = excluded.failed_at`,
+		tool, runID, toUnix(at)); err != nil {
+		return fmt.Errorf("store: RecordInstallFailure %s: %w", tool, err)
+	}
+	return nil
+}
+
+// ClearInstallFailure forgets that tool failed: it is here now.
+func (d *DB) ClearInstallFailure(ctx context.Context, tool string) error {
+	if _, err := d.db.ExecContext(ctx, `DELETE FROM install_failures WHERE tool = ?`, tool); err != nil {
+		return fmt.Errorf("store: ClearInstallFailure %s: %w", tool, err)
+	}
+	return nil
+}
+
+// InstallFailed is tool's last failure, and false when it has none.
+func (d *DB) InstallFailed(ctx context.Context, tool string) (InstallFailure, bool, error) {
+	var (
+		f  InstallFailure
+		at int64
+	)
+	err := d.db.QueryRowContext(ctx, `SELECT run_id, failed_at FROM install_failures WHERE tool = ?`, tool).Scan(&f.RunID, &at)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return InstallFailure{}, false, nil
+	case err != nil:
+		return InstallFailure{}, false, fmt.Errorf("store: InstallFailed %s: %w", tool, err)
+	}
+	f.At = fromUnix(at)
+	return f, true, nil
+}

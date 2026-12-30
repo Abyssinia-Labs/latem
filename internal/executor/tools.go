@@ -18,7 +18,12 @@ type ToolQuery struct {
 
 // ToolAnswer is what a step finds: the program's path, "" for none, and the
 // first of what it said, "" when it was not run or did not answer.
-type ToolAnswer struct{ Path, Said string }
+type ToolAnswer struct {
+	Path, Said string
+	// Unsure: no path does not mean that there is no such tool. The shell did
+	// not answer, or has a function or an alias of that name.
+	Unsure bool
+}
 
 // ToolAsker is an executor whose steps use the machine's own tools, and which
 // can say what they are at this moment (A127). Only native is one: anywhere

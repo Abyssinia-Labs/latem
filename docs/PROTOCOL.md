@@ -255,7 +255,7 @@ flight at once.
 ### 2.2 `protocol_version`
 
 `encode` sets `f.Version = protocol.Version` unconditionally, so **every frame
-in both directions carries it**. The current value is `"2.14"`.
+in both directions carries it**. The current value is `"2.15"`.
 
 **2.0 (amendment A52)** added the `plan` command and the `plan` frame that
 answers it, the workflow-run fields of `run` (§3.2), `update.outputs` (§4.2),
@@ -382,6 +382,14 @@ so the agent sends either field only to one whose `hello` said 2.14 or later. A
 control plane sends `setup` only to an agent whose frames say 2.14 or later and
 whose last heartbeat said `install_tools: true`. An older agent refuses the frame as
 an unknown command kind, answers nothing, and goes on; nothing is installed.
+
+**2.15 (amendment A128)** added `installs` to an `update` (§4.2): the tools that a
+job's commit needs and its machine lacks, with what came of each before the first
+step. It explains and decides nothing. The agent sends it only to a control plane whose
+`hello` said 2.15 or later, because an older one decodes an update strictly. A
+machine installs for its jobs when its frames say 2.15 or later **and** its last
+heartbeat said `install_tools: true`: a 2.14 agent has the setting and installs
+only for a `setup`.
 
 The agent's own test control plane fails a test if an inbound frame arrives
 without it, so a server that omits it is non-conformant against the suite that
@@ -834,6 +842,43 @@ a file's own text. A `running` that a restarted agent replays (§6)
 is made from the stored run and has no `versions`: they are in the run's log all
 the same. Take an unknown `from` or `tool` as it is, since a newer agent
 has a longer list.
+
+An `installs` entry (2.15, A128). There is one for each tool that the job surely needs
+and that a step would not find, or not in the version the commit asks for. The list is
+on the `running` update and the terminal one of a job on a native runner, and absent
+when nothing was lacking:
+
+| JSON | Type | Notes |
+|---|---|---|
+| `name` | string | The name `latem setup apply` takes: `go`, `jdk-17`, `node-22`, `bun-1.3.3`. |
+| `result` | string | A setup's words. `installed`. `present`: another job had just installed it. `yours`: a person's to install or to finish. `failed`. `not_tried`. |
+| `version` | string, omitted when unknown | What a step finds now, for `installed` and `present`. |
+| `reason` | string | Set for every other `result`, from the table below. |
+| `other` | boolean, omitted when false | The machine has the tool in another version than the commit asks for, so the job had one to run with. Without it, the tool was not there at all. |
+| `started_at`, `finished_at` | RFC 3339, omitted when nothing was tried | The install's own time, a wait for another install included. |
+
+| `reason` | Why it was not installed | What ends that |
+|---|---|---|
+| `pull_request` | The job is a pull request's, or runs for one of its events | Nothing: also not `latem approve` |
+| `ref` | The ref is no branch or tag that this repository's `allowed_refs` names | The person who runs the machine names it there |
+| `local` | A `latem try` or a changes run | Pushing it |
+| `off` | `install_tools` is off on the machine | `latem setup apply install-tools`, typed there |
+| `person` | It needs sudo, a licence, or Homebrew | Its command, typed there |
+| `limit` | 20 installs nobody typed have started there in 24 hours | Time |
+| `disk` | The runner has less free than its floor. The run is `failed` with `E_DISK` | Room on the disk |
+| `busy` | Another install did not end in 30 minutes, or the runner had no place | The next job |
+| `failed_before` | It failed there for an earlier run in the last 24 hours | 24 hours, a `setup` for it, or its command typed there |
+| `failed` | It was tried for this job and failed | As `failed_before` |
+| `cancelled` | The job was cancelled first | |
+
+Read an unknown `reason` as "not installed". A missing tool does not end the job: it runs, and
+when a step fails its `error_code` is the step's own, and `error_message` goes on with the tool,
+the reason and `latem setup apply <name>`. An entry with `other` is never in that message. As
+with `versions`, a transition that a restarted agent replays has no `installs`.
+
+In the run's log each install that was tried is a step of its own, before `step 1/N`, in lines of latem's own
+stream that begin `[latem] install 1/2: Go` and end `[latem] install 1/2: Go finished in 38.2s` or `failed after
+38.2s`. The state is `preparing` meanwhile, for up to 60 minutes for one tool.
 
 A setup's run is `succeeded` when none of its tools is `failed` or `not_tried`, else
 `failed` with `E_INSTALL` or, below the runner's disk floor, `E_DISK`. `cancelled`

@@ -198,6 +198,39 @@ func TestConformance_AgentEmissions(t *testing.T) {
 
 	at := time.Date(2026, 8, 8, 9, 15, 0, 0, time.UTC)
 	fin := at.Add(11 * time.Minute)
+	// A128: what a job lacked, with every way it can come out.
+	if err := b.Report(ctx, "r-installs", protocol.Update{State: protocol.StateRunning, Runner: "mac", Installs: []protocol.JobInstall{
+		{Name: "go", Result: protocol.ToolInstalled, Version: "1.27.5", StartedAt: &at, FinishedAt: &fin},
+		{Name: "bun-1.3.3", Result: protocol.ToolPresent, Version: "1.3.3", Other: true, StartedAt: &at, FinishedAt: &fin},
+		{Name: "xcodegen", Result: protocol.ToolFailed, Reason: protocol.InstallFailed, StartedAt: &at, FinishedAt: &fin},
+		{Name: "docker", Result: protocol.ToolYours, Reason: protocol.InstallPerson},
+		{Name: "node-22", Result: protocol.ToolNotTried, Reason: protocol.InstallFailedBefore, Other: true},
+	}}); err != nil {
+		t.Fatalf("report: %v", err)
+	}
+	var none []protocol.JobInstall
+	for _, reason := range []protocol.InstallReason{
+		protocol.InstallPullRequest, protocol.InstallRef, protocol.InstallLocal, protocol.InstallOff,
+		protocol.InstallLimit, protocol.InstallDisk, protocol.InstallBusy, protocol.InstallCancelled,
+	} {
+		none = append(none, protocol.JobInstall{Name: "go", Result: protocol.ToolNotTried, Reason: reason})
+	}
+	for _, i := range none {
+		u := protocol.Update{State: protocol.StateFailed, StartedAt: &at, FinishedAt: &fin, Runner: "mac",
+			ErrorCode: protocol.ErrStep, ErrorMsg: "step 1 exited 127. this machine has no Go, which the job needs, and it was not installed: why, for a person. " +
+				"To put it here, type at this machine: latem setup apply go",
+			Installs: []protocol.JobInstall{i}}
+		switch i.Reason {
+		case protocol.InstallDisk: // no step ran
+			u.ErrorCode = protocol.ErrDisk
+			u.ErrorMsg = strings.Replace(u.ErrorMsg, "step 1 exited 127", "why, for a person", 1)
+		case protocol.InstallCancelled:
+			u.State, u.ErrorCode, u.ErrorMsg = protocol.StateCancelled, "", ""
+		}
+		if err := b.Report(ctx, "r-not-"+string(i.Reason), u); err != nil {
+			t.Fatalf("report: %v", err)
+		}
+	}
 	exit := 0
 	expires := at.Add(24 * time.Hour)
 	if err := b.Report(ctx, "r-alpha", protocol.Update{

@@ -3,6 +3,7 @@ package run
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -39,9 +40,40 @@ func aMac(t *testing.T) (h *harness, brew string) {
 	return h, brew
 }
 
+// nativeRunner is a runner whose steps find what the test puts in brew, and
+// nothing of the computer that the test runs on: GitHub's have a Go, a Node and
+// more in /usr/bin. That folder is replaced by one with the few programs that
+// tests' steps use, the shell reads no profile, which would add the computer's
+// folders, and no variable says where a tool is.
 func (h *harness) nativeRunner(t *testing.T, brew string) {
 	t.Helper()
-	e, err := native.New(native.Options{EnvFileDir: t.TempDir(), PathPrepend: []string{brew}, Env: map[string]string{"PATH": "/usr/bin:/bin"}})
+	system := t.TempDir()
+	for _, name := range []string{"rm", "sleep", "touch"} {
+		real, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(real, filepath.Join(system, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shell := filepath.Join(t.TempDir(), "bash")
+	script := "#!" + bash + "\nif [ \"$1\" = -lc ]; then shift; set -- --noprofile --norc -c \"$@\"; fi\nexec " + bash + " \"$@\"\n"
+	// #nosec G306 -- a program has to be one to run
+	if err := os.WriteFile(shell, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"BASH_ENV", "ENV", "JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "DEVELOPER_DIR", "GOROOT", "GOTOOLCHAIN"} {
+		t.Setenv(name, "") // so that it is put back
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e, err := native.New(native.Options{Shell: shell, EnvFileDir: t.TempDir(), PathPrepend: []string{brew}, Env: map[string]string{"PATH": system}})
 	if err != nil {
 		t.Fatal(err)
 	}

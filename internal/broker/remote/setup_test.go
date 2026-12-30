@@ -105,3 +105,21 @@ func TestSetup_FieldsOnlyToAControlPlaneThatSays213(t *testing.T) {
 		}
 	}
 }
+
+// What a job lacked and got goes to a control plane that says 2.15 (A128).
+func TestJobInstalls_OnlyToAControlPlaneThatSays215(t *testing.T) {
+	update := protocol.Update{State: protocol.StateRunning, Runner: "mac",
+		Installs: []protocol.JobInstall{{Name: "go", Result: protocol.ToolInstalled}}}
+	for version, want := range map[string]bool{"2.12": false, "2.14": false, "2.15": true, "3.0": true, "": false} {
+		h := newHarness(t, func(o *harnessOptions) { o.hello = &helloFrame{MachineID: "mch_test", Version: version} })
+		h.AwaitConnected(t)
+		h.AwaitResumes(t, 1)
+		awaitSessionHello(t, h, version)
+		if got := h.updateForPeer(update); (got.Installs != nil) != want || got.Runner != "mac" {
+			t.Errorf("hello %q: sent %+v", version, got)
+		}
+	}
+	if update.Installs == nil {
+		t.Error("stripping for an old control plane wrote the caller's update")
+	}
+}

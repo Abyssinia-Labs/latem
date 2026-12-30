@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -223,5 +224,40 @@ func TestSay_TellsNoPathAndNoText(t *testing.T) {
 	want := []protocol.ToolVersion{{Tool: "bun", Used: "1.4.5", From: protocol.FromMachine, File: ".bun-version"}}
 	if !slices.Equal(told, want) {
 		t.Errorf("told %+v, want %+v", told, want)
+	}
+}
+
+// A JDK that no step finds is still the machine's, for a job that needs one:
+// the number the build names or Android's, and any where nothing names one.
+func TestOwnJDK_OneThatNoStepFinds(t *testing.T) {
+	homes := func(majors ...int) system.Toolchains {
+		tc := system.Toolchains{JDKs: majors}
+		for _, m := range majors {
+			tc.JDKHomes = append(tc.JDKHomes, system.JDKInstall{Major: m, Home: "/jdk" + strconv.Itoa(m)})
+		}
+		return tc
+	}
+	needsJDK := func(version, kind string) *needs.Report {
+		return &needs.Report{Kind: kind, Requires: []needs.Requirement{{Key: needs.JDK, Version: version, Strength: needs.Invoked}}}
+	}
+	onPath := homes(17)
+	onPath.StepJDK = 21
+	for name, c := range map[string]struct {
+		tc     system.Toolchains
+		report *needs.Report
+		want   Own
+	}{
+		"17 before a newer one":        {homes(21, 17), needsJDK("", ""), Own{Version: "17", JavaHome: "/jdk17"}},
+		"any":                          {homes(11, 21), needsJDK("", ""), Own{Version: "21", JavaHome: "/jdk21"}},
+		"the one it names":             {homes(17, 21), needsJDK("21", ""), Own{Version: "21", JavaHome: "/jdk21"}},
+		"not another than it names":    {homes(17), needsJDK("21", ""), Own{}},
+		"what a step finds is enough":  {onPath, needsJDK("17", ""), Own{Version: "21"}},
+		"a job that needs none":        {homes(17), &needs.Report{}, Own{}},
+		"a job that could not be read": {homes(17), nil, Own{}},
+		"none here":                    {homes(), needsJDK("", ""), Own{}},
+	} {
+		if got := ownJDK(c.tc, nil, c.report); got.Version != c.want.Version || got.JavaHome != c.want.JavaHome {
+			t.Errorf("%s: %+v, want %+v", name, got, c.want)
+		}
 	}
 }

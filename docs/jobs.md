@@ -168,6 +168,37 @@ build starts. An agent sends the same JSON through `latem mcp`'s `startRun`,
 for a repository whose config allows it; [configuration.md](configuration.md)
 has the line. RUNNER_SPEC A91 has the design.
 
+### A tool the machine lacks
+
+On a native runner a job uses the machine's own tools. Where one is missing, latem can
+install it before the job's first step. It does so when all of this holds:
+
+- the machine's owner turned it on, with
+  [`latem setup apply install-tools`](commands.md#latem-setup-apply-install-tools-let-latemdev-install-tools-here);
+- the job builds a branch or tag that `allowed_refs` names. **A pull request's job never has anything
+  installed**, also after `latem approve`, and neither does `latem try`;
+- the tool is on latem's own list, and a line that is sure to run needs it. latem reads the
+  commit's workflow and version files, and leaves out a line under an `if:`, one that may fail, and one
+  that comes after a setup action for the tool;
+- installing it needs no sudo and no licence.
+
+```console
+[latem] this job needs Go, and this machine has none
+[latem] install 1/1: Go
+[latem] $ brew install go
+…
+[latem] install 1/1: Go finished in 38.2s
+[latem] step 1/2: Build
+```
+
+A version that the commit asks for, in `.bun-version` or `package.json`, is fetched beside the
+machine's own in the same way. The time it takes is not part of the job's `timeout-minutes`.
+
+If latem does not install it, or the install fails, the job runs all the same. When a step then
+fails, the job's error says which tool is missing, why it was not installed, and what to type on that
+machine. After a failed install no job tries that tool again for 24 hours. `latem setup apply go`,
+typed there, works at once.
+
 ## `.latem/jobs.yaml`
 
 ### Give the repository a job
