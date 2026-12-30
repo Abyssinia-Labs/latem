@@ -35,6 +35,8 @@ type execution struct {
 	h   *handle
 
 	started time.Time
+	// toolResults are what came of a setup's tools (A124); nil on every other run.
+	toolResults []protocol.ToolResult
 
 	red     logstream.Redactor
 	emitter *logstream.Emitter
@@ -132,6 +134,11 @@ func (o *Orchestrator) Execute(ctx context.Context, r store.Run) (Result, error)
 	}
 	defer o.end(h)
 	defer o.reporter.forget(r.ID)
+
+	if r.Setup != nil {
+		x := &execution{o: o, req: protocol.RunRequest{ID: r.ID, Job: r.Job}, run: r, h: h, started: o.now()}
+		return x.driveSetup(runCtx), nil
+	}
 
 	req := requestOf(r)
 	// The job's GitHub token, from memory: it was never written down (A52).
@@ -673,6 +680,7 @@ func (x *execution) terminateWith(ctx context.Context, out outcome, refs []proto
 	out.reason = x.redact(out.reason)
 
 	u := x.o.terminalUpdate(out, refs)
+	u.Tools = x.toolResults
 	if x.runner != nil {
 		u.Runner = x.runner.Name
 	}

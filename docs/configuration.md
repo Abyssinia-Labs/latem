@@ -138,6 +138,17 @@ whose jobs you would let that agent run. Without the line the tool refuses and
 names it. `latem run --changes`, typed by a person, needs no line: running it is
 the approval, as with `latem try`.
 
+**`install_tools = true` under `[agent]` lets latem.dev have tools installed on this
+machine** (A124): by name, from latem's own list, and nothing else. Leave it to
+`latem setup apply install-tools`, which says what you agree to and asks
+([Commands](commands.md#latem-setup-apply-install-tools-let-latemdev-install-tools-here)).
+It is off without the line, and read from the file before every install, so it
+needs no reload.
+
+A latem from before it refuses a config.toml with the line in it. Before you go
+back to an older version, run `latem setup apply install-tools --off`, which takes
+the line out.
+
 **`[docker] host` is where this machine's Docker daemon is** (A111), for an
 engine that does not answer at `/var/run/docker.sock`: Colima, OrbStack, Kiri,
 Rancher Desktop.

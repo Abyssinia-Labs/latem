@@ -70,6 +70,18 @@ func (r *Reloader) Reload() (*Config, []string, error) {
 	return r.cfg, deferred, nil
 }
 
+// InstallToolsNow reports whether config.toml, as it is on disk now, lets
+// tools be installed on this machine without a person there asking (A124). A
+// file that is gone or does not load says no, and so does a config that came
+// from no file.
+func (c *Config) InstallToolsNow() bool {
+	if c.source == nil {
+		return false
+	}
+	now, err := Load(*c.source)
+	return err == nil && now.Agent.InstallTools
+}
+
 // RequiresRestart describes the differences between two configs that a SIGHUP
 // cannot apply.
 //
@@ -222,10 +234,11 @@ func merge(old, next *Config) *Config {
 	merged.Secrets = old.Secrets
 
 	// [agent] is restart-only but for log retention, which the daily
-	// maintenance pass reads afresh each time it runs.
-	retention := merged.Agent.LogRetention
+	// maintenance pass reads afresh each time it runs, and install_tools,
+	// which is read from the file itself wherever it counts (A124).
+	retention, installTools := merged.Agent.LogRetention, merged.Agent.InstallTools
 	merged.Agent = old.Agent
-	merged.Agent.LogRetention = retention
+	merged.Agent.LogRetention, merged.Agent.InstallTools = retention, installTools
 
 	// Paths derive from the config directory, which cannot change under a
 	// reload, and from work_dir, the socket and the token file, which are

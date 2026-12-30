@@ -87,8 +87,8 @@ func writeFrame(w io.Writer, v any) error {
 // decodeCommand decodes one frame.
 //
 // Every rule that matters here already lives in [protocol.Command.UnmarshalJSON]:
-// unknown fields are refused at every level, the kind set is closed at run and
-// cancel (INV-2), the payload must match the kind, and the id is checked
+// unknown fields are refused at every level, the kind set is closed
+// (INV-2), the payload must match the kind, and the id is checked
 // against [protocol.ValidateID] so a traversal id is rejected before anything
 // downstream turns it into a path (INV-3, amendment A6). Re-validating any of
 // that here would create a second, drifting copy of the trust boundary, so

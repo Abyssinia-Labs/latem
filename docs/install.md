@@ -48,6 +48,11 @@ $ latem setup --plain
   wrote /Users/me/.latem/config.toml
   runners: macos (native), linux (docker)
 
+  May latem.dev install tools on this machine?
+  …
+    it writes [agent] install_tools = true
+  Write this to config.toml? [y/N]
+
 2/6 repositories
   a repository this machine should build (owner/name), or Enter to skip: me/myapp
   myapp: 6 of 9 jobs can run here — see `latem workflows check --repo myapp`
@@ -242,8 +247,8 @@ android`, which ends by turning the kind on once its check passes. Each
 command is one the agent's harness shows you before it runs. Apply does what
 the screen would, and refuses what is yours with exit `4`, printing what you
 would type: anything with sudo, a licence, Xcode, a secret's value, and the
-two settings that give something up (`allow_unisolated` and
-`require_pinned = false`), which only you, at a terminal, can write. The agent
+settings that give something up (`allow_unisolated`, `require_pinned = false` and
+`install_tools`), which only you, at a terminal, can write. The agent
 then stops and asks you. [Commands](commands.md#latem-setup-apply-closing-what-is-in-the-way-from-a-shell)
 has a transcript.
 

@@ -337,6 +337,7 @@ func (a *Agent) buildOrchestrator() error {
 		Now:          a.now,
 		Toolchains:   a.toolchains.Load,
 		IDTokens:     a.idtokens,
+		Setups:       a.setupRuns(),
 	})
 	if err != nil {
 		return wrapStartup("orchestrator", err)
@@ -397,6 +398,7 @@ func (a *Agent) startRemoteBroker() error {
 		MachineID: a.cfg.Machine.ID,
 		Store:     a.db,
 		Artifacts: artifact.Source{DB: a.db, Root: a.cfg.Paths.Artifacts},
+		Setup:     a.acceptSetup,
 		QueueTTL:  a.queueTTL(),
 		LogMode:   remote.LogMode(a.cfg.Agent.RemoteLogs),
 		Logger:    a.log,

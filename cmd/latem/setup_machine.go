@@ -392,7 +392,7 @@ func runItem(ctx context.Context, w io.Writer, it readiness.Item, runner string,
 				return changed, fmt.Errorf("this Homebrew belongs to %s, and this account cannot install into it", owner)
 			}
 		}
-		if err := deps.install(ctx, append([]string{bin}, argv[1:]...), w); err != nil {
+		if err := deps.install(ctx, append([]string{bin}, argv[1:]...), nil, w); err != nil {
 			return changed, err
 		}
 		cfg, err := loadConfig()

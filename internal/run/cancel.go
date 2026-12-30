@@ -174,6 +174,7 @@ func (o *Orchestrator) Cancel(ctx context.Context, req protocol.CancelRequest) e
 		State:        protocol.StateCancelled,
 		FinishedAt:   &finished,
 		CancelReason: cancelReason(req),
+		Tools:        notTried(r.Setup),
 	}
 	if err := o.transition(ctx, req.ID, protocol.StateCancelled, u); err != nil {
 		// The run left the state we read between the Get and the Transition —

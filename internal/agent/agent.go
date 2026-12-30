@@ -77,6 +77,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/executor"
 	"github.com/Abyssinia-Labs/latem/internal/idtoken"
+	"github.com/Abyssinia-Labs/latem/internal/install"
 	"github.com/Abyssinia-Labs/latem/internal/metrics"
 	"github.com/Abyssinia-Labs/latem/internal/repovars"
 	"github.com/Abyssinia-Labs/latem/internal/run"
@@ -227,6 +228,10 @@ type Options struct {
 	// Readiness says what `latem setup` would of this machine (A70), for the
 	// heartbeat, beside each toolchain probe. Nil sends none.
 	Readiness func(ctx context.Context, cfg *config.Config) (*protocol.Readiness, error)
+
+	// InstallTools installs tools of latem's list that nobody at this machine
+	// asked for (A124). Nil refuses every `setup`.
+	InstallTools install.Func
 
 	// Intervals. Zero takes the corresponding Default above.
 	HeartbeatInterval   time.Duration
@@ -673,6 +678,9 @@ func (a *Agent) consumeFrom(ctx context.Context, t transport) {
 			a.log.Info("run queued",
 				"run_id", cmd.Run.ID, "repo", cmd.Run.Repo, "job", cmd.Run.Job, "broker", t.name)
 			a.ring()
+		case protocol.CommandSetup:
+			a.log.Info("setup queued", "run_id", cmd.Setup.ID, "tools", cmd.Setup.Tools, "broker", t.name)
+			a.ring()
 		case protocol.CommandCancel:
 			a.cancel(ctx, *cmd.Cancel)
 		case protocol.CommandPlan:
@@ -785,6 +793,10 @@ func (a *Agent) health(ctx context.Context) protocol.MachineHealth {
 	// A70: what `latem setup` would say of it, once it has been worked out.
 	// Sent only to a control plane that says 2.5.
 	h.Readiness = a.readiness.Load()
+	// A124: whether a `setup` would be obeyed now. Sent only to a control
+	// plane that says 2.14.
+	allowed := a.installToolsNow()
+	h.InstallTools = &allowed
 	if a.caches != nil {
 		if free, err := a.caches.FreeGB(ctx); err == nil {
 			h.DiskFreeGB = free

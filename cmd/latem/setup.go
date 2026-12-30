@@ -218,7 +218,7 @@ func runSetup(cmd *cobra.Command, f setupFlags, deps setupDeps) error {
 	st := newStyler(out)
 	step := func(title string) { printf(out, "\n%s\n", st.heading(title)) }
 	paths := config.DerivePaths(configDir())
-	changed := false
+	changed, fresh := false, false
 	// One reader of stdin for every question, so that a question does not
 	// lose what was typed ahead for the next.
 	p := newPrompter(cmd)
@@ -265,7 +265,7 @@ func runSetup(cmd *cobra.Command, f setupFlags, deps setupDeps) error {
 		if err := writeSetupConfig(paths, f, goos, docker, dockerHost, slots); err != nil {
 			return err
 		}
-		changed = true
+		changed, fresh = true, true
 		printf(out, "  wrote %s\n", paths.File)
 		if goos == "darwin" {
 			printf(out, "  runners: macos (native)")
@@ -299,6 +299,19 @@ func runSetup(cmd *cobra.Command, f setupFlags, deps setupDeps) error {
 			return err
 		}
 		changed = changed || liked.wrote
+		if cfg, err = loadConfig(); err != nil {
+			return err
+		}
+	}
+
+	// Once, by the setup that first wrote config.toml (A124). Without a
+	// native runner the yes would allow nothing, so it is not asked for.
+	if fresh && !hasNativeRunner(cfg) {
+		printf(out, "  latem.dev cannot install tools here: that takes a native runner, and this machine has none\n")
+	} else if fresh {
+		if err := setupInstallTools(cmd, p, paths); err != nil {
+			return err
+		}
 		if cfg, err = loadConfig(); err != nil {
 			return err
 		}

@@ -184,6 +184,11 @@ type Options struct {
 	// Nil answers every fetch E_ARTIFACT.
 	Artifacts ArtifactSource
 
+	// Setup takes a `setup` whose id this machine has not seen (A124): it
+	// queues the run, or records it as rejected and returns a [*Refusal]. Nil
+	// refuses every one.
+	Setup func(ctx context.Context, req protocol.SetupRequest) error
+
 	// QueueTTL sets expires_at on a run accepted from the control plane (§11,
 	// §22). Zero means no deadline. It is configuration, so it lives here and
 	// not on the wire (INV-2).
@@ -244,6 +249,7 @@ type Broker struct {
 	tokenFile string
 	st        Store
 	artifacts ArtifactSource
+	setup     func(ctx context.Context, req protocol.SetupRequest) error
 	// streams holds a slot for each artifact being sent (MaxArtifactStreams).
 	streams chan struct{}
 	// life ends when the broker closes; an artifact stream outlives the
@@ -383,6 +389,7 @@ func Open(opts Options) (*Broker, error) {
 		tokenFile:      opts.TokenFile,
 		st:             opts.Store,
 		artifacts:      opts.Artifacts,
+		setup:          opts.Setup,
 		streams:        make(chan struct{}, MaxArtifactStreams),
 		queueTTL:       opts.QueueTTL,
 		mode:           opts.LogMode,
@@ -924,6 +931,14 @@ func (b *Broker) speaksTools() bool {
 	return versionAtLeast(b.peerVersion, 2, 12)
 }
 
+// speaksSetup reports whether the control plane said 2.14, so takes a
+// heartbeat's install_tools and an update's tools (A124).
+func (b *Broker) speaksSetup() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return versionAtLeast(b.peerVersion, 2, 14)
+}
+
 // healthForPeer is h without 2.2's toolchains, for a control plane that has
 // not said 2.2.
 func (b *Broker) healthForPeer(h protocol.MachineHealth) protocol.MachineHealth {
@@ -952,16 +967,23 @@ func (b *Broker) healthForPeer(h protocol.MachineHealth) protocol.MachineHealth 
 	if !b.speaksTools() {
 		h.Tools = nil
 	}
+	if !b.speaksSetup() {
+		h.InstallTools = nil
+	}
 	return h
 }
 
 // updateForPeer is u without what an older control plane does not know: it
-// decodes an update strictly, and would refuse the whole of it (2.13, A127).
+// decodes an update strictly, and would refuse the whole of it (2.13, A127;
+// 2.14, A124).
 func (b *Broker) updateForPeer(u protocol.Update) protocol.Update {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !versionAtLeast(b.peerVersion, 2, 13) {
 		u.Versions = nil
+	}
+	if !versionAtLeast(b.peerVersion, 2, 14) {
+		u.Tools = nil
 	}
 	return u
 }

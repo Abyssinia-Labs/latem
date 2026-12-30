@@ -19,7 +19,8 @@ import (
 const runColumns = `id, repo, job, ref, ref_normalized, sha, runner, state,
 	exit_code, error_code, error_message, origin_kind, origin_actor,
 	cancel_reason, inputs_json, created_at, started_at, finished_at,
-	expires_at, approved_at, approved_sha, number, workflow_json`
+	expires_at, approved_at, approved_sha, number, workflow_json,
+	setup_json`
 
 // scanner is satisfied by both *sql.Row and *sql.Rows.
 type scanner interface {
@@ -48,6 +49,7 @@ func scanRun(s scanner) (Run, error) {
 		approvedAt   sql.NullInt64
 		approvedSHA  sql.NullString
 		workflowJSON sql.NullString
+		setupJSON    sql.NullString
 	)
 
 	err := s.Scan(
@@ -55,6 +57,7 @@ func scanRun(s scanner) (Run, error) {
 		&exitCode, &errCode, &errMsg, &r.OriginKind, &originActor,
 		&cancelReason, &inputsJSON, &createdAt, &startedAt, &finishedAt,
 		&expiresAt, &approvedAt, &approvedSHA, &r.Number, &workflowJSON,
+		&setupJSON,
 	)
 	if err != nil {
 		return Run{}, err
@@ -89,6 +92,12 @@ func scanRun(s scanner) (Run, error) {
 			return Run{}, fmt.Errorf("store: run %s has undecodable workflow_json: %w", r.ID, err)
 		}
 	}
+	if setupJSON.Valid {
+		r.Setup = &SetupRun{}
+		if err := json.Unmarshal([]byte(setupJSON.String), r.Setup); err != nil {
+			return Run{}, fmt.Errorf("store: run %s has undecodable setup_json: %w", r.ID, err)
+		}
+	}
 	return r, nil
 }
 
@@ -119,16 +128,7 @@ func (d *DB) redactWorkflow(w *WorkflowRun) (sql.NullString, error) {
 	if w == nil {
 		return sql.NullString{}, nil
 	}
-	b, err := json.Marshal(w)
-	if err != nil {
-		return sql.NullString{}, fmt.Errorf("encoding workflow_json: %w", err)
-	}
-	out := d.red.Redact(string(b))
-	if !json.Valid([]byte(out)) {
-		return sql.NullString{}, errors.New("a secret this machine holds is in the workflow run's data, " +
-			"and scrubbing it left the data unreadable")
-	}
-	return sql.NullString{String: out, Valid: true}, nil
+	return d.redactJSON("workflow_json", w)
 }
 
 // redactInputs scrubs every input value and encodes the map.
@@ -167,11 +167,13 @@ func (d *DB) Create(ctx context.Context, r Run) error {
 		return fmt.Errorf("store: Create: %w", err)
 	}
 	switch {
-	case r.Repo == "":
+	case r.Setup != nil && len(r.Setup.Tools) == 0:
+		return errors.New("store: Create: a setup names no tool")
+	case r.Setup == nil && r.Repo == "":
 		return errors.New("store: Create: repo is empty")
 	case r.Job == "":
 		return errors.New("store: Create: job is empty")
-	case r.Ref == "":
+	case r.Setup == nil && r.Ref == "":
 		return errors.New("store: Create: ref is empty")
 	case !r.State.Valid():
 		return fmt.Errorf("store: Create: unknown state %q", r.State)
@@ -195,6 +197,12 @@ func (d *DB) Create(ctx context.Context, r Run) error {
 	workflow, err := d.redactWorkflow(r.Workflow)
 	if err != nil {
 		return fmt.Errorf("store: Create %s: %w", r.ID, err)
+	}
+	var setup sql.NullString
+	if r.Setup != nil {
+		if setup, err = d.redactJSON("setup_json", r.Setup); err != nil {
+			return fmt.Errorf("store: Create %s: %w", r.ID, err)
+		}
 	}
 
 	return d.tx(ctx, func(t *sql.Tx) error {
@@ -222,15 +230,15 @@ func (d *DB) Create(ctx context.Context, r Run) error {
 			  id, repo, job, ref, ref_normalized, sha, runner, state,
 			  exit_code, error_code, error_message, origin_kind, origin_actor,
 			  cancel_reason, inputs_json, created_at, started_at, finished_at,
-			  expires_at, approved_at, approved_sha, number, workflow_json
-			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			  expires_at, approved_at, approved_sha, number, workflow_json, setup_json
+			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.ID, r.Repo, r.Job, r.Ref, nullString(r.RefNormalized), nullString(r.SHA),
 			nullString(r.Runner), string(r.State),
 			nullInt(r.ExitCode), nullString(string(r.ErrorCode)), nullString(d.red.Redact(r.ErrorMsg)),
 			r.OriginKind, nullString(r.OriginActor),
 			nullString(d.red.Redact(r.CancelReason)), inputs, toUnix(r.CreatedAt),
 			nullTime(r.StartedAt), nullTime(r.FinishedAt), nullTime(r.ExpiresAt),
-			nullTime(r.ApprovedAt), nullString(r.ApprovedSHA), number, workflow,
+			nullTime(r.ApprovedAt), nullString(r.ApprovedSHA), number, workflow, setup,
 		)
 		if err != nil {
 			return fmt.Errorf("store: Create %s: %w", r.ID, err)

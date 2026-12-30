@@ -7,8 +7,8 @@ import (
 	"unicode/utf8"
 )
 
-// The inbound command set is closed at three kinds (INV-2). A decoder that
-// tolerates a third turns "I do not understand this" into "there is nothing to
+// The inbound command set is closed at five kinds (INV-2). A decoder that
+// tolerates another turns "I do not understand this" into "there is nothing to
 // do", which is the difference between a refusal and a silent no-op.
 func TestCommandUnmarshal_RejectsUnknownKind(t *testing.T) {
 	for _, body := range []string{

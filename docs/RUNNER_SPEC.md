@@ -179,7 +179,7 @@ The agent MUST NOT bind a TCP listener on any non-loopback interface. The local 
 
 ### INV-2 — The broker supplies names, never definitions
 
-The inbound command set is **closed at four kinds**: `run`, `cancel`, `plan` (A52) and `fetch` (A120) (§7). A fifth kind is a §5 change requiring a written threat model, not a feature.
+The inbound command set is **closed at five kinds**: `run`, `cancel`, `plan` (A52), `fetch` (A120) and `setup` (A124) (§7). A sixth kind is a §5 change requiring a written threat model, not a feature.
 
 A `run` carries `{id, repo, job, ref, inputs, origin}`. It MUST NOT carry commands, scripts, images, environment definitions, file paths, executor selection, cache configuration, timeouts, or label overrides. `RunRequest` has no field capable of expressing any of those.
 
@@ -187,11 +187,13 @@ A `cancel` carries `{id, actor, reason}` and nothing executable. `reason` is dis
 
 A `fetch` carries `{id, run_id, path}` and asks for one artifact the agent itself reported (A120). The agent matches `(run_id, path)` exactly against its own artifacts table and opens only a regular file it finds there, under `artifacts/<run-id>/`; the path is never joined to anything before that match. It runs nothing, carries no address, and the file goes back on a connection the agent dials (INV-1).
 
-An `ack` may carry an identity token (A121). That is not a fifth kind: it answers an `id_token` request the agent itself sent, for a job it is running, and a control plane still sends only `hello`, `command` and `ack`. An `ack` with nobody waiting on it is discarded, so a control plane cannot use one to start, change or name work. A121 records the threat model.
+A `setup` carries `{id, tools, repo, origin}` and asks for tools by the names in a list compiled into the agent (A124). It MUST NOT carry a command, a package, a source, an option or a path. The agent refuses the whole command if a name is not on its list, and refuses every one unless a person at this machine's terminal has set `[agent] install_tools`, which no inbound command can change or ask to change. `repo` and `origin` are display-only. What runs is the list's own argv.
+
+An `ack` may carry an identity token (A121). That is not a sixth kind: it answers an `id_token` request the agent itself sent, for a job it is running, and a control plane still sends only `hello`, `command` and `ack`. An `ack` with nobody waiting on it is discarded, so a control plane cannot use one to start, change or name work. A121 records the threat model.
 
 The agent resolves `job` against the registry it read from disk. An unknown name is rejected with `E_UNKNOWN_JOB` before any process starts.
 
-*Test:* fuzz every field of every command kind with hostile values, a fetch's path with traversals, absolute paths and paths the run did not report among them; assert no execution occurs outside the registry-declared command set, and assert the JSON decoder rejects any `kind` outside the closed set rather than defaulting.
+*Test:* fuzz every field of every command kind with hostile values, a fetch's path with traversals, absolute paths and paths the run did not report, and a setup's names with options, paths, URLs and taps, among them; assert no execution occurs outside the registry-declared command set, and assert the JSON decoder rejects any `kind` outside the closed set rather than defaulting.
 
 ### INV-3 — Broker-supplied values are never interpolated into a shell
 
@@ -349,7 +351,7 @@ type LogSink interface {
 
 ### 7.1 Inbound — the complete trust boundary
 
-Four command kinds: `run` and `cancel` below, `plan` (A52) and `fetch` (A120). This is a closed set (INV-2); the decoder rejects anything else rather than zero-valuing it.
+Five command kinds: `run` and `cancel` below, `plan` (A52), `fetch` (A120) and `setup` (A124). This is a closed set (INV-2); the decoder rejects anything else rather than zero-valuing it.
 
 ```go
 package protocol
@@ -391,6 +393,15 @@ type FetchRequest struct {
     ID    string `json:"id"`     // ValidateID: becomes the stream's URL segment
     RunID string `json:"run_id"` // ValidateID
     Path  string `json:"path"`   // as reported: relative, no "." or ".." segment
+}
+
+// SetupRequest asks for tools by the names in the agent's own list (A124).
+// CommandSetup is "setup".
+type SetupRequest struct {
+    ID     string   `json:"id"`             // ValidateID: it becomes a run id
+    Tools  []string `json:"tools"`          // 1 to 16, no name twice
+    Repo   string   `json:"repo,omitempty"` // display only
+    Origin Origin   `json:"origin"`         // display only
 }
 
 type Origin struct {
@@ -506,6 +517,7 @@ log_retention  = "14d"
 warm_retention = "7d"               # a warm workspace unused this long is removed (A90)
 queue_ttl      = "72h"              # queued longer than this → rejected
 auto_update    = false   # true needs a build with an embedded signing key (§20)
+install_tools  = false   # true lets latem.dev have tools of latem's own list installed here; a person's, at a terminal: `latem setup apply install-tools` (A124)
 remote_logs    = "always"           # "always" | "on_failure"
 metrics_addr   = "127.0.0.1:9838"   # loopback only; "" disables (INV-1)
 
@@ -1340,6 +1352,7 @@ The original argument survives for what it did cover: the runner still invokes `
 ```
 latem setup [--url U] [--repo owner/name …] [--like HOST|FILE] [--code XXXX-XXXX] [--tools a,b] [--no-register] [--no-service]   config, repositories, register, service, doctor; idempotent (A54, A57). --like copies another machine's allowlist, and at a terminal its aliases and the two settings (A102). --code registers with a code the web app minted, approved on that page (A118). --tools installs tools by name once the machine is approved (A125)
 latem setup apply <tool>... [--repo R]   Install tools by name, and check that a job's step finds each: go, jdk-17; rust-1.100.1 for the repositories that pin it. A person's step exits 4 (A125)
+latem setup apply install-tools [--off]   Let latem.dev install tools here by name: asks at a terminal, `[y/N]`, and off one exits 4. --off needs no terminal (A124)
 latem setup apply <item-id>... [--kind K] [--json]   Close what `setup --json` says is in the way, as the setup screen would, without it; a person's item, or one of the two settings that give something up off a terminal, exits 4 (A94). A secret or variable no store holds is closed where it will be read, OpenVault first (A97)
 latem agent                          Run the daemon (foreground; service wrappers in §23)
 latem run <repo> <job> [--ref R] [--input k=v] [--follow | --wait | --detach]   Follows the run's log on a terminal and exits with its result; for a script, or with --detach, queues it and prints its id (A81)
@@ -1431,6 +1444,11 @@ Stable codes; the web app maps them to human copy, and they appear in `Update.Er
 | `E_NO_RUNNER` | rejected | no | No runner carries all `runs_on` labels |
 | `E_BAD_INPUT` | rejected | no | Undeclared input, or a type/bound violation |
 | `E_MISSING_SECRET` | rejected | no | Declared secret did not resolve |
+| `E_SETUP_OFF` | rejected | no | A `setup` on a machine whose `[agent] install_tools` is not on, as config.toml is on disk now (A124) |
+| `E_SETUP_UNKNOWN_TOOL` | rejected | no | A `setup` names a tool that is not on this agent's list, or not for this machine's system. None of its tools is installed (A124) |
+| `E_SETUP_BUSY` | rejected | **yes** | Another `setup` is waiting or running here (A124) |
+| `E_SETUP_LIMIT` | rejected | **yes** | 20 installs that nobody at the machine asked for have started in 24 hours. The message says when the next may (A124) |
+| `E_INSTALL` | failed | yes | At least one tool of a `setup` was not installed. `Update.Tools` says which, and the log why (A124) |
 | `E_NO_REGISTRY` | failed | no | `.latem/jobs.yaml` missing at that commit |
 | `E_BAD_REGISTRY` | failed | no | Registry failed strict parse or validation |
 | `E_SOURCE` | failed | yes | Fetch, resolve, or checkout failed |
@@ -2927,7 +2945,7 @@ nothing it starts can open the terminal to ask for a password — `sudo` fails i
 prompting. latem never runs `sudo`, accepts a licence (`xcodebuild -license`, `sdkmanager
 --licenses`) or installs Xcode: those are said, for a person. Homebrew runs with
 `HOMEBREW_NO_AUTO_UPDATE` and `HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK`, so installing one tool
-cannot upgrade the JDK or Ruby a working build relies on. After an install the machine is probed
+does not upgrade what depends on it. It can still upgrade what it depends on (A124). After an install the machine is probed
 again, so a gap the install closed is not offered twice.
 
 **Runner env.** A native runner's `env` is set for every step beneath the job's own env — a job
@@ -3295,7 +3313,7 @@ its repositories ask of it. A70 adds that. A step's `ANDROID_HOME` from a runner
 setup and not by the agent's probe, which looks where an SDK usually is: a machine whose SDK lives
 elsewhere reports none in the app, and builds.
 
-| A70 | §7, §20, INV-2, INV-5, A61, A63, A69 | **Protocol 2.5. A heartbeat says what `latem setup` says of the machine, so the app can show what each machine can build and what is in the way, with no way to act on it.** |
+| A70 | §7, §20, INV-2, INV-5, A61, A63, A69 | **Protocol 2.5. A heartbeat says what `latem setup` says of the machine, so the app can show what each machine can build and what is in the way. It can act on one part of it: where the machine's owner has set `install_tools`, it can send the names of tools on latem's own list (A124).** |
 
 **What is sent.** `readiness.Advert` copies a plan field by field into a heartbeat's `readiness`:
 each kind, where it stands, its runner, its repositories' keys, how many jobs it has and how many
@@ -3304,8 +3322,8 @@ machine has instead. It is a copy and not a filter because most of a plan belong
 an item's commands and config edits, a JDK's home, an SDK's root.
 
 **What is not, and why each.** Commands and config edits, so the far side holds nothing it could
-ask for: `latem setup` on the machine stays the only thing that closes an item (A69), and latem
-works with no account. Paths, as `toolchains` has none (A61). Which actions a job uses and what its
+ask for but a listed tool's name (A124): everything else that closes an item is `latem setup` on the
+machine (A69), and latem works with no account. Paths, as `toolchains` has none (A61). Which actions a job uses and what its
 image is, because the control plane is never told a job's steps (INV-5): an action not allowed is
 counted, and tag-named actions are said without their names. Secrets' names, which INV-2 would
 allow and a page has no use for: the item says how many are not set. A job's name is a count too.
@@ -5658,10 +5676,12 @@ refusing to let the federated identity act as the service account (no
 
 ### Amendment from letting latem.dev ask for a tool by name
 
-> **A design, not yet built.** Merging this accepts the design. LAT-54 and LAT-55 build it, and until
-> they do the body of this document says what ships. "What it changes in the body" has the text they
-> put there. Everything said here of Homebrew was read or run on 2026-12-29; "Sources" has the version.
-> A125 was merged first, and what is said of it here is A125 as merged.
+> **Built in part.** LAT-54 built the command, the setting and the rules for an install that nobody at
+> the machine asked for; "As built" below says what the design left open. LAT-58 built question 3's choice
+> of a version from a job's commit, and A127 widens which names there are and what a commit can ask for.
+> Question 5, a job's own install (LAT-55), is still a design, and until it is built the body of this
+> document says what ships.
+> Everything said here of Homebrew was read or run on 2026-12-29; "Sources" has the version.
 
 | # | Section | Change | Why |
 |---|---|---|---|
@@ -5933,8 +5953,9 @@ unless the owner has added more, that is the only branch.
   and nothing else.
 - Homebrew's metadata is as old as the owner's last `brew update`, so an install can be of a version
   with a known hole. Updating first would move more, and is not done.
-- That Homebrew refuses a protected dependency was read in its source, and not seen in a real install,
-  because this review installed nothing. LAT-54 proves it before anything relies on it.
+- That Homebrew refuses a protected dependency was only read in its source when this was written.
+  LAT-54 has since seen it do so, and a test sees it again on every machine that has a Homebrew ("As
+  built").
 
 **If this is more than the owner wants,** the narrower version is the command alone, without question
 5's installs for jobs: LAT-54 and LC-110 without LAT-55. It removes the only way in for a file in a
@@ -5959,7 +5980,7 @@ makes `needs` a gate: A59's reading explains, and an `inferred` need stops no jo
 | LAT-54 | Against a real Homebrew in a prefix made for the test: a protected dependency that is outdated makes the install fail and is unchanged after it; a library moves and is named. The first Homebrew that stops honouring the list fails this test |
 | LAT-54 | Every entry of the list: a formula or cask with no `/`, no `sudo`, `curl`, shell or licence in an argv, and nothing from a request in one but a version that the entry's own rule took |
 | LAT-54 | Cancelled in mid-install, no process of its group is left, and the result says `failed` and `not_tried`. The same `id` twice installs once. A second `setup` is `E_SETUP_BUSY`. The 21st install is `E_SETUP_LIMIT`, also after a restart |
-| LAT-54 | A job whose commit pins 1.100.1 runs 1.100.1. The same machine's next job, which pins nothing, runs the owner's version. `~/.rustup` is not touched |
+| LAT-58 | A job whose commit pins 1.100.1 runs 1.100.1. The same machine's next job, which pins nothing, runs the owner's version. `~/.rustup` is not touched |
 | LAT-55 | One commit that needs a missing tool, sent under `refs/heads/main`, installs it. Under `refs/pull/7/merge` and `refs/pull/7/head` it installs nothing: with `refs/pull/*/merge` in `allowed_refs`, with the event named `push`, and after `latem approve` |
 | LAT-55 | A pull request's commit sent as `refs/heads/main` is refused before anything is installed |
 | LAT-55 | Nothing is installed for a docker job, `latem try`, a changes run, a branch outside `allowed_refs`, an `inferred` need, or a version from an input, the event or another job's output |
@@ -5968,7 +5989,45 @@ makes `needs` a gate: A59's reading explains, and an `inferred` need stops no jo
 | LC-110 | One constructor names every field, with no spread. The schema test fails when a field is added. No mutation writes `install_tools` except from a heartbeat |
 | LC-110 | What a pull request's branch asks for never reaches the page's names |
 
-**What it changes in the body.** LAT-54 makes these edits with the code, and LAT-55 the one to §10.
+**As built** (LAT-54, protocol 2.14). What the design left open, or was found while building it:
+
+- **The proof.** A Homebrew 7.0 of the test's own, copied from the machine's into a temporary prefix with
+  tiny packages made for it, installs, refuses and upgrades for real. A protected package that is
+  outdated, as somebody's dependency, makes the install fail with nothing changed; a library in the same
+  place moves, its old version stays, and it is named; and without the list the protected one would have
+  moved. `TestHomebrew_MovesNoVersionItsOwnerReliesOn` (`internal/install`), run on macOS; on Linux the
+  same was seen with real packages in a container.
+- **What is counted.** One tool whose first command or download starts is one of the 20. One that is
+  here already, is a person's, or is refused before it starts is none.
+- **Who is asked.** The first setup asks only on a machine that it gave a native runner. With docker
+  runners alone, which is what it writes on Linux, every `setup` is refused with `E_NO_RUNNER`, so the
+  yes would allow nothing: setup says that and does not ask. `latem setup apply install-tools` asks
+  there too, and says first that nothing is installed until the machine has a native runner.
+- **When the machine looks.** The setting before each tool and again, with the lock held, right before its
+  first command, together with the disk and the limit. A no there ends the job: what is left is
+  `not_tried`, and the run is `failed` with `E_INSTALL`, or `E_DISK`, and the reason.
+- **A tool that needs another.** It is `yours` when the other one is, `not_tried` when the other failed in
+  the same job, and `failed` when the other is not here and was not asked for. So a page that offers
+  `android-sdk` to a machine with no JDK 17 sends `jdk-17` with it.
+- **A tool for another system**, CocoaPods on Linux, is `E_SETUP_UNKNOWN_TOOL`, and the message says why.
+- **An exact version, or a line** (A127, `node-22`). It is put on disk and written nowhere. Asked for a line,
+  the machine always asks its maker what is newest: `present` when the line has that, and otherwise an
+  install, which counts as one of the 20 and needs a place among the five. The daily pass goes by A127's
+  stamp and removes through its lock, so it leaves a copy that a job has.
+- **A JDK or Ruby that no step finds by itself** is installed, and its log has the line that puts it on every
+  job's PATH. A job whose commit has a `.java-version` gets that JDK without it (A127).
+- **Docker** whose engine answers somewhere other than config.toml says needs a line there, so it is
+  `yours`.
+- **Results.** `tools` is on the last update of a job that was accepted. A refused one and one that an
+  agent died in have none. One cancelled while it waited has every tool `not_tried`.
+- **The run** has the job name `setup`, no repository, ref or commit, and `latem list` and `latem logs`
+  show it as any other.
+- **`USER` is left out** when the account has no name to give: Homebrew's sandbox looks the name up, and
+  fails on an empty one.
+- **An agent that is killed outright** takes no installer with it. The installer is in a session of its
+  own, so it goes on to its end, and the next look says what is there.
+
+**What it changes in the body.** LAT-54 made these edits with the code, but for §10's, which is LAT-55's.
 
 - §5 INV-2, its first paragraph and a new one:
 

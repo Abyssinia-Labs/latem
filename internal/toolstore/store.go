@@ -167,6 +167,10 @@ func (s Store) place(ctx context.Context, w io.Writer, archives []archive, from,
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil { //nolint:gosec // see above
 		return err
 	}
+	// Cancelled while it unpacked, which nothing above looks at.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// What is at dest is not whole, or it would not have been asked for.
 	if _, err := os.Lstat(dest); err == nil {
 		if err := os.Rename(dest, filepath.Join(work, "incomplete")); err != nil {
@@ -180,10 +184,16 @@ const workPrefix = ".unpacking-"
 
 // sweep removes what an install that was killed left, once it is too old to
 // be another still going.
-func (s Store) sweep() {
+func (s Store) sweep() { s.sweepOlder(24 * time.Hour) }
+
+// SweepAll removes everything an install left half-done. Only for a caller
+// that knows none is running: the one that holds the install lock.
+func (s Store) SweepAll() { s.sweepOlder(0) }
+
+func (s Store) sweepOlder(than time.Duration) {
 	left, _ := filepath.Glob(filepath.Join(s.Dir, workPrefix+"*"))
 	for _, dir := range left {
-		if info, err := os.Lstat(dir); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
+		if info, err := os.Lstat(dir); err == nil && time.Since(info.ModTime()) >= than {
 			_ = os.RemoveAll(dir)
 		}
 	}

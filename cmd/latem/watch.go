@@ -29,8 +29,8 @@ const pollInterval = 250 * time.Millisecond
 // # Why the log comes off disk rather than off the socket
 //
 // The obvious design streams frames from the agent. It is not available, and
-// the reason is INV-2 rather than effort: the inbound command set is closed at
-// run and cancel, and a third kind — even a read-only one for tailing — is a
+// the reason is INV-2 rather than effort: the inbound command set is closed
+// (§7.1), and one more kind — even a read-only one for tailing — is a
 // change to §5 requiring a written threat model, not a feature. So `latem
 // logs -f` reads the file the log pipeline is writing, which has already
 // passed the redactor (INV-4) and is the same bytes a broker would have seen.

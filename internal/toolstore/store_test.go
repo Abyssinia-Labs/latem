@@ -16,7 +16,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Abyssinia-Labs/latem/internal/mirrorlock"
 	"github.com/Abyssinia-Labs/latem/internal/tools"
 )
 
@@ -285,4 +287,65 @@ func TestInstall_RefusesWhatIsNotAnExactVersion(t *testing.T) {
 	if len(m.asked) > 0 {
 		t.Errorf("asked for %v", m.asked)
 	}
+}
+
+// What nobody used for a while goes, but for what a repository was given; and
+// what is somebody else's stays (A124).
+func TestPrune(t *testing.T) {
+	s := Store{Dir: filepath.Join(t.TempDir(), "tools")}
+	old := time.Now().Add(-31 * 24 * time.Hour)
+	for _, name := range []string{"go-1.26.3", "go-1.27.1", "node-24.9.0", "rust-1.100.1", "mine", "go", ".install-half"} {
+		command, _, _ := strings.Cut(name, "-")
+		if command == "rust" {
+			command = "cargo"
+		}
+		if err := os.MkdirAll(filepath.Join(s.Dir, name, "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(s.Dir, name, "bin", command), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(filepath.Join(s.Dir, name), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	month := time.Now().Add(-30 * 24 * time.Hour)
+	release, err := s.Use(choice(t, "go-1.27.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	// A job has this one now, however long ago it was started.
+	holding, err := s.Use(choice(t, "rust-1.100.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(mirrorlock.Path(s.Path(choice(t, "rust-1.100.1"))), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Prune(month, []string{"node-24.9.0"}); !slices.Equal(got, []string{"go-1.26.3"}) {
+		t.Errorf("removed %v", got)
+	}
+	holding() // which marks it as used
+	if got := s.Prune(month, nil); !slices.Equal(got, []string{"node-24.9.0"}) {
+		t.Errorf("then removed %v", got)
+	}
+	for name, want := range map[string]bool{"go-1.26.3": false, "go-1.27.1": true, "node-24.9.0": false, "rust-1.100.1": true, "mine": true, "go": true, ".install-half": true} {
+		if _, err := os.Stat(filepath.Join(s.Dir, name)); (err == nil) != want {
+			t.Errorf("%s is there: %v", name, err == nil)
+		}
+	}
+}
+
+// An install that is stopped leaves nothing under the version's name, and
+// what an agent that died left goes at the next start.
+func TestSweepAll(t *testing.T) {
+	s := Store{Dir: t.TempDir()}
+	if err := os.MkdirAll(filepath.Join(s.Dir, workPrefix+"1", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.sweep()
+	alone(t, s, workPrefix+"1") // another install may be at it
+	s.SweepAll()
+	alone(t, s)
 }

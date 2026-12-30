@@ -63,6 +63,11 @@ type Update struct {
 	// update to running of a job on a native runner (2.13, A127). They explain
 	// a build and decide nothing. Sent only to a control plane that said 2.13.
 	Versions []ToolVersion `json:"versions,omitempty"`
+
+	// Tools are what came of each tool a setup asked for, in the order it was
+	// asked, on its terminal update only (2.14, A124). Sent only to a control
+	// plane that says 2.14.
+	Tools []ToolResult `json:"tools,omitempty"`
 }
 
 // Where a job's version of a tool is from.

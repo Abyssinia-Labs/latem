@@ -130,7 +130,10 @@ func printResult(w io.Writer, res *result.Result) {
 		head += ": " + res.Error
 	}
 	printf(w, "%s\n", st.heading(head))
-	what := "job " + res.Job + " of " + res.Repo
+	what := "job " + res.Job
+	if res.Repo != "" { // a run that installs tools has none (A124)
+		what += " of " + res.Repo
+	}
 	if res.SHA != "" {
 		what += fmt.Sprintf(" at %.12s", res.SHA)
 	}

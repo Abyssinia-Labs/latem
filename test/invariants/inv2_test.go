@@ -3,7 +3,7 @@ package invariants
 // INV-2 — The broker supplies names, never definitions.
 //
 // Two thirds of this already pass at the unit level and are not repeated here:
-// pkg/protocol/command_test.go pins the closed command set (plan, run, cancel, fetch), and
+// pkg/protocol/command_test.go pins the closed command set (plan, run, cancel, fetch, setup), and
 // internal/registry/admission_test.go pins that a hostile input reaches only
 // an environment map. What this file adds is the sentence those two cannot
 // reach between them — *no execution occurs outside the registry-declared
@@ -230,6 +230,7 @@ func TestINV2_TheDecoderRefusesEveryKindOutsideTheClosedSet(t *testing.T) {
 		"approve", "deploy", "exec", "shell", "update", "logs", "heartbeat",
 		"claim", "ack", "hello", "resume", "RUN", "Run", "run ", "", "null",
 		"FETCH", "upload", "download", "read", "push",
+		"SETUP", "install", "apply", "tools",
 	}
 	for _, k := range kinds {
 		t.Run(fmt.Sprintf("kind=%q", k), func(t *testing.T) {
@@ -237,8 +238,8 @@ func TestINV2_TheDecoderRefusesEveryKindOutsideTheClosedSet(t *testing.T) {
 				`"ref":"main","origin":{"kind":"cli","requested_at":"2026-01-01T00:00:00Z"}}}`, k)
 			got := m.submit(t, frame)
 			if got.OK {
-				t.Fatalf("kind %q was accepted; the inbound set is closed at plan, run, cancel "+
-					"and fetch (INV-2)", k)
+				t.Fatalf("kind %q was accepted; the inbound set is closed at plan, run, cancel, "+
+					"fetch and setup (INV-2)", k)
 			}
 
 			want := "the inbound set is closed"

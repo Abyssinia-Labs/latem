@@ -74,7 +74,7 @@ func (m *fakeMachine) deps() toolchainDeps {
 			return tc
 		},
 		image: func(_ context.Context, ref string) bool { return !m.absent[ref] },
-		install: func(_ context.Context, argv []string, w io.Writer) error {
+		install: func(_ context.Context, argv, env []string, w io.Writer) error {
 			// argv[0] is the program as lookPath found it.
 			line := needs.CommandLine(append([]string{filepath.Base(argv[0])}, argv[1:]...))
 			m.installs = append(m.installs, line)

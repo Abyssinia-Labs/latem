@@ -166,6 +166,19 @@ func (s Store) list(ctx context.Context, url string, v any) error {
 	return nil
 }
 
+// Due is the exact version that installing line now would give it, and whether
+// the line has that one already.
+func (s Store) Due(ctx context.Context, line tools.Choice) (c tools.Choice, has bool, err error) {
+	list, err := s.newest(ctx, line)
+	if err != nil {
+		return tools.Choice{}, false, err
+	}
+	if had, here := s.LineCopy(line); here && number(list[0]).Compare(number(had)) <= 0 {
+		return had, true, nil
+	}
+	return list[0], false, nil
+}
+
 // installLine puts the newest version of line in the store, and points the
 // line at it once it is whole. A list that has nothing newer than what the
 // line has leaves it.
@@ -309,6 +322,20 @@ func (s Store) LastUsed(c tools.Choice) time.Time {
 		}
 	}
 	return last
+}
+
+// Prune removes the versions no job has had since before, but for those keep
+// names and those a job has now, and returns the names of what it removed.
+func (s Store) Prune(before time.Time, keep []string) []string {
+	var out []string
+	for _, t := range tools.List() {
+		for _, c := range s.Versions(t) {
+			if s.LastUsed(c).Before(before) && !slices.Contains(keep, c.Name()) && s.Remove(c) == nil {
+				out = append(out, c.Name())
+			}
+		}
+	}
+	return out
 }
 
 // Remove takes c, an exact version, away, with every line's link that names

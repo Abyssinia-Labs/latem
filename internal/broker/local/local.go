@@ -47,8 +47,8 @@
 //
 // `latem cancel` and a Stop button on a phone are the same [protocol.Command]
 // arriving on two transports, and this package gives the local one no
-// privileges the remote one lacks. The command set stays closed at two kinds
-// (INV-2); there is no local-only verb for following logs or querying health,
+// privileges the remote one lacks. The command set stays closed (INV-2),
+// and this transport takes fewer of it, not more: a `setup` is refused here (A124). There is no local-only verb for following logs or querying health,
 // because adding one here would make the local transport a place where the
 // closed set is negotiable.
 //

@@ -255,7 +255,7 @@ flight at once.
 ### 2.2 `protocol_version`
 
 `encode` sets `f.Version = protocol.Version` unconditionally, so **every frame
-in both directions carries it**. The current value is `"2.13"`.
+in both directions carries it**. The current value is `"2.14"`.
 
 **2.0 (amendment A52)** added the `plan` command and the `plan` frame that
 answers it, the workflow-run fields of `run` (§3.2), `update.outputs` (§4.2),
@@ -374,6 +374,15 @@ nothing. The agent sends it only to a control plane whose `hello` said 2.13 or
 later, because an older one decodes an update strictly and would refuse the
 transition with it. A control plane answers a 2.13 agent's hello with 2.13.
 
+**2.14 (amendment A124)** added the inbound `setup` command (§3.2), `update.tools`
+(§4.2) and a heartbeat's `install_tools` (§4.5), and the codes `E_SETUP_OFF`,
+`E_SETUP_UNKNOWN_TOOL`, `E_SETUP_BUSY`, `E_SETUP_LIMIT` and `E_INSTALL`. **The
+control plane is upgraded first**: it decodes an update and a heartbeat strictly,
+so the agent sends either field only to one whose `hello` said 2.14 or later. A
+control plane sends `setup` only to an agent whose frames say 2.14 or later and
+whose last heartbeat said `install_tools: true`. An older agent refuses the frame as
+an unknown command kind, answers nothing, and goes on; nothing is installed.
+
 The agent's own test control plane fails a test if an inbound frame arrives
 without it, so a server that omits it is non-conformant against the suite that
 exists.
@@ -480,8 +489,9 @@ report nothing.
 }
 ```
 
-**The inbound command set is closed at four kinds, `run`, `cancel`, `plan` and
-`fetch`** (INV-2; `plan` is 2.0's, A52, and `fetch` 2.10's, A120). A fifth is a
+**The inbound command set is closed at five kinds, `run`, `cancel`, `plan`,
+`fetch` and `setup`** (INV-2; `plan` is 2.0's, A52, `fetch` 2.10's, A120, and
+`setup` 2.14's, A124). A sixth is a
 RUNNER_SPEC §5 change requiring a written threat model, not a feature; the
 decoder rejects an unknown kind rather than zero-valuing it. Our negative
 control confirms: `{"kind":"deploy"}` is refused with *"the inbound set is
@@ -607,6 +617,26 @@ opens only a regular file under `artifacts/<run-id>/` whose size is the one it
 recorded. A `fetch` runs nothing and is durable nowhere. The local broker
 refuses it.
 
+#### `setup` — `protocol.SetupRequest` (2.14, A124)
+
+```json
+{ "kind": "setup", "setup": { "id": "s7k9m2p4", "tools": ["go", "jdk-17", "rust-1.100.1"], "repo": "me/myapp",
+  "origin": { "kind": "manual", "actor": "Dana", "requested_at": "2026-12-29T10:15:00Z" } } }
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `id` | string | **yes** | Becomes a run id: same validation as `run.id`, and never one a run has. |
+| `tools` | array of string | **yes** | 1 to 16 names, none twice, each at most 40 bytes and matching `^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*(-[0-9]{1,4}(\.[0-9]{1,4}){0,2})?$`. The names are those of `test/conformance/testdata/tools.json` in the agent's repository. |
+| `repo` | string | no | `owner/name`, at most 140 bytes: the repository the owner was looking at. Display only. The machine need not have it. |
+| `origin` | object | **yes** | As a run's. Display only: `actor` is written to the log as what the control plane says. |
+
+It asks the machine to install tools by the names in the agent's own list, and
+has no field for anything else. The setup is a run on the machine: it has
+`update` and `logs` frames under its `id`, a `cancel` ends it, and its last
+`update` says what came of each tool (§4.2). It carries no repository, ref or
+commit. The local broker refuses it.
+
 #### What the agent answers
 
 `handleCommand` makes an inbound run durable **before** it acknowledges, then
@@ -626,6 +656,14 @@ and its stream (§4.9) is being dialled. `ok: false` with `code: "E_ARTIFACT"`
 means there is no such file to send: the run reported none at that path,
 retention or the budget removed it, it changed since it was recorded, or the
 agent is already sending two.
+
+A `setup` is answered once it is on the queue: `ok: true`, and `queued` is durable.
+`ok: false` carries the code of the first check that failed, in this order:
+`E_SETUP_OFF`, `E_SETUP_UNKNOWN_TOOL`, `E_NO_RUNNER` (no native runner),
+`E_SETUP_BUSY`, `E_SETUP_LIMIT`. Nothing was installed then, `error` is a sentence
+for the owner, and an `update` with `rejected` and the same code follows. It is
+idempotent by `id`, as a `run` is: one the machine has is not installed again.
+A frame that is not of this shape is malformed, and has no answer (§2.3).
 
 A `plan` is answered the same way — delivery, not the plan. Fetching and reading
 a repository takes longer than an acknowledgement should, so the plan itself
@@ -776,6 +814,7 @@ is the second recorded contract defect.
 | SHA | `sha` | string | A21. The commit it resolved to. |
 | Outputs | `outputs` | object, string → string | 2.0, A52. A workflow job's `outputs:`, evaluated as it ended, on its **terminal** update only. One holding a value the redactor knows is dropped and named in the run's log. |
 | Versions | `versions` | array | 2.13, A127. On the `running` update of a job on a native runner: one for each tool of latem's list that has version files and that the job uses. Below. |
+| Tools | `tools` | array of `{name, result, version}` | 2.14, A124. What came of each tool a `setup` asked for, on its **terminal** update only: one entry for each name. `result` is `installed`, `present` (it was here already), `yours` (its next step is a person's, which the log says), `failed` or `not_tried`. `version` is what the tool says it is, and is absent when it was not asked. Absent when the setup was refused, or its agent died. |
 
 A `versions` entry:
 
@@ -795,6 +834,10 @@ a file's own text. A `running` that a restarted agent replays (§6)
 is made from the stored run and has no `versions`: they are in the run's log all
 the same. Take an unknown `from` or `tool` as it is, since a newer agent
 has a longer list.
+
+A setup's run is `succeeded` when none of its tools is `failed` or `not_tried`, else
+`failed` with `E_INSTALL` or, below the runner's disk floor, `E_DISK`. `cancelled`
+and `interrupted` are as for any run.
 
 `ref_normalized` and `sha` together are the answer to the only question anyone
 asks about a surprising build: "requested as `main`, built `refs/heads/main` at
@@ -939,6 +982,12 @@ newer agent has a longer list. Sent only to a control plane that said 2.12.
 ```json
 "tools": { "have": [{ "name": "node" }, { "name": "jdk-17" }, { "name": "rust-1.100.1", "repos": ["kist"] }] }
 ```
+
+`install_tools` (2.14, A124) is whether a person at this machine lets a control plane
+send it a `setup`, as config.toml says at this beat. `false` is said, so absent means
+an agent from before 2.14 or, briefly, one that has not heard this control plane's
+`hello`. No frame changes it: `latem setup apply install-tools`, typed at the
+machine's terminal, does. Sent only to a control plane that said 2.14.
 
 `capacity` (2.3, A63) is the machine's size and what each runner's `concurrency`
 should be: `cpus`, `memory_gb`, `docker` (`cpus`, `memory_gb`: what the Docker

@@ -43,6 +43,7 @@ func (a *Agent) Maintain(ctx context.Context) {
 	a.maintainArtifacts()
 	a.maintainWarm(ctx)
 	a.maintainCaches(ctx)
+	a.maintainTools()
 }
 
 // maintainWarm removes the warm workspaces no run has used for
