@@ -5996,7 +5996,11 @@ makes `needs` a gate: A59's reading explains, and an `inferred` need stops no jo
   same was seen with real packages in a container.
 - **What is counted.** One tool whose first command or download starts is one of the 20. One that is
   here already, is a person's, or is refused before it starts is none.
-- **When it is asked.** The setting before each tool and again, with the lock held, right before its
+- **Who is asked.** The first setup asks only on a machine that it gave a native runner. With docker
+  runners alone, which is what it writes on Linux, every `setup` is refused with `E_NO_RUNNER`, so the
+  yes would allow nothing: setup says that and does not ask. `latem setup apply install-tools` asks
+  there too, and says first that nothing is installed until the machine has a native runner.
+- **When the machine looks.** The setting before each tool and again, with the lock held, right before its
   first command, together with the disk and the limit. A no there ends the job: what is left is
   `not_tried`, and the run is `failed` with `E_INSTALL`, or `E_DISK`, and the reason.
 - **A tool that needs another.** It is `yours` when the other one is, `not_tried` when the other failed in

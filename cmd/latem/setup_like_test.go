@@ -181,7 +181,7 @@ func TestSetupLike_AMachineItCannotReadStopsSetupFirst(t *testing.T) {
 // default, and what they say no to is left out. The repository's job, which
 // needs all three of the other machine's entries, can then run here.
 func TestSetupLike_AtATerminalAsksForTheAliasesAndEachSetting(t *testing.T) {
-	fakeSetup(t, true)
+	fakeSetup(t, true).goos = "darwin" // for a native runner, whatever this test runs on
 	fakeLsRemote(t, readable("main"))
 	fakeStores(t, false)
 	noAgentRunning(t)

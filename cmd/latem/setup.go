@@ -304,9 +304,11 @@ func runSetup(cmd *cobra.Command, f setupFlags, deps setupDeps) error {
 		}
 	}
 
-	// Once, by the setup that first wrote config.toml (A124). A machine with
-	// no native runner has no use for it, and a control plane is told so.
-	if fresh && slices.ContainsFunc(cfg.Runners, func(r *config.Runner) bool { return r.Executor == config.ExecutorNative }) {
+	// Once, by the setup that first wrote config.toml (A124). Without a
+	// native runner the yes would allow nothing, so it is not asked for.
+	if fresh && !hasNativeRunner(cfg) {
+		printf(out, "  latem.dev cannot install tools here: that takes a native runner, and this machine has none\n")
+	} else if fresh {
 		if err := setupInstallTools(cmd, p, paths); err != nil {
 			return err
 		}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -27,9 +28,11 @@ const installToolsLine = "[agent] install_tools = true"
 const installToolsAsks = `latem.dev can then ask this machine to install tools: only from latem's own
 list, by name, at most 20 a day. In a later latem a build of a branch you
 allow here can too, for a tool its own files name. Whoever gets into
-latem.dev, or into your account there, can as well. For it, latem never
-moves a tool you already have to another version, runs sudo, accepts a
-licence or installs Xcode. Homebrew may upgrade a library a new tool needs.`
+latem.dev, or into your account there, can as well.
+
+For latem.dev it never runs sudo, accepts a licence or installs Xcode, and
+never moves a tool you already have to another version. Homebrew may upgrade
+a library that a new tool needs.`
 
 func installToolsCommand() string { return "latem setup apply " + itemInstallTools + configDirFlag() }
 
@@ -75,6 +78,9 @@ func runInstallTools(cmd *cobra.Command, off bool) error {
 			itemInstallTools, notOne, installToolsCommand())
 		return &ExitError{Code: ExitNoTerminal, Err: errors.New(itemInstallTools + " is a person's to turn on")}
 	}
+	if !hasNativeRunner(cfg) {
+		printf(out, "This machine has no native runner. Until it has one, it refuses every install latem.dev asks for.\n\n")
+	}
 	yes, err := askInstallTools(in, out, "", nil)
 	if err != nil {
 		return err
@@ -106,6 +112,12 @@ func askInstallTools(in *os.File, out io.Writer, indent string, p *prompter) (bo
 		p.in.Reset(in)
 	}
 	return p.confirm(indent+"Write this to config.toml?", false)
+}
+
+// hasNativeRunner is whether steps run on the machine itself, where a tool
+// installed on it can be found. A setup is refused without one (A124).
+func hasNativeRunner(cfg *config.Config) bool {
+	return slices.ContainsFunc(cfg.Runners, func(r *config.Runner) bool { return r.Executor == config.ExecutorNative })
 }
 
 // setupInstallTools is the question in the setup that first wrote this

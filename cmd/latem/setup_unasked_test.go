@@ -547,7 +547,8 @@ func TestInstallTools_LikeLeavesItOut(t *testing.T) {
 
 // The first setup asks once, and off a terminal says how instead.
 func TestInstallTools_TheFirstSetupAsks(t *testing.T) {
-	fakeSetup(t, true)
+	rec := fakeSetup(t, true)
+	rec.goos = "darwin" // for a native runner, whatever this test runs on
 	fakeStores(t, false)
 	noAgentRunning(t)
 	fakeRepoFiles(t, fstest.MapFS{})
@@ -585,4 +586,22 @@ func TestInstallTools_TheFirstSetupAsks(t *testing.T) {
 	if loadConfigIn(t, dir).Agent.InstallTools {
 		t.Error("on without a person")
 	}
+
+	// With docker runners alone the yes would allow nothing, so setup says
+	// so and asks nobody. A person who goes and turns it on is told too.
+	rec.goos = "linux"
+	dir = filepath.Join(privateTempDir(t), "fresh")
+	screen, stderr, err := atTerminal(t, terminalSession{}, args(dir)...)
+	if err != nil {
+		t.Fatalf("%v\n%s\n%s", err, screen, stderr)
+	}
+	lacks(t, screen, "latem.dev cannot install tools here: that takes a native runner")
+	if strings.Contains(screen, "May latem.dev install tools") || loadConfigIn(t, dir).Agent.InstallTools {
+		t.Errorf("asked, or turned on, with no native runner:\n%s", screen)
+	}
+	screen, stderr, err = atTerminal(t, terminalSession{prompt: installToolsAsked, answer: "y"}, "setup", "apply", "install-tools", "--config-dir", dir)
+	if err != nil || !loadConfigIn(t, dir).Agent.InstallTools {
+		t.Fatalf("%v\n%s\n%s", err, screen, stderr)
+	}
+	lacks(t, screen, "This machine has no native runner")
 }

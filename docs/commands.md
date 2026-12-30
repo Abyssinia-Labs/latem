@@ -214,9 +214,12 @@ Write this to config.toml? [y/N]
 ```
 
 It asks only at a terminal, and exits `4` anywhere else. The first `latem setup`
-on a machine asks too. `latem setup apply install-tools --off` turns it off from
-anywhere, and a setup that is running stops after the tool it is on. No restart is
-needed: the agent reads the file before every install.
+on a machine asks too, if it gave the machine a native runner: tools are for steps
+that run on the machine itself, and without one every install is refused.
+
+`latem setup apply install-tools --off` turns it off from anywhere, and a setup that
+is running stops after the tool it is on. No restart is needed: the agent reads the
+file before every install.
 
 An install that latem.dev asks for is stricter than one you type:
 
