@@ -12,9 +12,12 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/Abyssinia-Labs/latem/internal/agent"
 	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/readiness"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
+	"github.com/Abyssinia-Labs/latem/internal/system"
+	"github.com/Abyssinia-Labs/latem/internal/tools"
 )
 
 // `latem setup apply` (A94): what the setup screen does to close an item, for
@@ -25,25 +28,44 @@ import (
 // (A60), its config.toml changes go through applyChanges and editConfig's
 // load gate, and a kind goes on with its label only once proveKind passes.
 // What is a person's stays a person's, and says so with exit 4 (A89).
+//
+// It also takes tools by name (A125), whether or not a job here needs one:
+// setup_tools.go does those.
 
 type setupApplyFlags struct {
-	kind string
-	json bool
+	kind  string
+	json  bool
+	repos []string
 }
 
 func newSetupApplyCommand() *cobra.Command {
 	var f setupApplyFlags
 	cmd := &cobra.Command{
-		Use:   "apply <item-id>... | --kind K",
-		Short: "Close what `latem setup --json` says is in the way, without the screen",
-		Long: `Close what ` + "`latem setup --json`" + ` says stands in the way of a kind of build,
-as the setup screen would, without the screen: for an agent with a shell on
-this machine, or a script.
+		Use:   "apply <tool>... | <item-id>... | --kind K",
+		Short: "Install tools by name, or close what `latem setup --json` says is in the way, without the screen",
+		Long: `Install tools by name, or close what ` + "`latem setup --json`" + ` says stands in the
+way of a kind of build, as the setup screen would, without the screen: for an
+agent with a shell on this machine, or a script.
 
-Each id is an item's, from the plan. --kind K is every item of the kind K,
-and then the kind itself: once nothing is in the way, its check runs in a
-step's environment, and the runner gains the kind's label only if the check
-passes. With ids as well, --kind K only says to find them in K, since an id
+  latem setup apply go jdk-17
+
+A tool is one of latem's list: ` + strings.Join(tools.Names(), ", ") + `.
+latem runs what installs it, tells the native runner's steps where it is, and
+checks that a job's step finds it. One that is here already is said, and is
+not an error. On Linux most are packages, so the command is printed for a
+person to type.
+
+An exact version, rust-1.100.1, is for the repositories on this machine whose
+files pin it, or the one --repo names. It comes from the tool's maker, only
+their jobs find it, and the machine's own version stays as it is. node, bun,
+go and rust have them.
+
+Otherwise each id is an item's, from the plan. A name that is both is the
+tool, which closes the item too; with --kind it is the item.
+
+--kind K is every item of the kind K, and then the kind itself: once nothing
+is in the way, its check runs in a step's environment, and the runner gains
+the kind's label only if the check passes. With ids as well, --kind K only says to find them in K, since an id
 can be in more than one kind, and K is not switched on: --kind K alone does
 that, once its items are closed.
 
@@ -68,19 +90,22 @@ Each item gets a line on stderr: what ran, what was written, what is left.
 --json prints the plan afterwards on stdout, as ` + "`latem setup --json`" + ` does.
 
 Exit codes:
-  0  every item named was closed
+  0  every tool named is here, and every item was closed
   1  one was not: a command failed, a check failed, or a person said no;
      what came after it was not tried
-  2  usage: an id or a kind this machine's plan does not have
+  2  usage: a name that is no tool latem installs and no item here, or a
+     kind this machine's plan does not have; nothing was done
   4  one is a person's to do, and the lines above say what to ask them`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 && f.kind == "" {
-				return usageErrorf("name an item by its id, or a kind with --kind; `latem setup --json` lists both")
+				return usageErrorf("name a tool (%s), an item by its id, or a kind with --kind; `latem setup --json` lists the last two",
+					strings.Join(tools.Names(), ", "))
 			}
 			return runSetupApply(cmd, args, f, newSetupDeps())
 		},
 	}
 	cmd.Flags().StringVar(&f.kind, "kind", "", "alone: every item of the kind `K`, then K itself, on with its label once its check passes; with ids: find them in K")
+	cmd.Flags().StringSliceVar(&f.repos, "repo", nil, "the repository an exact version is for, when its files do not pin it (repeatable)")
 	cmd.Flags().BoolVar(&f.json, "json", false, "print the plan afterwards, as setup --json does")
 	return cmd
 }
@@ -103,13 +128,14 @@ type applier struct {
 	deps setupDeps
 	plan readiness.Plan
 
-	wrote   bool     // config.toml changed
-	touched []string // the kinds an item was found in, for what is left
-	failed  []string // ids, each with why
-	persons []string // ids that are a person's
+	wrote     bool     // config.toml changed
+	installed bool     // a tool came that was not here
+	touched   []string // the kinds an item was found in, for what is left
+	failed    []string // ids, each with why
+	persons   []string // ids that are a person's
 }
 
-func runSetupApply(cmd *cobra.Command, ids []string, f setupApplyFlags, deps setupDeps) error {
+func runSetupApply(cmd *cobra.Command, names []string, f setupApplyFlags, deps setupDeps) error {
 	paths := config.DerivePaths(configDir())
 	if _, err := os.Stat(paths.File); err != nil {
 		return usageErrorf("this machine has no config yet; run `latem setup` first")
@@ -119,21 +145,51 @@ func runSetupApply(cmd *cobra.Command, ids []string, f setupApplyFlags, deps set
 		return err
 	}
 	ctx := cmd.Context()
-	m, err := openMachineView(ctx, cfg, deps.toolchains, fromMirrorThenRemote)
+	wanted, ids, notTools, err := toolsAndItems(names, f.kind, deps.toolchains.host())
 	if err != nil {
 		return err
 	}
-	defer m.close()
-	plan, err := m.plan(ctx)
-	if err != nil {
-		return err
-	}
-	targets, err := applyTargets(plan, ids, f.kind)
+	repos, err := exactFor(f.repos, wanted)
 	if err != nil {
 		return err
 	}
 
-	a := &applier{ctx: ctx, cmd: cmd, w: cmd.ErrOrStderr(), view: m, deps: deps, plan: plan}
+	a := &applier{ctx: ctx, cmd: cmd, w: cmd.ErrOrStderr(), deps: deps}
+	defer func() {
+		if a.view != nil {
+			a.view.close()
+		}
+	}()
+	var targets []applyTarget
+	// The plan reads every repository, which a tool by name has no use for.
+	planned := len(ids) > 0 || f.kind != "" || f.json
+	if planned {
+		if a.view, err = openMachineView(ctx, cfg, deps.toolchains, fromMirrorThenRemote); err != nil {
+			return err
+		}
+		if a.plan, err = a.view.plan(ctx); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			// Said as the tool it was meant for, when nothing here has the id.
+			now, _ := readiness.CurrentID(id)
+			if why := notTools[id]; why != nil && f.kind == "" && len(itemsWith(a.plan, now, "")) == 0 {
+				return usageErrorf("%v. Nor is it an item here. %s", why, idsThereAre(a.plan, nil))
+			}
+		}
+		if len(ids) > 0 || f.kind != "" {
+			if targets, err = applyTargets(a.plan, ids, f.kind); err != nil {
+				return err
+			}
+		}
+	}
+
+	if len(wanted) > 0 {
+		a.tools(wanted, repos)
+		if planned {
+			a.look()
+		}
+	}
 	for i, t := range targets {
 		if len(a.failed) > 0 {
 			// What failed may be what the rest needs: the plan puts a JDK
@@ -149,8 +205,13 @@ func runSetupApply(cmd *cobra.Command, ids []string, f setupApplyFlags, deps set
 			a.item(t)
 		}
 	}
-	if a.wrote {
+	switch {
+	case a.wrote:
 		a.tellAgent(paths)
+	case a.installed:
+		// Nothing for it to read, and something for it to find: a reload has
+		// it look again now, and not in a quarter of an hour.
+		_, _ = signalReload(paths, agent.DefaultReloadWait)
 	}
 	a.left()
 	if f.json {
@@ -159,6 +220,92 @@ func runSetupApply(cmd *cobra.Command, ids []string, f setupApplyFlags, deps set
 		}
 	}
 	return a.verdict()
+}
+
+// toolsAndItems sorts the names on the command line (A125): a tool of latem's
+// list, or else an item's id, with why it is no tool in case it is no item
+// either. A tool's name wins over an item's that reads the same, node or go:
+// the item is that tool missing, so installing the tool closes it, and says
+// besides that a step finds it. With --kind every name is an item's.
+func toolsAndItems(names []string, kind string, host system.Host) ([]tools.Choice, []string, map[string]error, error) {
+	if kind != "" {
+		return nil, names, nil, nil
+	}
+	var asTools, ids []string
+	notTools := map[string]error{}
+	for _, name := range names {
+		if _, err := tools.Parse(name); err != nil {
+			ids, notTools[name] = append(ids, name), err
+			continue
+		}
+		asTools = append(asTools, name)
+	}
+	wanted, err := parseTools(asTools, host)
+	if err != nil {
+		return nil, nil, nil, usageErrorf("%v", err)
+	}
+	return wanted, ids, notTools, nil
+}
+
+// exactFor reads --repo, which only an exact version has a use for.
+func exactFor(repos []string, wanted []tools.Choice) ([]string, error) {
+	if len(repos) == 0 {
+		return nil, nil
+	}
+	if !slices.ContainsFunc(wanted, tools.Choice.ForProject) {
+		return nil, usageErrorf("--repo says which repository an exact version is for, such as rust-1.100.1; what is named here is for every job")
+	}
+	var keys []string
+	for _, r := range repos {
+		key, err := resolveRepoKey(r)
+		if err != nil {
+			return nil, usageErrorf("--repo: %v", err)
+		}
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
+}
+
+// configDirFlag is what a command to type needs when latem runs on another
+// config directory than its own.
+func configDirFlag() string {
+	if global.configDir == "" {
+		return ""
+	}
+	return " --config-dir " + shellWord(global.configDir)
+}
+
+// tools sets up each tool, with a line for what came of it.
+func (a *applier) tools(wanted []tools.Choice, repos []string) {
+	t := &toolSetup{ctx: a.ctx, deps: a.deps.toolchains, out: a.w, view: a.view, repos: repos}
+	t.finished = func(r toolOutcome) {
+		name := r.choice.Name()
+		a.wrote = a.wrote || len(r.wrote) > 0
+		a.installed = a.installed || len(r.ran) > 0
+		switch r.state {
+		case toolReady:
+			printf(a.w, "%s: %s\n", name, strings.Join(append(r.did(), r.found()), "; "))
+		case toolPerson:
+			printf(a.w, "%s: %s\n", name, strings.Join(append(r.did(), "the rest is a person's to do"+because(r.why)), "; "))
+			for _, l := range todoLines(r.todo) {
+				printf(a.w, "  %s\n", l)
+			}
+			printf(a.w, "  then: %s\n", applyLine(applyTarget{id: name}))
+			a.persons = append(a.persons, name)
+		case toolFailed:
+			for _, d := range r.did() {
+				printf(a.w, "%s: %s\n", name, d)
+			}
+			a.fail(name, r.why)
+		}
+		for _, n := range r.notes {
+			printf(a.w, "  %s\n", n)
+		}
+	}
+	t.all(wanted)
+	a.view = t.view
 }
 
 // applyTargets reads the command line against the plan: every id named must
@@ -435,10 +582,7 @@ func applyLine(t applyTarget) string {
 	if t.kind != "" {
 		line += " --kind " + t.kind
 	}
-	if global.configDir != "" {
-		line += " --config-dir " + shellWord(global.configDir)
-	}
-	return line
+	return line + configDirFlag()
 }
 
 // change writes changes to config.toml as the screen's apply hook does. A

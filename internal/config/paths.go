@@ -54,6 +54,9 @@ type Paths struct {
 	// resolved to (A42 phase 5). Shared across runs like a cache, because
 	// that is what it is.
 	Actions string
+	// Tools holds one folder per exact version of a tool a repository pins
+	// (A125), each read only by that repository's jobs.
+	Tools string
 	// ReloadStatus is the running agent's account of its config: written when
 	// it starts and after every SIGHUP, read by `latem service reload` to say
 	// what a reload applied and to know that the agent holding the lock is one
@@ -81,6 +84,7 @@ const (
 	logsName       = "logs"
 	artifactsName  = "artifacts"
 	actionsName    = "actions"
+	toolsName      = "tools"
 	secretsEnvName = "secrets.env"
 	tokenName      = "agent.key"
 	reloadName     = "agent.reload"
@@ -138,6 +142,7 @@ func derivePaths(dir string) Paths {
 		Logs:       filepath.Join(dir, logsName),
 		Artifacts:  filepath.Join(dir, artifactsName),
 		Actions:    filepath.Join(dir, actionsName),
+		Tools:      filepath.Join(dir, toolsName),
 		SecretsEnv: filepath.Join(dir, secretsEnvName),
 		TokenFile:  filepath.Join(dir, tokenName),
 

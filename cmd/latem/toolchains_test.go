@@ -16,6 +16,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/readiness"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
 	"github.com/Abyssinia-Labs/latem/internal/system"
+	"github.com/Abyssinia-Labs/latem/internal/toolstore"
 )
 
 // fakeMachine is what setup's toolchains step finds and does: a tool is
@@ -41,6 +42,15 @@ type fakeMachine struct {
 	// docker is the agent's daemon as agentDocker would find it (A106); nil
 	// is not asked.
 	docker *readiness.Docker
+	// os is the machine's, "" for a Mac. versions are what a tool says of
+	// itself, by name, and broken the tools a step cannot run (A125).
+	os       system.Host
+	versions map[string]string
+	broken   map[string]bool
+	// noLineTools is a Mac without Apple's Command Line Tools.
+	noLineTools bool
+	// store is where exact versions come from and go.
+	store toolstore.Store
 }
 
 func newFakeMachine() *fakeMachine {
@@ -86,7 +96,27 @@ func (m *fakeMachine) deps() toolchainDeps {
 		brewOwner: func(string) (string, bool) {
 			return m.brewOwner, m.brewOwner == ""
 		},
-		host: func() system.Host { return system.Host{OS: "macOS", Arch: "arm64"} },
+		host: func() system.Host {
+			if m.os.OS != "" {
+				return m.os
+			}
+			return system.Host{OS: "macOS", Arch: "arm64"}
+		},
+		base: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+		home: "/Users/me",
+		find: func(name, list string) string {
+			if dir, ok := m.dirs[name]; ok && slices.Contains(filepath.SplitList(list), dir) {
+				return dir + "/" + name
+			}
+			return ""
+		},
+		step:      m.step,
+		lineTools: func(context.Context) bool { return !m.noLineTools },
+		store: func(p config.Paths) toolstore.Store {
+			s := m.store
+			s.Dir = p.Tools
+			return s
+		},
 		stores: func(p config.Paths) (secretStores, error) {
 			if m.vault == nil {
 				return secretStores{}, nil
@@ -106,6 +136,38 @@ func (m *fakeMachine) deps() toolchainDeps {
 			return *m.docker
 		},
 	}
+}
+
+// step answers a tool's check from what the machine has: the program found on
+// the step's PATH, or what JAVA_HOME and ANDROID_HOME name.
+func (m *fakeMachine) step(_ context.Context, _ bool, env map[string]string, script string) (string, error) {
+	first, _, _ := strings.Cut(script, ";")
+	name, isCommand := strings.CutPrefix(first, "command -v ")
+	where := ""
+	switch {
+	case isCommand:
+		for _, dir := range filepath.SplitList(env["PATH"]) {
+			if m.dirs[name] == dir {
+				where = dir + "/" + name
+				break
+			}
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil && !strings.HasPrefix(dir, "/opt/") && !strings.HasPrefix(dir, "/usr/") && dir != "/bin" {
+				where = dir + "/" + name // an exact version, unpacked for real
+				break
+			}
+		}
+	case strings.Contains(script, "javac"):
+		name, where = "javac", env["JAVA_HOME"]
+	default:
+		name, where = "adb", env["ANDROID_HOME"]
+	}
+	if where == "" || m.broken[name] {
+		return where + "\nit does not run", errors.New("exit status 1")
+	}
+	if !strings.Contains(script, ";") {
+		return "a profile that talks\n" + where + "\n", nil
+	}
+	return where + "\n" + name + " version " + m.versions[name] + "\n", nil
 }
 
 // setupMachine writes a Mac's config — a native macos runner and a docker

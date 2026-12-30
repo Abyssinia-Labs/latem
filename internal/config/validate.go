@@ -17,6 +17,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/registry"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
 	"github.com/Abyssinia-Labs/latem/internal/selfupdate"
+	"github.com/Abyssinia-Labs/latem/internal/tools"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
@@ -324,6 +325,7 @@ func validateRepos(cfg *Config) []error {
 		if repo.GitHub != "" && !githubSlugPattern.MatchString(repo.GitHub) {
 			add("repos.%s: github = %q must be owner/name, the repository as GitHub names it", name, repo.GitHub)
 		}
+		problems = append(problems, validateRepoTools(name, repo.Tools)...)
 		problems = append(problems, validateVars("repos."+name+".vars", repo.Vars)...)
 		for _, env := range sortedKeys(repo.Environments) {
 			if strings.TrimSpace(env) == "" {
@@ -332,6 +334,28 @@ func validateRepos(cfg *Config) []error {
 			problems = append(problems, validateVars("repos."+name+".environments."+env+".vars", repo.Environments[env].Vars)...)
 		}
 		problems = appendDuration(problems, "repos."+name+".approval_ttl", &repo.ApprovalTTL, DefaultApprovalTTL)
+	}
+	return problems
+}
+
+// validateRepoTools holds a repository's tools to exact versions of latem's
+// list (A125): each becomes a folder's name and a PATH entry, and two
+// versions of one tool would leave the first to win in silence.
+func validateRepoTools(repo string, names []string) []error {
+	var problems []error
+	seen := map[string]string{}
+	for i, n := range names {
+		c, err := tools.Parse(n)
+		switch {
+		case err != nil:
+			problems = append(problems, fmt.Errorf("repos.%s: tools[%d]: %w", repo, i, err))
+		case !c.ForProject():
+			problems = append(problems, fmt.Errorf("repos.%s: tools[%d] is %q; it takes exact versions, such as rust-1.100.1 — `latem setup apply %s` installs that one for every job", repo, i, n, n))
+		case seen[c.Tool.Name] != "":
+			problems = append(problems, fmt.Errorf("repos.%s: tools has both %s and %s; a job finds one version of %s", repo, seen[c.Tool.Name], n, c.Tool.Title))
+		default:
+			seen[c.Tool.Name] = n
+		}
 	}
 	return problems
 }

@@ -13,11 +13,13 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/Abyssinia-Labs/latem/internal/agent"
 	"github.com/Abyssinia-Labs/latem/internal/broker/remote"
 	"github.com/Abyssinia-Labs/latem/internal/capacity"
 	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/readiness"
 	"github.com/Abyssinia-Labs/latem/internal/system"
+	"github.com/Abyssinia-Labs/latem/internal/tools"
 )
 
 type setupFlags struct {
@@ -30,6 +32,9 @@ type setupFlags struct {
 	noDocker         bool
 	noBrowser        bool
 	json, plain      bool
+	tools            []string
+	// wanted is tools, read.
+	wanted []tools.Choice
 }
 
 func newSetupCommand() *cobra.Command {
@@ -76,6 +81,14 @@ done — each step looks at what is there and does only what is missing:
   5. service       installs the agent as a user service and starts it, or
                    restarts it when an earlier step changed what it runs.
   6. doctor        checks the result and names the fix for anything wrong.
+
+With --tools node,go,jdk-17 it asks nothing about toolchains. Instead, once
+the machine is approved in the browser, it installs those tools and checks
+that a job's step finds each (A125). The names are
+` + strings.Join(tools.Names(), ", ") + `;
+` + "`latem setup apply --help`" + ` says more. What only a person can do, such as
+Xcode or a package on Linux, is listed at the end with the command that goes
+on from there. A tool that fails does not stop setup, which then exits 1.
 
 Registering before the service starts, rather than after, is deliberate: the
 control plane connection is read only when the agent starts, so the other
@@ -124,9 +137,22 @@ Exit codes:
 				if f.like != "" {
 					return usageErrorf("--like writes to config.toml, and --json changes nothing; run them apart")
 				}
+				if cmd.Flags().Changed("tools") {
+					return usageErrorf("--tools installs, and --json changes nothing; run them apart")
+				}
 				return runSetupPlan(cmd, newSetupDeps())
 			}
-			return runSetup(cmd, f, newSetupDeps())
+			deps := newSetupDeps()
+			if cmd.Flags().Changed("tools") {
+				// Read before anything is written, for the reason --code is.
+				if f.wanted, err = parseTools(trimmed(f.tools), deps.toolchains.host()); err != nil {
+					return usageErrorf("--tools: %v", err)
+				}
+				if len(f.wanted) == 0 {
+					return usageErrorf("--tools takes names, with a comma between them: %s", strings.Join(tools.Names(), ","))
+				}
+			}
+			return runSetup(cmd, f, deps)
 		},
 	}
 	cmd.AddCommand(newSetupAndroidSDKCommand(), newSetupApplyCommand())
@@ -136,6 +162,7 @@ Exit codes:
 	cmd.Flags().StringSliceVar(&f.repos, "repo", nil, "a GitHub repository this machine builds, as owner/name (repeatable)")
 	cmd.Flags().StringVar(&f.like, "like", "", "copy another machine's [actions] allowed, and at a terminal its [label_aliases] and the two settings: a host ssh reaches, or its config.toml")
 	cmd.Flags().StringVar(&f.image, "image", "", "default_image for the docker runner (default: latem-ubuntu, pinned by digest)")
+	cmd.Flags().StringSliceVar(&f.tools, "tools", nil, "tools to install once this machine is approved, as node,go,jdk-17; asks nothing about the rest")
 	cmd.Flags().BoolVar(&f.noRegister, "no-register", false, "do not register with a control plane; this machine runs local builds only")
 	cmd.Flags().BoolVar(&f.noService, "no-service", false, "do not install or restart the agent service")
 	cmd.Flags().BoolVar(&f.noDocker, "no-docker", false, "on a Mac, do not add a docker runner even if Docker answers")
@@ -283,24 +310,24 @@ func runSetup(cmd *cobra.Command, f setupFlags, deps setupDeps) error {
 		return err
 	}
 
-	// 3 — toolchains.
-	step("3/6 toolchains")
-	var wrote bool
-	if !f.plain && canDrawScreen(cmd) {
-		wrote, err = runSetupScreen(cmd, deps.toolchains)
+	// 3 and 4 — toolchains, then register. With --tools the machine is
+	// approved first (A125): nothing is installed on one whose person said no,
+	// or never answered.
+	var installed []toolOutcome
+	if len(f.wanted) == 0 {
+		step("3/6 toolchains")
+		if wrote, err := toolchainsStep(cmd, p, f, deps); err != nil {
+			return err
+		} else if wrote {
+			changed = true
+		}
+		if cfg, err = loadConfig(); err != nil {
+			return err
+		}
+		step("4/6 register")
 	} else {
-		wrote, err = setupToolchains(cmd, p, deps.toolchains)
+		step("3/6 register")
 	}
-	if err != nil {
-		return err
-	}
-	changed = changed || wrote
-	if cfg, err = loadConfig(); err != nil {
-		return err
-	}
-
-	// 4 — register.
-	step("4/6 register")
 	switch {
 	case f.noRegister:
 		printf(out, "  skipped (--no-register): this machine builds what `latem run` asks, and nothing else\n")
@@ -314,6 +341,15 @@ func runSetup(cmd *cobra.Command, f setupFlags, deps setupDeps) error {
 			return err
 		}
 		changed = true
+	}
+	arrived := false
+	if len(f.wanted) > 0 {
+		step("4/6 tools")
+		installed = setupTools(ctx, out, deps.toolchains, f.wanted)
+		for _, r := range installed {
+			changed = changed || len(r.wrote) > 0
+			arrived = arrived || len(r.ran) > 0
+		}
 	}
 
 	// 5 — service.
@@ -345,12 +381,25 @@ func runSetup(cmd *cobra.Command, f setupFlags, deps setupDeps) error {
 			}
 		default:
 			printf(out, "  installed and running (%s)\n", state.Path)
+			if arrived {
+				// A reload has it look now at what it can build.
+				_, _ = signalReload(paths, agent.DefaultReloadWait)
+			}
 		}
 	}
 
 	// 6 — doctor.
 	step("6/6 doctor")
 	doctorErr := deps.doctor(cmd)
+
+	printYours(out, installed)
+	if err := failedTools(installed); err != nil {
+		if doctorErr != nil {
+			printf(out, "\n%v\n", err)
+		} else {
+			doctorErr = err
+		}
+	}
 
 	printf(out, "\n%s\n", st.heading("next"))
 	if len(liked.held) > 0 {
@@ -362,6 +411,25 @@ func runSetup(cmd *cobra.Command, f setupFlags, deps setupDeps) error {
 	printf(out, "  latem workflows check --repo <key>  what this machine can run of it, and the fix for the rest\n")
 	printf(out, "  latem secrets set NAME              a value its workflows read (--repo, --env to scope it)\n")
 	return doctorErr
+}
+
+// toolchainsStep shows what this machine builds and asks about the rest: the
+// screen, or a question at a time. It reports whether config.toml changed.
+func toolchainsStep(cmd *cobra.Command, p *prompter, f setupFlags, deps setupDeps) (bool, error) {
+	if !f.plain && canDrawScreen(cmd) {
+		return runSetupScreen(cmd, deps.toolchains)
+	}
+	return setupToolchains(cmd, p, deps.toolchains)
+}
+
+func trimmed(list []string) []string {
+	var out []string
+	for _, s := range list {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // setupRepositories adds the repositories this machine builds: those --repo

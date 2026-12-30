@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"io/fs"
+	"maps"
 	"regexp"
 	"slices"
 
+	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/needs"
 	"github.com/Abyssinia-Labs/latem/internal/source"
 	"github.com/Abyssinia-Labs/latem/internal/system"
+	"github.com/Abyssinia-Labs/latem/internal/tools"
+	"github.com/Abyssinia-Labs/latem/internal/toolstore"
 	"github.com/Abyssinia-Labs/latem/internal/workflow"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
@@ -111,6 +115,33 @@ func requirementsOf(r needs.Report) []protocol.Requirement {
 		if !slices.Contains(out, req) {
 			out = append(out, req)
 		}
+	}
+	return out
+}
+
+// toolsAdvert is which of latem's own list of tools this machine has (A125):
+// the names `latem setup --tools` takes, never a path. An exact version is
+// named when it is in the store, with the repositories that have it.
+func toolsAdvert(t system.Toolchains, docker bool, cfg *config.Config) *protocol.Tools {
+	out := &protocol.Tools{Have: []protocol.Tool{}}
+	for _, name := range needs.Here(t, docker) {
+		out.Have = append(out.Have, protocol.Tool{Name: name})
+	}
+	store := toolstore.Store{Dir: cfg.Paths.Tools}
+	exact := map[string][]string{}
+	for _, key := range slices.Sorted(maps.Keys(cfg.Repos)) {
+		for _, name := range cfg.Repos[key].Tools {
+			c, err := tools.Parse(name)
+			if err != nil {
+				continue
+			}
+			if _, here := store.Bin(c); here {
+				exact[name] = append(exact[name], key)
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(exact)) {
+		out.Have = append(out.Have, protocol.Tool{Name: name, Repos: exact[name]})
 	}
 	return out
 }

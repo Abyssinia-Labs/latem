@@ -149,6 +149,56 @@ itself with `ssh -tt` or `script`. It is a guard against an agent approving,
 not a wall against whoever holds the account, who could edit `config.toml`
 instead (RUNNER_SPEC A89). Over ssh, log in and run it at the prompt.
 
+## `latem setup apply`: tools by name
+
+`latem setup apply go jdk-17` installs tools, and checks that a job finds them.
+
+```console
+$ latem setup apply go jdk-17
+$ brew install go
+…
+go: ran brew install go; a job's step finds it, 1.27.5 at /opt/homebrew/bin/go
+$ brew install openjdk@17
+…
+jdk-17: ran brew install openjdk@17; wrote path_prepend = […]; JAVA_HOME = "…"; a job's step finds it, 17.0.15 at …
+```
+
+The names are `node`, `bun`, `python`, `go`, `rust`, `ruby`, `jdk-17` (any
+number), `android-sdk` (or `android-sdk-36` with a platform),
+`android-emulator`, `cocoapods`, `fastlane`, `xcodegen`, `ios-simulator` and
+`docker`. Several at a time is fine. One that is here already is said and left
+alone. A name that is not on the list is exit `2` with the list, and nothing is
+done.
+
+**The check is a job's, not your shell's.** Each tool is run as a native step
+would run it, with the service's PATH. A tool that is installed where no step
+looks, such as a keg-only JDK or `~/.bun/bin`, is added to the native runner's
+`path_prepend`, `JAVA_HOME` or `ANDROID_HOME` in config.toml first. A `JAVA_HOME`
+you set stays yours.
+
+**What only a person can do is printed, with exit `4`**: every package on
+Linux, since it wants `sudo`, Homebrew and Xcode themselves, the Android SDK's
+licence, and Docker on a Mac. Do it, then run the command it prints.
+
+```console
+$ latem setup apply go        # on Debian
+go: the rest is a person's to do
+  sudo apt-get install -y golang-go
+  then: latem setup apply go
+```
+
+**An exact version is a project's.** `node-24.9.0`, `bun-1.4.2`, `go-1.27.5` and
+`rust-1.100.1` come from the tool's maker into `~/.latem/tools`, and only the jobs
+of the repositories whose files pin that version find it. `--repo <key>` names
+the repository when no file does. Your own Node or Rust stays as it is.
+
+The same names go to `latem setup --tools node,go,jdk-17`, for a new machine
+([Install](install.md)).
+
+A few names, such as `go` and `xcodegen`, are also ids of items in `latem setup
+--json`. The tool is meant, which closes the item too; with `--kind` it is the
+item (RUNNER_SPEC A125).
+
 ## `latem setup apply`: closing what is in the way, from a shell
 
 `latem setup --json` says what stands in the way of each kind of build and how

@@ -255,7 +255,7 @@ flight at once.
 ### 2.2 `protocol_version`
 
 `encode` sets `f.Version = protocol.Version` unconditionally, so **every frame
-in both directions carries it**. The current value is `"2.11"`.
+in both directions carries it**. The current value is `"2.12"`.
 
 **2.0 (amendment A52)** added the `plan` command and the `plan` frame that
 answers it, the workflow-run fields of `run` (§3.2), `update.outputs` (§4.2),
@@ -361,6 +361,12 @@ answers the job itself, without asking. A 2.10 agent refuses an `ack` carrying
 either field, but no control plane sends one except in answer to an `id_token`,
 which a 2.10 agent never sends. A control plane answers a 2.11 agent's hello
 with 2.11.
+
+**2.12 (amendment A125)** added a heartbeat's `tools` (§4.5): which tools of
+latem's own list the machine has. It explains, as `toolchains` does, and nothing
+routes on it. The agent sends it only to a control plane whose `hello` said 2.12
+or later, because a 2.11 one decodes a heartbeat strictly. A control plane
+answers a 2.12 agent's hello with 2.12.
 
 The agent's own test control plane fails a test if an inbound frame arrives
 without it, so a server that omits it is non-conformant against the suite that
@@ -893,6 +899,20 @@ native runners would find it: `xcode` (versions, `"26.0.1"`), `ios_simulator`,
 (the probed commands a step's PATH finds: `xcodegen`, `docker`) and
 `passwordless_sudo`. Versions and names, never a path. Sent only to a control
 plane that said 2.2, and absent until the agent's probe has run.
+
+`tools` (2.12, A125) is which tools of latem's own list this machine has: `have`,
+a list of `name` and, for an exact version, `repos`, the keys of the repositories
+whose jobs find it. The names are those `latem setup --tools` takes, as
+`test/conformance/testdata/tools.json` in the agent's repository lists them. A
+JDK is named by its major, `jdk-17`, and the Android SDK once for itself and once
+for each platform, `android-sdk-36`. A tool is there when a step on a native
+runner finds it. `have` is `[]` when the machine looked and has none, and `tools`
+is absent until it has looked. A control plane ignores a name it does not know: a
+newer agent has a longer list. Sent only to a control plane that said 2.12.
+
+```json
+"tools": { "have": [{ "name": "node" }, { "name": "jdk-17" }, { "name": "rust-1.100.1", "repos": ["kist"] }] }
+```
 
 `capacity` (2.3, A63) is the machine's size and what each runner's `concurrency`
 should be: `cpus`, `memory_gb`, `docker` (`cpus`, `memory_gb`: what the Docker

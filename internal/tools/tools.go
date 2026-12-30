@@ -14,6 +14,7 @@ package tools
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -320,6 +321,17 @@ func (c Choice) Steps(host system.Host) ([]Step, bool) {
 		steps[i].Words = strings.ReplaceAll(s.Words, "{version}", c.Version)
 	}
 	return steps, true
+}
+
+// StandIn reports a program that macOS keeps in a tool's place: its own Ruby
+// 2.6, which today's gems do not install on, and the python3 that, with no
+// developer directory, only offers to install one. lineTools is asked for the
+// second alone.
+func (t Tool) StandIn(host system.Host, path string, lineTools func() bool) bool {
+	if host.Linux() || filepath.Dir(path) != "/usr/bin" {
+		return false
+	}
+	return t.Name == Ruby || t.Name == Python && !lineTools()
 }
 
 // Needs are what has to be there before the choice is installed on host: the
