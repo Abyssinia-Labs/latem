@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -159,6 +160,28 @@ func TestGatedExecutorRefusesAnUnavailableRunner(t *testing.T) {
 	}
 	if err := env.Close(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// asking is a fake executor whose steps find one tool.
+type asking struct{ *fakeExecutor }
+
+func (asking) AskTools(_ context.Context, login bool, q []executor.ToolQuery) []executor.ToolAnswer {
+	return []executor.ToolAnswer{{Path: "/bin/" + q[0].Program, Said: fmt.Sprint(login)}}
+}
+
+// A job's versions are chosen, and its missing tools found, by asking the
+// runner. The wrapper every runner of an agent has passes that on, and says
+// nothing is known of one that cannot be asked.
+func TestGatedExecutorAsksForTools(t *testing.T) {
+	q := []executor.ToolQuery{{Program: "go"}}
+	g := &gatedExecutor{inner: asking{newFakeExecutor(t, "native")}}
+	if got := g.AskTools(t.Context(), true, q); len(got) != 1 || got[0] != (executor.ToolAnswer{Path: "/bin/go", Said: "true"}) {
+		t.Errorf("answered %+v", got)
+	}
+	g.inner = newFakeExecutor(t, "docker")
+	if got := g.AskTools(t.Context(), true, q); len(got) != 1 || got[0] != (executor.ToolAnswer{Unsure: true}) {
+		t.Errorf("one that cannot be asked answered %+v", got)
 	}
 }
 

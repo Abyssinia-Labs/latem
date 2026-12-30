@@ -302,6 +302,12 @@ type Store interface {
 	RecordInstall(ctx context.Context, runID, tool string, at time.Time) error
 	InstallsSince(ctx context.Context, since time.Time) ([]time.Time, error)
 
+	// RecordInstallFailure, ClearInstallFailure and InstallFailed remember
+	// the tools that could not be installed for a job (A128).
+	RecordInstallFailure(ctx context.Context, runID, tool string, at time.Time) error
+	ClearInstallFailure(ctx context.Context, tool string) error
+	InstallFailed(ctx context.Context, tool string) (InstallFailure, bool, error)
+
 	RecordArtifacts(ctx context.Context, runID string, refs []protocol.ArtifactRef) error
 	Artifacts(ctx context.Context, runID string) ([]protocol.ArtifactRef, error)
 
@@ -337,6 +343,18 @@ func (NotImplemented) RecordInstall(context.Context, string, string, time.Time) 
 
 func (NotImplemented) InstallsSince(context.Context, time.Time) ([]time.Time, error) {
 	return nil, unsupported("InstallsSince")
+}
+
+func (NotImplemented) RecordInstallFailure(context.Context, string, string, time.Time) error {
+	return unsupported("RecordInstallFailure")
+}
+
+func (NotImplemented) ClearInstallFailure(context.Context, string) error {
+	return unsupported("ClearInstallFailure")
+}
+
+func (NotImplemented) InstallFailed(context.Context, string) (InstallFailure, bool, error) {
+	return InstallFailure{}, false, unsupported("InstallFailed")
 }
 
 func (NotImplemented) Get(context.Context, string) (Run, error) {

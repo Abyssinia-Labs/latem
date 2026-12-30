@@ -34,6 +34,9 @@ const (
 // What it finds is run directly, by its path and in no shell.
 func (e *Executor) AskTools(ctx context.Context, login bool, queries []executor.ToolQuery) []executor.ToolAnswer {
 	out := make([]executor.ToolAnswer, len(queries))
+	for i := range out {
+		out[i].Unsure = true // until the shell has answered
+	}
 	if e.shellErr != nil || len(queries) == 0 {
 		return out
 	}
@@ -53,6 +56,7 @@ func (e *Executor) AskTools(ctx context.Context, login bool, queries []executor.
 			if filepath.IsAbs(path) {
 				out[at].Path = path
 			}
+			out[at].Unsure = path != "" && !filepath.IsAbs(path)
 			at++
 		}
 	}

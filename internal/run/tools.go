@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"path/filepath"
+	"slices"
 
 	"github.com/Abyssinia-Labs/latem/internal/executor"
 	"github.com/Abyssinia-Labs/latem/internal/jobtools"
@@ -12,12 +13,18 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/toolstore"
 	"github.com/Abyssinia-Labs/latem/internal/versions"
 	"github.com/Abyssinia-Labs/latem/internal/workflow"
+	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
 // decideTools works out which version of each tool the job gets (A127): what
 // its commit asks for, compared with what the machine has as the job starts.
 // Nil on any runner but a native one, where a job has what its image has.
 func (x *execution) decideTools(ctx context.Context, env map[string]string) []jobtools.Tool {
+	return x.decide(ctx, env, x.needs)
+}
+
+// decide is decideTools for what report says the job needs.
+func (x *execution) decide(ctx context.Context, env map[string]string, report *needs.Report) []jobtools.Tool {
 	if x.o.cfg == nil || executorName(x.runner) != needs.ExecutorNative {
 		return nil
 	}
@@ -39,10 +46,13 @@ func (x *execution) decideTools(ctx context.Context, env map[string]string) []jo
 	if repo := x.o.config().Repos[x.run.Repo]; repo != nil {
 		m.Config = repo.Tools
 	}
-	return jobtools.Decide(ctx, x.asks(ctx), x.needs, m)
+	return jobtools.Decide(ctx, x.asks(ctx), report, m)
 }
 
 func (x *execution) toolchains() *system.Toolchains {
+	if x.probed != nil {
+		return x.probed
+	}
 	if x.o.toolchains == nil {
 		return nil
 	}
@@ -100,7 +110,7 @@ func (x *execution) takeTools(ctx context.Context, env map[string]string) []stri
 	}
 	if tc := x.toolchains(); tc != nil && x.needs != nil {
 		for _, g := range jobtools.Gaps(needs.Gaps(*x.needs, *tc, needs.ExecutorNative), list) {
-			if g.File == "" && hasVersions(g.Requirement.Key) {
+			if g.File == "" && hasVersions(g.Requirement.Key) && !x.saidLacking(g.Requirement.Key) {
 				x.noteGap(g)
 			}
 		}
@@ -122,6 +132,14 @@ func (x *execution) takeTools(ctx context.Context, env map[string]string) []stri
 func hasVersions(key string) bool {
 	t, ok := tools.ForNeed(key)
 	return ok && len(t.Version.Pins) > 0
+}
+
+// saidLacking reports a need that gate 17a has said this machine lacks.
+func (x *execution) saidLacking(key string) bool {
+	return slices.ContainsFunc(x.installs, func(i protocol.JobInstall) bool {
+		c, err := tools.Parse(i.Name)
+		return err == nil && c.Tool.Need == key
+	})
 }
 
 // runnerSets reports a variable that the runner's own env has, which is its

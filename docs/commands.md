@@ -225,7 +225,8 @@ item (RUNNER_SPEC A125).
 
 Off unless you turn it on. With it on, latem.dev can ask this machine to install
 tools by the names above, and nothing else: it sends no command, no package and
-no download address.
+no download address. A job on a branch or tag you allow gets a tool that its commit needs
+as well ([Jobs](jobs.md#a-tool-the-machine-lacks)), and a pull request's job never does.
 
 ```console
 $ latem setup apply install-tools

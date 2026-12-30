@@ -68,6 +68,67 @@ type Update struct {
 	// asked, on its terminal update only (2.14, A124). Sent only to a control
 	// plane that says 2.14.
 	Tools []ToolResult `json:"tools,omitempty"`
+
+	// Installs are the tools a job's commit needs and its machine lacks, with
+	// what came of each before the first step: installed, or why not (2.15,
+	// A128). On the update to running of a job on a native runner, and again on
+	// its terminal one. Absent for a job that lacks nothing latem is sure of.
+	// They explain a build and decide nothing. Sent only to a control plane
+	// that said 2.15.
+	Installs []JobInstall `json:"installs,omitempty"`
+}
+
+// InstallReason is why a tool that a job needs was not installed for it.
+type InstallReason string
+
+const (
+	// InstallPullRequest: the job is a pull request's, or runs for one of its
+	// events. Nothing changes that, `latem approve` included.
+	InstallPullRequest InstallReason = "pull_request"
+	// InstallRef: the job's ref is no branch or tag that the repository's
+	// allowed_refs names. `latem approve` let the commit build, and no more.
+	InstallRef InstallReason = "ref"
+	// InstallLocal: a `latem try` or a changes run, whose commit nobody pushed.
+	InstallLocal InstallReason = "local"
+	// InstallOff: the machine's install_tools is off.
+	InstallOff InstallReason = "off"
+	// InstallPerson: installing it is a person's to do, or to finish.
+	InstallPerson InstallReason = "person"
+	// InstallLimit: the machine has started as many installs in 24 hours as
+	// it does unasked.
+	InstallLimit InstallReason = "limit"
+	// InstallDisk: the machine has less free than its runner asks for.
+	InstallDisk InstallReason = "disk"
+	// InstallBusy: another install on the machine did not end in time.
+	InstallBusy InstallReason = "busy"
+	// InstallFailedBefore: it failed for an earlier job in the last 24 hours.
+	InstallFailedBefore InstallReason = "failed_before"
+	// InstallFailed: it was tried for this job and failed.
+	InstallFailed InstallReason = "failed"
+	// InstallCancelled: the job was cancelled first.
+	InstallCancelled InstallReason = "cancelled"
+)
+
+// JobInstall is one tool that a job needs and that a step would not find, or
+// not in the version its commit asks for. It names a tool of latem's own list
+// and says nothing in the installer's words: those are in the run's log.
+type JobInstall struct {
+	// Name is the tool as `latem setup apply` takes it: go, jdk-17, node-22.
+	Name string `json:"name"`
+	// Result is one of [ToolInstalled], [ToolPresent] (another job had just
+	// installed it), [ToolYours], [ToolFailed] and [ToolNotTried].
+	Result ToolOutcome `json:"result"`
+	// Version is what a step finds now, when it is there and says so.
+	Version string `json:"version,omitempty"`
+	// Reason is set unless Result is installed or present. A reader that does
+	// not know one treats it as "not installed".
+	Reason InstallReason `json:"reason,omitempty"`
+	// Other: the machine has the tool, in another version than the commit asks
+	// for, so the job has one to run with either way.
+	Other bool `json:"other,omitempty"`
+	// StartedAt and FinishedAt are the install's own time, when there was one.
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 
 // Where a job's version of a tool is from.

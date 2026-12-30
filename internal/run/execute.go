@@ -17,6 +17,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
 	"github.com/Abyssinia-Labs/latem/internal/source"
 	"github.com/Abyssinia-Labs/latem/internal/store"
+	"github.com/Abyssinia-Labs/latem/internal/system"
 	"github.com/Abyssinia-Labs/latem/internal/workflow"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
@@ -70,7 +71,15 @@ type execution struct {
 	mirror   Mirror
 	needs    *needs.Report
 	versions []protocol.ToolVersion
-	sec      *secrets.Set
+	// committed is needs read from the commit in the mirror, strictly, and
+	// probed what the machine had when gate 17a looked. installs are what came
+	// of the tools the job lacked, and lacking those it still lacks, for its
+	// error if it fails (A128).
+	committed *needs.Report
+	probed    *system.Toolchains
+	installs  []protocol.JobInstall
+	lacking   []string
+	sec       *secrets.Set
 	// vars reads the job's variables when an expression first does (A96).
 	vars *varsReader
 	// secretPaths is where each secret that is a file was written, in the
@@ -284,6 +293,24 @@ func (x *execution) drive(ctx context.Context) Result {
 		return x.finish(ctx, fail(err, protocol.ErrDisk))
 	}
 
+	// Gate 17a: the tools the commit needs and this machine lacks. Before the
+	// caches, so that no lock of theirs is held for as long as it takes, and
+	// in its own time: a download is no overrun of the job's.
+	if jobCtx.Err() == nil {
+		took, err := x.installTools(ctx)
+		if took > 0 {
+			var cancel context.CancelFunc
+			jobCtx, cancel = context.WithDeadline(ctx, deadline.Add(took))
+			defer cancel()
+		}
+		if err != nil {
+			return x.finish(ctx, x.explain(fail(err, protocol.ErrDisk)))
+		}
+		if err := ctx.Err(); err != nil {
+			return x.finish(ctx, fail(err, protocol.ErrExecutor))
+		}
+	}
+
 	// Gate 18: cache volumes and their locks.
 	mounts, err := x.acquireCaches(jobCtx)
 	if err != nil {
@@ -305,10 +332,10 @@ func (x *execution) drive(ctx context.Context) Result {
 	x.describeResult()
 
 	// Gate 19: execute.
-	if err := x.to(jobCtx, protocol.StateRunning, protocol.Update{Runner: runner.Name, Versions: x.versions}); err != nil {
+	if err := x.to(jobCtx, protocol.StateRunning, protocol.Update{Runner: runner.Name, Versions: x.versions, Installs: x.installs}); err != nil {
 		return x.raced(err)
 	}
-	return x.finish(ctx, x.runSteps(jobCtx, resolved.Timeout))
+	return x.finish(ctx, x.explain(x.runSteps(jobCtx, resolved.Timeout)))
 }
 
 // acquire runs gates 6 through 11.
@@ -680,7 +707,7 @@ func (x *execution) terminateWith(ctx context.Context, out outcome, refs []proto
 	out.reason = x.redact(out.reason)
 
 	u := x.o.terminalUpdate(out, refs)
-	u.Tools = x.toolResults
+	u.Tools, u.Installs = x.toolResults, x.installs
 	if x.runner != nil {
 		u.Runner = x.runner.Name
 	}

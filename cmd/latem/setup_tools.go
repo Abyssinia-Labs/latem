@@ -249,6 +249,9 @@ func (t *toolSetup) machine(c tools.Choice) toolOutcome {
 				round--
 				continue
 			}
+			if r, done := t.unasked.held(t, &r); done {
+				return r
+			}
 		}
 		for _, argv := range l.fix {
 			line := needs.CommandLine(argv)

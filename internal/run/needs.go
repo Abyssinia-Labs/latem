@@ -58,8 +58,16 @@ func (x *execution) jobNeeds(reg *registry.Registry) *needs.Report {
 		return nil
 	}
 	defer func() { _ = root.Close() }()
-	fsys := root.FS()
+	return x.readNeeds(root.FS(), job, false)
+}
 
+// readNeeds reads the run's job from the files of its commit, or nil. strict
+// leaves out what the files do not say themselves: a matrix value that an
+// expression gave.
+func (x *execution) readNeeds(fsys fs.FS, job *registry.Job, strict bool) *needs.Report {
+	if job == nil {
+		return nil
+	}
 	if x.workflow == nil {
 		r := needs.RegistryJob(fsys, job)
 		return &r
@@ -78,6 +86,9 @@ func (x *execution) jobNeeds(reg *registry.Registry) *needs.Report {
 		return nil
 	}
 	leg := needs.Leg{Labels: job.RunsOn}
+	if strict {
+		leg.Computed = workflow.ComputedMatrix(declaredIn, key)
+	}
 	_ = json.Unmarshal(x.req.Matrix, &leg.Matrix)
 	r := needs.Job(fsys, declaredIn, key, leg)
 	return &r

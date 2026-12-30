@@ -15,6 +15,9 @@ type Lock struct{ f *os.File }
 // poll is how often a held lock is asked for again.
 const poll = 250 * time.Millisecond
 
+// ErrBusy: another install had the lock for as long as this one would wait.
+var ErrBusy = errors.New("another install is running on this machine")
+
 // Acquire takes the lock at path, waiting for as long as ctx lets it. waiting
 // is told once if somebody else holds it. The kernel lets go of it when its
 // holder dies, so there is no stale one.
@@ -40,7 +43,7 @@ func Acquire(ctx context.Context, path string, waiting func()) (*Lock, error) {
 		select {
 		case <-ctx.Done():
 			_ = f.Close()
-			return nil, fmt.Errorf("another install is running on this machine: %w", ctx.Err())
+			return nil, fmt.Errorf("%w: %w", ErrBusy, ctx.Err())
 		case <-time.After(poll):
 		}
 	}

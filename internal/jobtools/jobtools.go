@@ -65,6 +65,8 @@ type Own struct {
 	Path, Version string
 	// JavaHome is a JDK of the machine's that a step does not find by itself.
 	JavaHome string
+	// Unsure: no Path does not mean that a step finds none.
+	Unsure bool
 	// fetches: it is Go or rustup, which fetches the version its own file asks
 	// for and is never the wrong one for it.
 	fetches func(versions.Ask) bool
@@ -80,6 +82,8 @@ type Tool struct {
 	// Needed: the job was read to use it. Unsure: something in the job could
 	// not be read, so it may use it all the same.
 	Needed, Unsure bool
+	// Sure is how sure it is that the job uses the machine's ([needs.Certainty]).
+	Sure needs.Certainty
 	// Missing is the version config.toml names and this machine has no copy
 	// of, or "".
 	Missing string
@@ -104,7 +108,7 @@ func Decide(ctx context.Context, asks Asks, report *needs.Report, m Machine) []T
 		j := Tool{Tool: t, Unsure: report == nil || len(report.Unknown) > 0}
 		if report != nil {
 			if q, ok := report.Get(t.Need); ok {
-				j.Needed = true
+				j.Needed, j.Sure = true, q.Sure
 				if q.ByAction() {
 					j.Action = q.ProvidedBy
 				}
@@ -114,7 +118,7 @@ func Decide(ctx context.Context, asks Asks, report *needs.Report, m Machine) []T
 			out = append(out, j)
 		}
 	}
-	own := m.own(ctx, out, asks)
+	own := m.own(ctx, out, asks, report)
 	for i := range out {
 		j := &out[i]
 		j.Own = own[j.Tool.Name]
@@ -184,7 +188,7 @@ const goSetting = "GOTOOLCHAIN"
 
 // own asks the machine's own tools what they are, now: what a probe found
 // earlier may have been upgraded since.
-func (m Machine) own(ctx context.Context, list []Tool, asks Asks) map[string]Own {
+func (m Machine) own(ctx context.Context, list []Tool, asks Asks, report *needs.Report) map[string]Own {
 	out := map[string]Own{}
 	var probed *system.Toolchains
 	toolchains := func() system.Toolchains {
@@ -206,7 +210,7 @@ func (m Machine) own(ctx context.Context, list []Tool, asks Asks) map[string]Own
 			continue
 		}
 		if j.Tool.Name == tools.JDK {
-			out[tools.JDK] = ownJDK(toolchains(), asks[tools.JDK])
+			out[tools.JDK] = ownJDK(toolchains(), asks[tools.JDK], report)
 			continue
 		}
 		q := executor.ToolQuery{Program: j.Tool.Command, Args: versionArgs[j.Tool.Name], Dir: m.Dir}
@@ -241,7 +245,7 @@ func (m Machine) own(ctx context.Context, list []Tool, asks Asks) map[string]Own
 			goFetches = strings.HasSuffix(cmp.Or(m.GoToolchain, a.Said), "auto")
 			continue
 		}
-		out[names[i]] = Own{Path: a.Path, Version: versionOf(a.Said)}
+		out[names[i]] = Own{Path: a.Path, Version: versionOf(a.Said), Unsure: a.Unsure}
 	}
 	if o, ok := out[tools.Go]; ok {
 		v, _, _ := versions.Parse(o.Version)
@@ -273,8 +277,10 @@ func isRustup(cargo string) bool {
 }
 
 // ownJDK is the JDK a step finds, or the machine's of the number that is asked
-// for: JDKs live side by side, and only one is first.
-func ownJDK(tc system.Toolchains, asks []versions.Ask) Own {
+// for: JDKs live side by side, and only one is first. Where a step finds none and
+// the job needs one, it is one of the machine's all the same: Homebrew's
+// openjdk@17 is on nobody's PATH (A128).
+func ownJDK(tc system.Toolchains, asks []versions.Ask, report *needs.Report) Own {
 	if len(asks) > 0 {
 		if major, _, ok := versions.Parse(asks[0].Pin); ok && major[0] != tc.StepJDK {
 			if home := tc.JDKHome(major[0]); home != "" {
@@ -282,10 +288,32 @@ func ownJDK(tc system.Toolchains, asks []versions.Ask) Own {
 			}
 		}
 	}
-	if tc.StepJDK == 0 {
+	if tc.StepJDK > 0 {
+		return Own{Version: strconv.Itoa(tc.StepJDK)}
+	}
+	if report == nil || !report.Has(needs.JDK) {
 		return Own{}
 	}
-	return Own{Version: strconv.Itoa(tc.StepJDK)}
+	major := JDKFor(*report)
+	home := tc.JDKHome(major)
+	if q, _ := report.Get(needs.JDK); home == "" && needs.WantedJDK(*report, q) == 0 {
+		for _, j := range tc.JDKHomes { // any will do: the newest
+			if home == "" || j.Major > major {
+				major, home = j.Major, j.Home
+			}
+		}
+	}
+	if home == "" {
+		return Own{}
+	}
+	return Own{Version: strconv.Itoa(major), JavaHome: home}
+}
+
+// JDKFor is the major of the JDK a job that needs one gets where nothing says
+// which: Android's.
+func JDKFor(r needs.Report) int {
+	q, _ := r.Get(needs.JDK)
+	return cmp.Or(needs.WantedJDK(r, q), needs.AndroidJDK)
 }
 
 // Say is what a run tells of the tool: the lines of its log, and what the

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -126,6 +127,12 @@ func (a *Agent) setupRuns() *run.SetupRuns {
 	if a.opts.InstallTools == nil {
 		return nil
 	}
+	var probe func(context.Context) system.Toolchains
+	if a.opts.ProbeToolchains != nil {
+		probe = func(ctx context.Context) system.Toolchains {
+			return a.opts.ProbeToolchains(ctx, stepPath(a.current(), os.Getenv("PATH")))
+		}
+	}
 	return &run.SetupRuns{
 		Install: a.opts.InstallTools,
 		Slot:    a.slots.acquire,
@@ -141,6 +148,7 @@ func (a *Agent) setupRuns() *run.SetupRuns {
 			}
 			return a.db.RecordInstall(ctx, runID, tool, a.now())
 		},
+		Probe: probe,
 		// The next heartbeat says what is here now.
 		Done: a.reprobeToolchains,
 	}

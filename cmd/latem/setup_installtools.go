@@ -26,9 +26,9 @@ const installToolsLine = "[agent] install_tools = true"
 
 // installToolsAsks is what a person agrees to.
 const installToolsAsks = `latem.dev can then ask this machine to install tools: only from latem's own
-list, by name, at most 20 a day. In a later latem a build of a branch you
-allow here can too, for a tool its own files name. Whoever gets into
-latem.dev, or into your account there, can as well.
+list, by name, at most 20 a day. A build of a branch or tag you allow here
+can too, for a tool its own files name, and a pull request's never can.
+Whoever gets into latem.dev, or into your account there, can as well.
 
 For latem.dev it never runs sudo, accepts a licence or installs Xcode, and
 never moves a tool you already have to another version. Homebrew may upgrade

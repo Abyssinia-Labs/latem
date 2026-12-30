@@ -48,6 +48,8 @@ type Mirror interface {
 	// RootFiles are the files at the pinned commit's root that say which
 	// versions of its tools it wants (A127).
 	RootFiles(ctx context.Context, sha string, names []string, maxBytes int) (fs.FS, error)
+	// Files are all of the pinned commit's, to read what its job needs (A128).
+	Files(ctx context.Context, sha string) (fs.FS, error)
 }
 
 // Source is the subset of [source.Manager] the gate chain uses.
