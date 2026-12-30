@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"time"
 
@@ -72,6 +73,11 @@ func (x *execution) warmCheckout(ctx context.Context, mirror Mirror, normalized,
 	if runner == nil {
 		return nil, nil // gate 13 refuses it, naming the labels
 	}
+	group, ok := x.shares()
+	if !ok {
+		x.noteSharesNothing(fmt.Sprintf("job %q asks for a warm workspace, and is built in a fresh clone", x.req.Job))
+		return nil, nil
+	}
 
 	reason, err := wm.WarmUnsupported(ctx, sha)
 	if err != nil {
@@ -87,7 +93,7 @@ func (x *execution) warmCheckout(ctx context.Context, mirror Mirror, normalized,
 	// bounds the wait: it started when this run did (§9).
 	wctx, cancel := context.WithDeadline(ctx, x.started.Add(reg.JobTimeout(job)))
 	defer cancel()
-	ws, report, err := wm.WarmCheckout(wctx, source.WarmKey{Runner: runner.Name, Job: x.req.Job}, x.run.ID, normalized, sha)
+	ws, report, err := wm.WarmCheckout(wctx, source.WarmKey{For: group.Kind, Runner: runner.Name, Job: x.req.Job}, x.run.ID, normalized, sha)
 	if errors.Is(err, source.ErrWarmUnavailable) {
 		x.note("job %q asks for a warm workspace, and this agent keeps none: building in a fresh clone (A90)", x.req.Job)
 		return nil, nil

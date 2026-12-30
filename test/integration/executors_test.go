@@ -203,8 +203,8 @@ func TestIntegration_ConcurrentRunsDoNotCorruptASharedCache(t *testing.T) {
 	m := newMachine(t, machineOptions{jobs: cacheJobs(nonce), concurrency: runs})
 	t.Cleanup(func() {
 		// The runner is named "it" in the harness, so §14.1's
-		// latem-cache-<runner>-<cache> is this.
-		_, _ = execDocker(t, "volume", "rm", "-f", "latem-cache-it-"+nonce)
+		// latem-cache.branches-<runner>-<cache> is this.
+		_, _ = execDocker(t, "volume", "rm", "-f", "latem-cache.branches-it-"+nonce)
 	})
 
 	ids := make([]string, runs)

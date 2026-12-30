@@ -60,6 +60,7 @@ func TestPaths_RelocateTogether(t *testing.T) {
 				"DB":         cfg.Paths.DB,
 				"Work":       cfg.Paths.Work,
 				"Caches":     cfg.Paths.Caches,
+				"ToolCache":  cfg.Paths.ToolCache,
 				"Mirrors":    cfg.Paths.Mirrors,
 				"Logs":       cfg.Paths.Logs,
 				"Artifacts":  cfg.Paths.Artifacts,

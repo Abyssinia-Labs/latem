@@ -116,19 +116,24 @@ func (x *execution) githubEnv() map[string]string {
 // toolCache is the runner's persistent tool cache for a job compiled from a
 // workflow (A51): a volume of its own for docker, a directory under the
 // agent's state for an executor on the host. A jobs.yaml job gets none, as it
-// gets none of GitHub's other variables.
+// gets none of GitHub's other variables. It is shared with the jobs that share
+// this one's caches, and with no others ([execution.shares]).
 func (x *execution) toolCache() string {
 	if x.workflow == nil || x.runner == nil || x.runner.Executor == nil {
 		return ""
 	}
+	group, ok := x.shares()
+	if !ok {
+		return ""
+	}
 	switch x.runner.Executor.Name() {
 	case "docker":
-		return docker.ToolCacheVolumePrefix + x.runner.Name
+		return docker.ToolCacheBase(group, x.runner.Name)
 	case "native":
-		if x.o.cfg == nil || x.o.cfg.Paths.Dir == "" {
+		if x.o.cfg == nil || x.o.cfg.Paths.ToolCache == "" {
 			return ""
 		}
-		return filepath.Join(x.o.cfg.Paths.Dir, "toolcache", x.runner.Name)
+		return filepath.Join(x.o.cfg.Paths.ToolCache, group.Dir(x.runner.Name))
 	}
 	return ""
 }

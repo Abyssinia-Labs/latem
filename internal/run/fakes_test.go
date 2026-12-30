@@ -117,6 +117,9 @@ func (s *fakeSource) Open(repo source.Repo) (Mirror, error) {
 	if s.noMirror {
 		return nil, fmt.Errorf("%s: %w", repo.Key, source.ErrNoMirror)
 	}
+	if s.warm != nil {
+		return &fakeWarmMirror{fakeMirror{src: s}}, nil
+	}
 	return &fakeMirror{src: s}, nil
 }
 
@@ -632,11 +635,14 @@ type fakeCache struct {
 	released [][]string
 	// holders are who each Acquire and Release was for, in call order.
 	holders []string
+	// places are where each Acquire looked, in call order.
+	places []cache.Place
 }
 
-func (c *fakeCache) Acquire(_ context.Context, _, holder string, reqs []cache.Request) ([]executor.CacheMount, error) {
+func (c *fakeCache) Acquire(_ context.Context, at cache.Place, holder string, reqs []cache.Request) ([]executor.CacheMount, error) {
 	c.mu.Lock()
 	c.acquired = append(c.acquired, reqs...)
+	c.places = append(c.places, at)
 	c.holders = append(c.holders, "acquire:"+holder)
 	err := c.acquireErr
 	c.mu.Unlock()
@@ -650,7 +656,7 @@ func (c *fakeCache) Acquire(_ context.Context, _, holder string, reqs []cache.Re
 	return out, nil
 }
 
-func (c *fakeCache) Release(_ context.Context, _, holder string, names []string) error {
+func (c *fakeCache) Release(_ context.Context, _ cache.Place, holder string, names []string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.released = append(c.released, names)

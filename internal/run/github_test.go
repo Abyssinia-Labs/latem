@@ -373,16 +373,18 @@ func TestExecute_AFileSecretIsRefusedWhereItsCopyWouldNotBePrivate(t *testing.T)
 // A51: a workflow job gets its runner's tool cache — a volume for docker, a
 // directory under the agent's state on the host — and a jobs.yaml job none.
 func TestToolCacheIsTheRunners(t *testing.T) {
-	cfg := &config.Config{Paths: config.Paths{Dir: "/home/ci/.latem"}}
+	cfg := &config.Config{Paths: config.Paths{Dir: "/home/ci/.latem", ToolCache: "/home/ci/.latem/toolcache"}}
 	for kind, want := range map[string]string{
-		"docker": "latem-toolcache-mini",
-		"native": "/home/ci/.latem/toolcache/mini",
+		"docker": "latem-toolcache.branches-mini",
+		"native": "/home/ci/.latem/toolcache/.branches/mini",
 		"fake":   "",
 	} {
 		x := &execution{
 			o:        &Orchestrator{cfg: cfg},
 			workflow: &workflow.Source{Path: ".github/workflows/ci.yml"},
 			runner:   &Runner{Name: "mini", Executor: &fakeExecutor{name: kind}},
+
+			refNormalized: "refs/heads/main",
 		}
 		if got := x.toolCache(); got != want {
 			t.Errorf("%s: tool cache = %q, want %q", kind, got, want)

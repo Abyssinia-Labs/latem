@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Abyssinia-Labs/latem/internal/executor"
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 )
 
 // ErrLockTimeout means a per-cache lock could not be acquired within the
@@ -75,6 +76,9 @@ func (m LockMode) Exclusive() bool { return m != LockShared }
 type Manager interface {
 	// Acquire prepares the requested caches for a run and returns their mounts.
 	//
+	// at says on which runner and among which jobs: a pull request's job never
+	// mounts what a branch's job does (A130).
+	//
 	// Caches are scoped per runner, never shared between runners, because two
 	// runs writing one ~/.gradle corrupt each other in ways that surface as
 	// intermittent build failures nobody attributes to caching. Within a
@@ -87,12 +91,12 @@ type Manager interface {
 	//
 	// A Request with an empty Target is an error, not a cache that quietly
 	// does nothing.
-	Acquire(ctx context.Context, runner, holder string, reqs []Request) ([]executor.CacheMount, error)
+	Acquire(ctx context.Context, at Place, holder string, reqs []Request) ([]executor.CacheMount, error)
 
 	// Release drops holder's locks taken by [Acquire]. It must be idempotent
 	// and safe to call after a failed Acquire, and it never drops another
 	// holder's shared hold on the same cache.
-	Release(ctx context.Context, runner, holder string, names []string) error
+	Release(ctx context.Context, at Place, holder string, names []string) error
 
 	// List reports known caches and their sizes.
 	List(ctx context.Context) ([]Info, error)
@@ -108,12 +112,21 @@ type Manager interface {
 
 // Info describes one cache.
 type Info struct {
-	Name       string
-	Runner     string
+	Name   string
+	Runner string
+	// Group is whose jobs mount it. The zero value is an earlier latem's
+	// cache, which none does (A130).
+	Group      sharing.Group
 	Source     string // volume name or host directory
 	SizeBytes  int64
 	LastUsedAt time.Time
+	// ToolCache is set for a Docker runner's tool cache (A109), which the
+	// Docker executor makes and names. It has no Name, Runner or Group here.
+	ToolCache bool
 }
+
+// Place is where the cache is.
+func (i Info) Place() Place { return Place{Runner: i.Runner, Group: i.Group} }
 
 // PruneOptions bounds a prune pass.
 type PruneOptions struct {
@@ -143,11 +156,11 @@ type NotImplemented struct{}
 
 var _ Manager = NotImplemented{}
 
-func (NotImplemented) Acquire(context.Context, string, string, []Request) ([]executor.CacheMount, error) {
+func (NotImplemented) Acquire(context.Context, Place, string, []Request) ([]executor.CacheMount, error) {
 	return nil, fmt.Errorf("cache: Acquire: %w", errors.ErrUnsupported)
 }
 
-func (NotImplemented) Release(context.Context, string, string, []string) error {
+func (NotImplemented) Release(context.Context, Place, string, []string) error {
 	return fmt.Errorf("cache: Release: %w", errors.ErrUnsupported)
 }
 

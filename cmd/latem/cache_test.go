@@ -75,7 +75,7 @@ allowed_refs = ["main"]
 // path.
 func seedCache(t *testing.T, configDir, runner, name string) string {
 	t.Helper()
-	dir := filepath.Join(configDir, "caches", runner, name)
+	dir := filepath.Join(configDir, "caches", ".branches", runner, name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestCacheRm_APathShapedNameMatchesNothing(t *testing.T) {
 // and beside it the record of what it holds and when it was last used.
 func seedWarm(t *testing.T, configDir, repo, runner, job string, usedAt time.Time) string {
 	t.Helper()
-	dir := filepath.Join(configDir, "warm", repo, runner, job)
+	dir := filepath.Join(configDir, "warm", ".branches", repo, runner, job)
 	if err := os.MkdirAll(filepath.Join(dir, "tree", "target"), 0o700); err != nil {
 		t.Fatal(err)
 	}

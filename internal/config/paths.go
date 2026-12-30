@@ -35,6 +35,9 @@ type Paths struct {
 	// Caches holds host cache directories for tart and native runners (§14.2).
 	// Docker caches are named volumes and do not live here.
 	Caches string
+	// ToolCache holds the tool caches of runners on the host: what a workflow's
+	// setup actions keep between runs (A51). Docker's are named volumes.
+	ToolCache string
 	// Mirrors holds one bare mirror per repo. It has to be on the same
 	// filesystem as Work or `git clone --local` stops hardlinking (§12).
 	Mirrors string
@@ -82,6 +85,7 @@ const (
 	dbName         = "state.db"
 	workName       = "work"
 	cachesName     = "caches"
+	toolCacheName  = "toolcache"
 	mirrorsName    = "mirrors"
 	warmName       = "warm"
 	logsName       = "logs"
@@ -141,6 +145,7 @@ func derivePaths(dir string) Paths {
 		DB:          filepath.Join(dir, dbName),
 		Work:        filepath.Join(dir, workName),
 		Caches:      filepath.Join(dir, cachesName),
+		ToolCache:   filepath.Join(dir, toolCacheName),
 		Mirrors:     filepath.Join(dir, mirrorsName),
 		Warm:        filepath.Join(dir, warmName),
 		Logs:        filepath.Join(dir, logsName),

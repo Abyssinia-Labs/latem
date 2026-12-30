@@ -111,8 +111,12 @@ func (e *runEnv) PutTemp(ctx context.Context, name string, data []byte) (string,
 	return dest, nil
 }
 
-// ToolCacheDir is where the tool cache volume is mounted, when there is one.
+// ToolCacheDir is where the tool cache volume is mounted, when there is one,
+// and otherwise the run's own directory, when it has that ([executor.OwnToolCacheName]).
 func (e *runEnv) ToolCacheDir() string {
+	if e.spec.ToolCache == "" && e.spec.OwnToolCache {
+		return TempPath + "/" + executor.OwnToolCacheName
+	}
 	if e.spec.ToolCache == "" {
 		return ""
 	}
@@ -166,9 +170,9 @@ func (e *runEnv) Exec(ctx context.Context, step executor.Step, stdout, stderr io
 	if len(e.spec.Event) > 0 {
 		env[executor.EventPathVar] = EventFilePath
 	}
-	if e.spec.ToolCache != "" {
-		env[executor.ToolCacheVar] = ToolCachePath
-		env[executor.AgentToolsDirVar] = ToolCachePath
+	if dir := e.ToolCacheDir(); dir != "" {
+		env[executor.ToolCacheVar] = dir
+		env[executor.AgentToolsDirVar] = dir
 	}
 	if len(e.pathAdds) > 0 {
 		// In front of whatever PATH the step would otherwise have had: one

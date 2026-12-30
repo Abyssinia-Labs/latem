@@ -1,14 +1,12 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -17,6 +15,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/cache"
 	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/dockerhost"
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 	"github.com/Abyssinia-Labs/latem/internal/source"
 )
 
@@ -34,7 +33,11 @@ the next run starts.
 
 Caches are scoped per runner, never shared between runners, because two runs
 writing one ~/.gradle corrupt each other in ways that surface as intermittent
-build failures nobody attributes to caching (§14.3).`,
+build failures nobody attributes to caching (§14.3).
+
+On one runner, the jobs of branches and tags share theirs. A repository's pull
+requests have caches of their own, and so do its runs from changed files
+(RUNNER_SPEC A130).`,
 		Args: noArgs,
 		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
@@ -49,7 +52,11 @@ func newCacheLsCommand() *cobra.Command {
 		Short:   "List caches and their sizes",
 		Long: `List caches and their sizes.
 
-  NAME    RUNNER    SIZE    LAST USED    SOURCE
+  NAME    RUNNER    SHARED BY    SIZE    LAST USED    SOURCE
+
+SHARED BY is whose jobs mount it. "no job" is a cache an earlier latem made for
+every job on the runner. Nothing mounts it any more: ` + "`latem cache rm --old`" + `
+deletes them all.
 
 SIZE reads "unknown" for a volume whose driver cannot report one. That is not
 zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
@@ -79,18 +86,29 @@ zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
 				if infos[i].Runner != infos[j].Runner {
 					return infos[i].Runner < infos[j].Runner
 				}
-				return infos[i].Name < infos[j].Name
+				if infos[i].Name != infos[j].Name {
+					return infos[i].Name < infos[j].Name
+				}
+				return infos[i].Source < infos[j].Source
 			})
 
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			printf(w, "NAME\tRUNNER\tSIZE\tLAST USED\tSOURCE\n")
+			printf(w, "NAME\tRUNNER\tSHARED BY\tSIZE\tLAST USED\tSOURCE\n")
 			var total int64
+			var old int
 			for _, in := range infos {
+				if !in.ToolCache && in.Group.Kind == sharing.Unused {
+					old++
+				}
 				if in.SizeBytes > 0 {
 					total += in.SizeBytes
 				}
-				printf(w, "%s\t%s\t%s\t%s\t%s\n",
-					in.Name, in.Runner, formatBytes(in.SizeBytes), formatAge(in.LastUsedAt), in.Source)
+				if in.ToolCache {
+					printf(w, "(tool cache)\t-\t-\t%s\t-\t%s\n", formatBytes(in.SizeBytes), in.Source)
+					continue
+				}
+				printf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
+					in.Name, in.Runner, in.Group, formatBytes(in.SizeBytes), formatAge(in.LastUsedAt), in.Source)
 			}
 			// Flushed before the summary, and the summary written to the
 			// underlying writer rather than through the tabwriter. Sent
@@ -102,6 +120,9 @@ zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
 				return err
 			}
 			printf(cmd.OutOrStdout(), "\n%s, %s\n", countCaches(len(infos)), formatBytes(total))
+			if old > 0 {
+				printf(cmd.OutOrStdout(), "%d of them are an earlier latem's, which no job uses any more: `latem cache rm --old` deletes them\n", old)
+			}
 			printWarmWorkspaces(cmd.OutOrStdout(), warm)
 			return nil
 		},
@@ -133,7 +154,7 @@ func printWarmWorkspaces(out io.Writer, warm []source.WarmInfo) {
 	}
 	printf(out, "\nwarm workspaces — kept by jobs that say `workspace: warm`\n")
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	printf(w, "REPO\tJOB\tRUNNER\tSIZE\tLAST USED\tCOMMIT\n")
+	printf(w, "REPO\tJOB\tRUNNER\tSHARED BY\tSIZE\tLAST USED\tCOMMIT\n")
 	var total int64
 	for _, in := range warm {
 		size := dirBytes(in.Path)
@@ -142,7 +163,8 @@ func printWarmWorkspaces(out io.Writer, warm []source.WarmInfo) {
 		if in.InUse {
 			used = "in use"
 		}
-		printf(w, "%s\t%s\t%s\t%s\t%s\t%.12s\n", in.Repo, in.Job, in.Runner, formatBytes(size), used, in.SHA)
+		printf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%.12s\n", in.Repo, in.Job, in.Runner,
+			sharing.Group{Kind: in.For, Repo: in.Repo}, formatBytes(size), used, in.SHA)
 	}
 	_ = w.Flush()
 	printf(out, "\n%d warm, %s\n", len(warm), formatBytes(total))
@@ -288,98 +310,6 @@ func printPruneReport(w io.Writer, rep cache.Report) {
 	section("workspaces removed", rep.WorkspacesGone)
 	section("tart VMs reaped", rep.VMsReaped)
 	section("mirrors collected", rep.MirrorsCollected)
-}
-
-func newCacheRmCommand() *cobra.Command {
-	var runner string
-	cmd := &cobra.Command{
-		Use:   "rm <name>",
-		Short: "Delete one cache",
-		Long: `Delete one cache.
-
-Deleting a cache is safe for correctness and expensive for time: the next run
-that declares it starts cold. Reach for it when a cache is corrupt — a
-half-written Gradle metadata file, a node_modules from a different
-architecture — and not to reclaim disk, which is ` + "`latem cache prune`" + `.
-
-A cache name can exist on more than one runner, because the name embeds the
-runner only in the volume (§14.1). Pass --runner when it does.
-
-It takes the cache's lock exclusively first, so it waits — up to ten
-minutes — for every run using the cache to finish, including each of several
-runs sharing one (RUNNER_SPEC A117). No run can mount the cache while it is
-being deleted.`,
-		Args: exactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return removeCache(cmd.Context(), cmd.OutOrStdout(), args[0], runner)
-		},
-	}
-	cmd.Flags().StringVar(&runner, "runner", "", "the runner whose copy of the cache to delete")
-	return cmd
-}
-
-func removeCache(ctx context.Context, out io.Writer, name, runner string) error {
-	cfg, err := loadConfig()
-	if err != nil {
-		return err
-	}
-	mgr, closeFn, err := openCacheManager()
-	if err != nil {
-		return err
-	}
-	defer closeFn()
-
-	infos, err := mgr.List(ctx)
-	if err != nil {
-		return err
-	}
-	var matches []cache.Info
-	for _, in := range infos {
-		if in.Name == name && (runner == "" || in.Runner == runner) {
-			matches = append(matches, in)
-		}
-	}
-	switch {
-	case len(matches) == 0:
-		if runner != "" {
-			return fmt.Errorf("no cache named %q on runner %q — `latem cache ls` lists what is there", name, runner)
-		}
-		return fmt.Errorf("no cache named %q — `latem cache ls` lists what is there", name)
-	case len(matches) > 1:
-		runners := make([]string, 0, len(matches))
-		for _, m := range matches {
-			runners = append(runners, m.Runner)
-		}
-		return usageErrorf("cache %q exists on %s; name one with --runner", name, strings.Join(runners, ", "))
-	}
-
-	in := matches[0]
-	r, ok := cfg.Runner(in.Runner)
-	if !ok {
-		return fmt.Errorf("cache %q belongs to runner %q, which is no longer in config.toml", name, in.Runner)
-	}
-
-	if r.Executor == config.ExecutorDocker {
-		// openCacheManager carries on without a daemon it cannot reach, so
-		// that `cache ls` still shows the directories. Here the daemon is the
-		// whole job, and its own error says more than "no docker client".
-		_, closeAPI, err := openDockerCacheAPI(cfg.Docker.Host)
-		if err != nil {
-			return err
-		}
-		closeAPI()
-	}
-
-	printf(out, "waiting for runs using %s to finish…\n", in.Name)
-	if err := mgr.Remove(ctx, in.Runner, in.Name); err != nil {
-		return err
-	}
-	if r.Executor == config.ExecutorDocker {
-		printf(out, "removed volume %s (%s)\n", cache.VolumeName(in.Runner, in.Name), formatBytes(in.SizeBytes))
-		return nil
-	}
-	printf(out, "removed %s (%s)\n", in.Source, formatBytes(in.SizeBytes))
-	return nil
 }
 
 // openCacheManager builds a cache manager from the agent's config.

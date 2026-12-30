@@ -294,6 +294,9 @@ func (e *Executor) Prepare(_ context.Context, spec executor.Spec) (executor.Env,
 		carried:     map[string]string{},
 		active:      map[*stepProc]struct{}{},
 	}
+	if env.toolCache == "" && spec.OwnToolCache {
+		env.toolCache = filepath.Join(env.tempDir, executor.OwnToolCacheName)
+	}
 	for f, label := range map[string]string{
 		env.outFile: "$GITHUB_OUTPUT", env.pathFile: "$GITHUB_PATH", env.summaryFile: "$GITHUB_STEP_SUMMARY",
 		env.stateFile: "$GITHUB_STATE",

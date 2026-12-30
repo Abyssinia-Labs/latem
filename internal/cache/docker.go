@@ -10,6 +10,8 @@ import (
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/volume"
 	"github.com/docker/docker/client"
+
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 )
 
 // DockerAPI is the slice of the Docker daemon this package needs.
@@ -41,6 +43,9 @@ type VolumeInfo struct {
 	Name   string
 	Runner string
 	Cache  string
+	// Group is whose jobs mount it, and the zero value for a volume an
+	// earlier latem made (A130).
+	Group sharing.Group
 	// SizeBytes is -1 when the daemon cannot report a size, which is the case
 	// for every non-local volume driver. Callers must not treat that as zero:
 	// "unknown" and "empty" lead to opposite eviction decisions.
@@ -87,6 +92,7 @@ func (d dockerAPI) VolumeList(ctx context.Context) ([]VolumeInfo, error) {
 			Name:      v.Name,
 			Runner:    v.Labels[LabelRunner],
 			Cache:     v.Labels[LabelCache],
+			Group:     sharing.Group{Kind: sharing.Kind(v.Labels[LabelFor]), Repo: v.Labels[LabelRepo]},
 			SizeBytes: -1,
 		}
 		if v.UsageData != nil {
