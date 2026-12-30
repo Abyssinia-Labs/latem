@@ -82,9 +82,28 @@ differently, and they follow from the model rather than from a shortcut:
   against a warm mount; `true` would let a stale mount skip work that was
   needed.
 
+**Pull requests get caches of their own.** Which jobs on a docker runner share a
+cache depends on what they build (RUNNER_SPEC A130):
+
+- **Branches and tags** share one set, across repositories.
+- **A repository's pull requests** share another. Its runs from changed files
+  (`latem run --changes`) have a third.
+- **A pull request's job you approved** with `latem approve` gets none there. It
+  downloads what it needs, and its log says so.
+
+The tool cache that `setup-node` and its kind install into, and warm
+workspaces, are kept apart the same way. `latem cache ls` shows whose jobs
+share each cache.
+
+A native runner has one set, for every job on it. A pull request's job uses it
+too, once you approved it. What protects the machine there is your approval: an
+approved job can reach everything that the agent's user can, so read the commit
+first. It starts from a fresh clone with an empty tool cache, also with
+`workspace: warm`. A run from changed files has a warm workspace of its own.
+
 **Jobs that cache the same package store run at the same time.** A cache from
-`actions/cache` is named by its path, so every job on a runner that caches
-`~/.bun/install/cache` mounts the same one. By default a run holds a cache's
+`actions/cache` is named by its path, so every job of a branch on a runner that
+caches `~/.bun/install/cache` mounts the same one. By default a run holds a cache's
 lock alone, and other jobs wait for it (RUNNER_SPEC §14.3). For these stores,
 latem takes a shared lock instead, so any number of jobs use the cache at once:
 
@@ -403,9 +422,9 @@ with whatever the repository ignores still there: `target/`, `node_modules/`,
 `.next/`. Only the files that differ are written, so a compiler that goes by
 modification time rebuilds only what changed. A file that is neither tracked nor
 ignored is removed. The directory is the job's own on that runner
-(`~/.latem/warm/<repo>/<runner>/<job>/tree`), at the same path every run, and
-runs of the job take turns on it. `latem cache ls` shows each warm workspace
-and its size; one nobody has used for a week (`agent.warm_retention`) is
+(`~/.latem/warm/<repo>/<runner>/<job>/tree`, with `.branches` or `.pulls` after
+`warm` on a docker runner), at the same path every run, and runs of the job take
+turns on it. `latem cache ls` shows each warm workspace and its size; one nobody has used for a week (`agent.warm_retention`) is
 removed. A repository with submodules or git-lfs builds in a fresh clone, and
 the log says so. RUNNER_SPEC A90 has the design.
 

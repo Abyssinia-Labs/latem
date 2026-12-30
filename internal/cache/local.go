@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Abyssinia-Labs/latem/internal/executor"
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
@@ -146,6 +147,14 @@ func (l *Local) volumeBacked(runner string) bool {
 	return l.runner(runner).Executor == ExecutorDocker
 }
 
+// lockPath is the lock a run takes for one cache.
+func (l *Local) lockPath(at Place, name string) string {
+	if l.volumeBacked(at.Runner) {
+		return l.paths.volumeLock(VolumeName(at, name))
+	}
+	return l.paths.dirLock(at.Runner, name)
+}
+
 // Acquire prepares the named caches and returns their mounts.
 //
 // Each [Request] carries the mount point from the registry's caches[].path at
@@ -162,9 +171,13 @@ func (l *Local) volumeBacked(runner string) bool {
 // lets a prune that holds the lock remove a volume this run has just been told
 // exists, and the run then mounts a volume Docker creates on the fly, without
 // the labels that make it ours (A117).
-func (l *Local) Acquire(ctx context.Context, runner, holder string, reqs []Request) ([]executor.CacheMount, error) {
-	if err := validateName("runner", runner); err != nil {
+func (l *Local) Acquire(ctx context.Context, at Place, holder string, reqs []Request) ([]executor.CacheMount, error) {
+	if err := at.validate(); err != nil {
 		return nil, cacheErr(err, "acquiring caches")
+	}
+	runner := at.Runner
+	if !l.volumeBacked(runner) && at.Group.Kind != sharing.Branches {
+		return nil, cacheErr(nil, "runner %s keeps one group of caches, and %s asked for some of their own", runner, at.Group)
 	}
 
 	targets := make(map[string]string, len(reqs))
@@ -222,14 +235,14 @@ func (l *Local) Acquire(ctx context.Context, runner, holder string, reqs []Reque
 	}
 
 	for _, name := range wanted {
-		lockPath := l.paths.lockPath(runner, name, volumes)
+		lockPath := l.lockPath(at, name)
 		if err := l.locks.acquire(ctx, lockPath, holder, modes[name], l.opts.LockTimeout); err != nil {
 			return fail(cacheErr(err, "cache %q on runner %s", name, runner))
 		}
 		held = append(held, lockPath)
 		l.touch(lockPath)
 
-		source, err := l.ensure(ctx, runner, name, volumes)
+		source, err := l.ensure(ctx, at, name, volumes)
 		if err != nil {
 			return fail(err)
 		}
@@ -240,9 +253,9 @@ func (l *Local) Acquire(ctx context.Context, runner, holder string, reqs []Reque
 }
 
 // ensure creates the backing store for one cache and returns its mount source.
-func (l *Local) ensure(ctx context.Context, runner, name string, volumes bool) (string, error) {
+func (l *Local) ensure(ctx context.Context, at Place, name string, volumes bool) (string, error) {
 	if !volumes {
-		dir := l.paths.cacheDir(runner, name)
+		dir := l.paths.cacheDir(at.Runner, name)
 		// 0o700: a cache holds a repository's dependency tree and, for
 		// CocoaPods and Gradle, occasionally credentials a build wrote there.
 		// It is not other users' business on a shared machine.
@@ -252,14 +265,18 @@ func (l *Local) ensure(ctx context.Context, runner, name string, volumes bool) (
 		return dir, nil
 	}
 
-	vol := VolumeName(runner, name)
+	vol := VolumeName(at, name)
 	labels := map[string]string{
 		LabelManaged: "true",
-		LabelRunner:  runner,
+		LabelRunner:  at.Runner,
 		LabelCache:   name,
+		LabelFor:     string(at.Group.Kind),
+	}
+	if at.Group.Repo != "" {
+		labels[LabelRepo] = at.Group.Repo
 	}
 	if err := l.opts.Docker.VolumeEnsure(ctx, vol, labels); err != nil {
-		return "", cacheErr(err, "preparing cache %q on runner %s", name, runner)
+		return "", cacheErr(err, "preparing cache %q on runner %s", name, at.Runner)
 	}
 	return vol, nil
 }
@@ -277,25 +294,23 @@ func (l *Local) touch(lockPath string) {
 }
 
 // Release drops holder's locks taken by [Local.Acquire].
-func (l *Local) Release(_ context.Context, runner, holder string, names []string) error {
-	if err := validateName("runner", runner); err != nil {
-		// Nothing can have been locked under an invalid runner name, so there
-		// is nothing to release and nothing to report.
+func (l *Local) Release(_ context.Context, at Place, holder string, names []string) error {
+	if err := at.validate(); err != nil {
+		// Nothing can have been locked under an invalid name, so there is
+		// nothing to release and nothing to report.
 		return nil // see comment
 	}
-	volumes := l.volumeBacked(runner)
-
 	var errs []error
 	for _, name := range names {
 		if validateName("cache", name) != nil {
 			continue
 		}
-		if err := l.locks.release(l.paths.lockPath(runner, name, volumes), holder); err != nil {
+		if err := l.locks.release(l.lockPath(at, name), holder); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	if len(errs) > 0 {
-		return cacheErr(errors.Join(errs...), "releasing caches on runner %s", runner)
+		return cacheErr(errors.Join(errs...), "releasing caches on runner %s", at.Runner)
 	}
 	return nil
 }
@@ -325,7 +340,10 @@ func (l *Local) List(ctx context.Context) ([]Info, error) {
 		if out[i].Runner != out[j].Runner {
 			return out[i].Runner < out[j].Runner
 		}
-		return out[i].Name < out[j].Name
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Source < out[j].Source
 	})
 
 	if len(errs) > 0 {
@@ -333,63 +351,6 @@ func (l *Local) List(ctx context.Context) ([]Info, error) {
 		// `latem cache list` with a dead Docker daemon should see the
 		// directory caches and an explanation, not one error.
 		return out, cacheErr(errors.Join(errs...), "listing caches")
-	}
-	return out, nil
-}
-
-func (l *Local) listDirs() ([]Info, error) {
-	runners, err := os.ReadDir(l.paths.caches())
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("cache: reading %s: %w", l.paths.caches(), err)
-	}
-
-	var out []Info
-	for _, r := range runners {
-		if !r.IsDir() || isDotName(r.Name()) {
-			continue
-		}
-		runner := r.Name()
-		if l.volumeBacked(runner) {
-			continue // its caches are volumes; this directory holds only locks
-		}
-		caches, err := os.ReadDir(filepath.Join(l.paths.caches(), runner))
-		if err != nil {
-			return out, fmt.Errorf("cache: reading caches for runner %s: %w", runner, err)
-		}
-		for _, c := range caches {
-			if !c.IsDir() || isDotName(c.Name()) {
-				continue
-			}
-			dir := l.paths.cacheDir(runner, c.Name())
-			out = append(out, Info{
-				Name:       c.Name(),
-				Runner:     runner,
-				Source:     dir,
-				SizeBytes:  treeSize(dir),
-				LastUsedAt: l.lastUsed(l.paths.lockPath(runner, c.Name(), false)),
-			})
-		}
-	}
-	return out, nil
-}
-
-func (l *Local) listVolumes(ctx context.Context) ([]Info, error) {
-	vols, err := l.opts.Docker.VolumeList(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Info, 0, len(vols))
-	for _, v := range vols {
-		out = append(out, Info{
-			Name:       v.Cache,
-			Runner:     v.Runner,
-			Source:     v.Name,
-			SizeBytes:  v.SizeBytes,
-			LastUsedAt: l.lastUsed(l.paths.lockPath(v.Runner, v.Cache, true)),
-		})
 	}
 	return out, nil
 }

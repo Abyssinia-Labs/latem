@@ -218,7 +218,7 @@ type Spec struct {
 	ToolCache string
 
 	// OwnToolCache gives a run without a ToolCache one that is its own: a
-	// directory in its temporary one, empty at first and gone with it (A129).
+	// directory in its temporary one, empty at first and gone with it (A130).
 	// The actions that set a tool up refuse to run without any.
 	OwnToolCache bool
 

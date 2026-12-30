@@ -262,6 +262,40 @@ jobs:
 	}
 }
 
+// Nor does one that a person let through, by the owner's release or by an
+// approval on the machine. The ref is a branch's, whose jobs do share.
+func TestReleaseRef_AJobThatAPersonLetThroughSharesNoCacheEither(t *testing.T) {
+	file := strings.Replace(shipWorkflow, "      - run: ./deploy.sh\n", `      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with: {path: ~/.npm, key: npm}
+      - run: ./deploy.sh
+`, 1)
+	for _, how := range []string{"released", "approved"} {
+		h := newReleaseHarness(t, "docker")
+		o, req := h.build(), h.deploy("run1")
+		if how == "released" {
+			req.Release = h.passkey.Release(h.intentFor(file).Text())
+			succeeded(t, h.start(o, req, file))
+		} else {
+			if res := h.start(o, req, file); res.State != protocol.StateAwaitingApproval {
+				t.Fatalf("state = %s (%s), want awaiting_approval", res.State, res.ErrorMsg)
+			}
+			if _, err := o.Approve(t.Context(), "run1"); err != nil {
+				t.Fatal(err)
+			}
+			h.writeWorkspaceFile("run1", deployPath, file)
+			succeeded(t, h.rerun(o, "run1"))
+		}
+		spec := h.env.runSpec()
+		if len(h.caches.requests()) > 0 || len(spec.Caches) > 0 || spec.ToolCache != "" || !spec.OwnToolCache {
+			t.Errorf("%s: it took caches %v, mounted %v, and has the tool cache %q, its own %t",
+				how, h.caches.requests(), spec.Caches, spec.ToolCache, spec.OwnToolCache)
+		}
+		if log := h.logContents("run1"); !strings.Contains(log, "a job on a ref in release_refs shares none") {
+			t.Errorf("%s: the log does not say why no cache is mounted:\n%s", how, log)
+		}
+	}
+}
+
 // A release that this machine can't write down as used could be used twice, so
 // the job ends there, before a secret is read.
 func TestRelease_ReadsNoSecretWhenItsUseCannotBeWrittenDown(t *testing.T) {

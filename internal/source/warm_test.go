@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 )
 
 // warmFixture is a [fixture] whose manager keeps warm workspaces.
@@ -27,7 +29,7 @@ func newWarmFixture(t *testing.T) *fixture {
 	return &fixture{t: t, mgr: mgr, up: up, repo: Repo{Key: "myapp", URL: up.dir}, root: root}
 }
 
-var warmKey = WarmKey{Runner: "linux", Job: "test"}
+var warmKey = WarmKey{For: sharing.Branches, Runner: "linux", Job: "test"}
 
 func (f *fixture) warm(runID, sha string) (*Workspace, WarmReport) {
 	f.t.Helper()
@@ -293,7 +295,7 @@ func TestWarmCheckoutTakesTurns(t *testing.T) {
 	}
 
 	// Another job's workspace is another workspace.
-	other, _, err := mirror.WarmCheckout(context.Background(), WarmKey{Runner: "linux", Job: "lint"}, run3, "refs/heads/main", sha)
+	other, _, err := mirror.WarmCheckout(context.Background(), WarmKey{For: sharing.Branches, Runner: "linux", Job: "lint"}, run3, "refs/heads/main", sha)
 	if err != nil {
 		t.Fatalf("another job's warm workspace: %v", err)
 	}
@@ -397,7 +399,13 @@ func TestWarmCheckoutWithoutAWarmDir(t *testing.T) {
 func TestWarmCheckoutRefusesNamesThatAreNotDirectories(t *testing.T) {
 	f := newWarmFixture(t)
 	sha := f.up.commit("a.txt", "a\n", "a")
-	for _, key := range []WarmKey{{Runner: "..", Job: "test"}, {Runner: "linux", Job: "a/b"}, {Runner: "linux", Job: ""}} {
+	for _, key := range []WarmKey{
+		{For: sharing.Branches, Runner: "..", Job: "test"},
+		{For: sharing.Branches, Runner: "linux", Job: "a/b"},
+		{For: sharing.Branches, Runner: "linux", Job: ""},
+		{Runner: "linux", Job: "test"}, // whose jobs share it is not said
+		{For: "../branches", Runner: "linux", Job: "test"},
+	} {
 		if _, _, err := f.fetch().WarmCheckout(context.Background(), key, run1, "refs/heads/main", sha); err == nil {
 			t.Errorf("WarmCheckout took %+v as a directory name", key)
 		}
@@ -410,12 +418,12 @@ func TestListAndPruneWarm(t *testing.T) {
 	sha := f.up.commit("a.txt", "a\n", "a")
 	mirror := f.fetch()
 
-	idle, _, err := mirror.WarmCheckout(context.Background(), WarmKey{Runner: "linux", Job: "idle"}, run1, "refs/heads/main", sha)
+	idle, _, err := mirror.WarmCheckout(context.Background(), WarmKey{For: sharing.Branches, Runner: "linux", Job: "idle"}, run1, "refs/heads/main", sha)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = idle.Remove()
-	busy, _, err := mirror.WarmCheckout(context.Background(), WarmKey{Runner: "linux", Job: "busy"}, run2, "refs/heads/main", sha)
+	busy, _, err := mirror.WarmCheckout(context.Background(), WarmKey{For: sharing.Branches, Runner: "linux", Job: "busy"}, run2, "refs/heads/main", sha)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -274,10 +274,9 @@ func (x *execution) acquireCaches(ctx context.Context) ([]executor.CacheMount, e
 	if len(x.resolved.Caches) == 0 {
 		return nil, nil
 	}
-	// A released job has only what its own run fetched (A129).
-	if x.releaseRef {
-		x.note("no cache is mounted for a job on a ref in release_refs, so this is a cold build: %s",
-			describeCaches(x.resolved.Caches))
+	group, ok := x.shares(x.runner, packageCaches)
+	if !ok {
+		x.noteSharesNothing(x.runner, "no cache is mounted, so this is a cold build ("+describeCaches(x.resolved.Caches)+")")
 		return nil, nil
 	}
 	if x.o.caches == nil {
@@ -297,19 +296,19 @@ func (x *execution) acquireCaches(ctx context.Context) ([]executor.CacheMount, e
 	// The run's id is the holder: since A117 several runs can hold one
 	// cache, and the release below must drop this run's hold and no other's.
 	holder := x.run.ID
-	mounts, err := x.o.caches.Acquire(ctx, x.runner.Name, holder, reqs)
+	at := cache.Place{Runner: x.runner.Name, Group: group}
+	mounts, err := x.o.caches.Acquire(ctx, at, holder, reqs)
 	// The release is registered even when Acquire failed: §14 documents
 	// Release as idempotent and safe after a failed Acquire precisely because
 	// a partial acquisition leaves locks held, and the caller cannot tell how
 	// far it got.
-	runner := x.runner.Name
 	x.onTeardown("caches "+fmt.Sprint(names), func(tctx context.Context) error {
-		return x.o.caches.Release(tctx, runner, holder, names)
+		return x.o.caches.Release(tctx, at, holder, names)
 	})
 	if err != nil {
 		return nil, err
 	}
-	x.note("mounted %d cache(s): %s", len(mounts), describeCaches(x.resolved.Caches))
+	x.note("mounted %d cache(s), shared by %s: %s", len(mounts), sharedBy(x.runner, group), describeCaches(x.resolved.Caches))
 	return mounts, nil
 }
 
@@ -333,6 +332,7 @@ func (x *execution) prepareEnv(ctx context.Context, mounts []executor.CacheMount
 		return err
 	}
 
+	_, shares := x.shares(x.runner, toolCache)
 	runEnv := x.buildEnv()
 	path := x.takeTools(ctx, runEnv)
 	spec := executor.Spec{
@@ -346,7 +346,7 @@ func (x *execution) prepareEnv(ctx context.Context, mounts []executor.CacheMount
 		ActionsDir:  actionsDir,
 		ToolCache:   x.toolCache(),
 		// Its own, gone with the run: an action that sets a tool up needs one.
-		OwnToolCache: x.releaseRef && x.workflow != nil,
+		OwnToolCache: x.workflow != nil && !shares,
 		Event:        x.eventJSON(),
 		Labels: map[string]string{
 			"latem.run-id": x.run.ID,

@@ -8,6 +8,7 @@ import (
 
 	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 	"github.com/Abyssinia-Labs/latem/internal/workflow"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
@@ -375,7 +376,7 @@ func TestExecute_AFileSecretIsRefusedWhereItsCopyWouldNotBePrivate(t *testing.T)
 func TestToolCacheIsTheRunners(t *testing.T) {
 	cfg := &config.Config{Paths: config.Paths{Dir: "/home/ci/.latem"}}
 	for kind, want := range map[string]string{
-		"docker": "latem-toolcache-mini",
+		"docker": sharing.ForBranches().Volume(sharing.ToolCacheVolume, "mini", ""),
 		"native": "/home/ci/.latem/toolcache/mini",
 		"fake":   "",
 	} {
@@ -383,6 +384,8 @@ func TestToolCacheIsTheRunners(t *testing.T) {
 			o:        &Orchestrator{cfg: cfg},
 			workflow: &workflow.Source{Path: ".github/workflows/ci.yml"},
 			runner:   &Runner{Name: "mini", Executor: &fakeExecutor{name: kind}},
+
+			refNormalized: "refs/heads/main",
 		}
 		if got := x.toolCache(); got != want {
 			t.Errorf("%s: tool cache = %q, want %q", kind, got, want)

@@ -136,6 +136,11 @@ documented. A content-addressed package store, such as bun's, npm's or pnpm's
 cache or Go's modules, is built for many writers at once, so its lock is shared
 and the runs that mount it do not wait for each other.
 
+On one docker runner, the jobs of branches and tags share their caches, and a
+repository's pull requests get caches of their own. A native runner has one set.
+What protects it is that a pull request's job runs there only once you approved
+its commit.
+
 
 **A workflow's `uses: actions/cache` becomes one of these**, with no edit to the
 workflow, and latem performs `actions/checkout`, `upload-artifact` and

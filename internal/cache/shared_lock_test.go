@@ -31,16 +31,16 @@ func TestAcquire_TwoRunsMountASharedCacheAtOnce(t *testing.T) {
 	other := newLocal(t, root, 100*time.Millisecond)
 	ctx := context.Background()
 
-	if _, err := l.Acquire(ctx, "linux", "run-a", shared("bun")); err != nil {
+	if _, err := l.Acquire(ctx, branches("linux"), "run-a", shared("bun")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.Acquire(ctx, "linux", "run-b", shared("bun")); err != nil {
+	if _, err := l.Acquire(ctx, branches("linux"), "run-b", shared("bun")); err != nil {
 		t.Fatalf("a second run in the same agent waited for a shared cache: %v", err)
 	}
-	if _, err := other.Acquire(ctx, "linux", "run-c", shared("bun")); err != nil {
+	if _, err := other.Acquire(ctx, branches("linux"), "run-c", shared("bun")); err != nil {
 		t.Fatalf("a run in another process waited for a shared cache: %v", err)
 	}
-	if n := l.locks.holders(l.paths.lockPath("linux", "bun", false)); n != 2 {
+	if n := l.locks.holders(l.lockPath(branches("linux"), "bun")); n != 2 {
 		t.Errorf("this agent holds the cache %d times, want 2", n)
 	}
 }
@@ -54,26 +54,26 @@ func TestAcquire_ExclusiveAndSharedExcludeEachOther(t *testing.T) {
 	other := newLocal(t, root, 100*time.Millisecond)
 	ctx := context.Background()
 
-	if _, err := l.Acquire(ctx, "linux", "run-a", shared("pnpm")); err != nil {
+	if _, err := l.Acquire(ctx, branches("linux"), "run-a", shared("pnpm")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.Acquire(ctx, "linux", "run-x", exclusive("pnpm")); !errors.Is(err, ErrLockTimeout) {
+	if _, err := l.Acquire(ctx, branches("linux"), "run-x", exclusive("pnpm")); !errors.Is(err, ErrLockTimeout) {
 		t.Errorf("exclusive behind a shared holder, same agent: err = %v, want ErrLockTimeout", err)
 	}
-	if _, err := other.Acquire(ctx, "linux", "run-y", exclusive("pnpm")); !errors.Is(err, ErrLockTimeout) {
+	if _, err := other.Acquire(ctx, branches("linux"), "run-y", exclusive("pnpm")); !errors.Is(err, ErrLockTimeout) {
 		t.Errorf("exclusive behind a shared holder, other process: err = %v, want ErrLockTimeout", err)
 	}
-	if err := l.Release(ctx, "linux", "run-a", []string{"pnpm"}); err != nil {
+	if err := l.Release(ctx, branches("linux"), "run-a", []string{"pnpm"}); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := l.Acquire(ctx, "linux", "run-x", exclusive("pnpm")); err != nil {
+	if _, err := l.Acquire(ctx, branches("linux"), "run-x", exclusive("pnpm")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.Acquire(ctx, "linux", "run-b", shared("pnpm")); !errors.Is(err, ErrLockTimeout) {
+	if _, err := l.Acquire(ctx, branches("linux"), "run-b", shared("pnpm")); !errors.Is(err, ErrLockTimeout) {
 		t.Errorf("shared behind an exclusive holder, same agent: err = %v, want ErrLockTimeout", err)
 	}
-	if _, err := other.Acquire(ctx, "linux", "run-c", shared("pnpm")); !errors.Is(err, ErrLockTimeout) {
+	if _, err := other.Acquire(ctx, branches("linux"), "run-c", shared("pnpm")); !errors.Is(err, ErrLockTimeout) {
 		t.Errorf("shared behind an exclusive holder, other process: err = %v, want ErrLockTimeout", err)
 	}
 }
@@ -85,21 +85,21 @@ func TestAcquire_ExclusiveCacheKeepsOneRunAtATime(t *testing.T) {
 	ctx := context.Background()
 
 	for _, reqs := range [][]Request{exclusive("gradle"), {{Name: "gradle", Target: "/cache/gradle"}}} {
-		if _, err := l.Acquire(ctx, "linux", "run-a", exclusive("gradle")); err != nil {
+		if _, err := l.Acquire(ctx, branches("linux"), "run-a", exclusive("gradle")); err != nil {
 			t.Fatal(err)
 		}
 		// The second request is once the explicit mode and once the zero
 		// value, which must mean the same.
-		if _, err := l.Acquire(ctx, "linux", "run-b", reqs); !errors.Is(err, ErrLockTimeout) {
+		if _, err := l.Acquire(ctx, branches("linux"), "run-b", reqs); !errors.Is(err, ErrLockTimeout) {
 			t.Errorf("second run on an exclusive cache: err = %v, want ErrLockTimeout", err)
 		}
-		if err := l.Release(ctx, "linux", "run-a", []string{"gradle"}); err != nil {
+		if err := l.Release(ctx, branches("linux"), "run-a", []string{"gradle"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := l.Acquire(ctx, "linux", "run-b", reqs); err != nil {
+		if _, err := l.Acquire(ctx, branches("linux"), "run-b", reqs); err != nil {
 			t.Fatalf("the cache stayed locked after Release: %v", err)
 		}
-		if err := l.Release(ctx, "linux", "run-b", []string{"gradle"}); err != nil {
+		if err := l.Release(ctx, branches("linux"), "run-b", []string{"gradle"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -115,22 +115,22 @@ func TestRelease_DropsOnlyItsOwnSharedHold(t *testing.T) {
 	ctx := context.Background()
 
 	for _, h := range []string{"run-a", "run-b"} {
-		if _, err := l.Acquire(ctx, "linux", h, shared("go-mod")); err != nil {
+		if _, err := l.Acquire(ctx, branches("linux"), h, shared("go-mod")); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for i := 0; i < 3; i++ {
-		if err := l.Release(ctx, "linux", "run-b", []string{"go-mod"}); err != nil {
+		if err := l.Release(ctx, branches("linux"), "run-b", []string{"go-mod"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := other.Acquire(ctx, "linux", "run-x", exclusive("go-mod")); !errors.Is(err, ErrLockTimeout) {
+	if _, err := other.Acquire(ctx, branches("linux"), "run-x", exclusive("go-mod")); !errors.Is(err, ErrLockTimeout) {
 		t.Fatalf("run-b's releases dropped run-a's hold: err = %v", err)
 	}
-	if err := l.Release(ctx, "linux", "run-a", []string{"go-mod"}); err != nil {
+	if err := l.Release(ctx, branches("linux"), "run-a", []string{"go-mod"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := other.Acquire(ctx, "linux", "run-x", exclusive("go-mod")); err != nil {
+	if _, err := other.Acquire(ctx, branches("linux"), "run-x", exclusive("go-mod")); err != nil {
 		t.Fatalf("the cache stayed locked after both released: %v", err)
 	}
 }
@@ -141,27 +141,27 @@ func TestAcquire_AWaitingExclusiveRunHoldsNewSharedRunsBack(t *testing.T) {
 	l := newLocal(t, t.TempDir(), 5*time.Second)
 	ctx := context.Background()
 
-	if _, err := l.Acquire(ctx, "linux", "run-a", shared("npm")); err != nil {
+	if _, err := l.Acquire(ctx, branches("linux"), "run-a", shared("npm")); err != nil {
 		t.Fatal(err)
 	}
 	gotExclusive := make(chan error, 1)
 	go func() {
-		_, err := l.Acquire(ctx, "linux", "run-x", exclusive("npm"))
+		_, err := l.Acquire(ctx, branches("linux"), "run-x", exclusive("npm"))
 		gotExclusive <- err
 	}()
 	waitFor(t, func() bool {
 		l.locks.mu.Lock()
 		defer l.locks.mu.Unlock()
-		return l.locks.gate(l.paths.lockPath("linux", "npm", false)).writersWaiting == 1
+		return l.locks.gate(l.lockPath(branches("linux"), "npm")).writersWaiting == 1
 	})
 
 	late, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
-	if _, err := l.Acquire(late, "linux", "run-b", shared("npm")); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := l.Acquire(late, branches("linux"), "run-b", shared("npm")); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a shared run went ahead of a waiting exclusive one: err = %v", err)
 	}
 
-	if err := l.Release(ctx, "linux", "run-a", []string{"npm"}); err != nil {
+	if err := l.Release(ctx, branches("linux"), "run-a", []string{"npm"}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -180,15 +180,15 @@ func TestAcquire_AnExclusiveWaiterThatGivesUpLetsSharedRunsIn(t *testing.T) {
 	l := newLocal(t, t.TempDir(), time.Second)
 	ctx := context.Background()
 
-	if _, err := l.Acquire(ctx, "linux", "run-a", shared("pip")); err != nil {
+	if _, err := l.Acquire(ctx, branches("linux"), "run-a", shared("pip")); err != nil {
 		t.Fatal(err)
 	}
 	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer cancel()
-	if _, err := l.Acquire(short, "linux", "run-x", exclusive("pip")); err == nil {
+	if _, err := l.Acquire(short, branches("linux"), "run-x", exclusive("pip")); err == nil {
 		t.Fatal("exclusive acquired under a shared holder")
 	}
-	if _, err := l.Acquire(ctx, "linux", "run-b", shared("pip")); err != nil {
+	if _, err := l.Acquire(ctx, branches("linux"), "run-b", shared("pip")); err != nil {
 		t.Fatalf("a shared run stayed held back by a waiter that had gone: %v", err)
 	}
 }
@@ -202,17 +202,17 @@ func TestAcquire_MixedModesForOneCacheHoldItExclusively(t *testing.T) {
 	ctx := context.Background()
 
 	reqs := append(shared("bun"), exclusive("bun")...)
-	if _, err := l.Acquire(ctx, "linux", "run-a", reqs); err != nil {
+	if _, err := l.Acquire(ctx, branches("linux"), "run-a", reqs); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := other.Acquire(ctx, "linux", "run-b", shared("bun")); !errors.Is(err, ErrLockTimeout) {
+	if _, err := other.Acquire(ctx, branches("linux"), "run-b", shared("bun")); !errors.Is(err, ErrLockTimeout) {
 		t.Errorf("err = %v, want ErrLockTimeout: the cache should be held exclusively", err)
 	}
 }
 
 func TestAcquire_RefusesAnUnknownLockMode(t *testing.T) {
 	l := newLocal(t, t.TempDir(), time.Second)
-	_, err := l.Acquire(context.Background(), "linux", "run-a",
+	_, err := l.Acquire(context.Background(), branches("linux"), "run-a",
 		[]Request{{Name: "bun", Target: "/cache/bun", Lock: "sometimes"}})
 	if err == nil {
 		t.Fatal("an unknown lock mode was accepted")
@@ -228,7 +228,7 @@ func TestPrune_WaitsForEverySharedHolder(t *testing.T) {
 	ctx := context.Background()
 
 	for _, h := range []string{"run-a", "run-b"} {
-		if _, err := agent.Acquire(ctx, "linux", h, shared("bun")); err != nil {
+		if _, err := agent.Acquire(ctx, branches("linux"), h, shared("bun")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -253,7 +253,7 @@ func TestPrune_WaitsForEverySharedHolder(t *testing.T) {
 	if rep := prune(); len(rep.VolumesEvicted) != 0 {
 		t.Fatalf("evicted %v while two runs held it", rep.VolumesEvicted)
 	}
-	if err := agent.Release(ctx, "linux", "run-a", []string{"bun"}); err != nil {
+	if err := agent.Release(ctx, branches("linux"), "run-a", []string{"bun"}); err != nil {
 		t.Fatal(err)
 	}
 	if rep := prune(); len(rep.VolumesEvicted) != 0 {
@@ -262,7 +262,7 @@ func TestPrune_WaitsForEverySharedHolder(t *testing.T) {
 	if _, err := os.Stat(entry); err != nil {
 		t.Fatal("the cache was evicted from under a run")
 	}
-	if err := agent.Release(ctx, "linux", "run-b", []string{"bun"}); err != nil {
+	if err := agent.Release(ctx, branches("linux"), "run-b", []string{"bun"}); err != nil {
 		t.Fatal(err)
 	}
 	if rep := prune(); len(rep.VolumesEvicted) != 1 {
@@ -278,17 +278,17 @@ func TestPrune_WaitsForEverySharedHolder(t *testing.T) {
 func TestPrune_HoldsTheLockWhileItEvicts(t *testing.T) {
 	root := t.TempDir()
 	l := newLocal(t, root, 100*time.Millisecond)
-	path := l.paths.lockPath("linux", "bun", false)
+	path := l.lockPath(branches("linux"), "bun")
 
 	release, ok, err := l.locks.tryExclusive(path)
 	if err != nil || !ok {
 		t.Fatalf("tryExclusive = %v, %v", ok, err)
 	}
-	if _, err := l.Acquire(context.Background(), "linux", "run-a", shared("bun")); !errors.Is(err, ErrLockTimeout) {
+	if _, err := l.Acquire(context.Background(), branches("linux"), "run-a", shared("bun")); !errors.Is(err, ErrLockTimeout) {
 		t.Errorf("a run mounted a cache prune was evicting: err = %v", err)
 	}
 	release()
-	if _, err := l.Acquire(context.Background(), "linux", "run-a", shared("bun")); err != nil {
+	if _, err := l.Acquire(context.Background(), branches("linux"), "run-a", shared("bun")); err != nil {
 		t.Fatalf("the cache stayed locked after prune let go: %v", err)
 	}
 	if _, ok, _ := l.locks.tryExclusive(path); ok {
@@ -304,7 +304,7 @@ func TestRemove_WaitsForEverySharedHolder(t *testing.T) {
 	ctx := context.Background()
 
 	for _, h := range []string{"run-a", "run-b"} {
-		if _, err := agent.Acquire(ctx, "linux", h, shared("bun")); err != nil {
+		if _, err := agent.Acquire(ctx, branches("linux"), h, shared("bun")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -312,7 +312,8 @@ func TestRemove_WaitsForEverySharedHolder(t *testing.T) {
 	writeSized(t, entry, 10, time.Now())
 
 	done := make(chan error, 1)
-	go func() { done <- cli.Remove(ctx, "linux", "bun") }()
+	bun := listed(t, cli)[0]
+	go func() { done <- cli.Remove(ctx, bun) }()
 
 	for _, h := range []string{"run-a", "run-b"} {
 		select {
@@ -323,7 +324,7 @@ func TestRemove_WaitsForEverySharedHolder(t *testing.T) {
 		if _, err := os.Stat(entry); err != nil {
 			t.Fatalf("rm deleted the cache while %s held it", h)
 		}
-		if err := agent.Release(ctx, "linux", h, []string{"bun"}); err != nil {
+		if err := agent.Release(ctx, branches("linux"), h, []string{"bun"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -346,10 +347,10 @@ func TestRemove_TimesOutBehindAHolder(t *testing.T) {
 	cli := newLocal(t, root, 100*time.Millisecond)
 	ctx := context.Background()
 
-	if _, err := agent.Acquire(ctx, "linux", "run-a", shared("bun")); err != nil {
+	if _, err := agent.Acquire(ctx, branches("linux"), "run-a", shared("bun")); err != nil {
 		t.Fatal(err)
 	}
-	if err := cli.Remove(ctx, "linux", "bun"); !errors.Is(err, ErrLockTimeout) {
+	if err := cli.Remove(ctx, listed(t, cli)[0]); !errors.Is(err, ErrLockTimeout) {
 		t.Errorf("err = %v, want ErrLockTimeout", err)
 	}
 }
@@ -359,16 +360,16 @@ func TestRemove_VolumeWaitsAndRemoves(t *testing.T) {
 	l := newLocal(t, t.TempDir(), time.Second, func(o *Options) { o.Docker = docker })
 	ctx := context.Background()
 
-	if _, err := l.Acquire(ctx, "docker", "run-a", shared("bun")); err != nil {
+	if _, err := l.Acquire(ctx, branches("docker"), "run-a", shared("bun")); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.Release(ctx, "docker", "run-a", []string{"bun"}); err != nil {
+	if err := l.Release(ctx, branches("docker"), "run-a", []string{"bun"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.Remove(ctx, "docker", "bun"); err != nil {
+	if err := l.Remove(ctx, listed(t, l)[0]); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := docker.volumes["latem-cache-docker-bun"]; ok {
+	if _, ok := docker.volumes[VolumeName(branches("docker"), "bun")]; ok {
 		t.Error("the volume is still there")
 	}
 }

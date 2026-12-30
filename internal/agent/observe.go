@@ -102,10 +102,14 @@ func (a *Agent) recordCaches(ctx context.Context) {
 	}
 	readings := make(map[string]float64, len(infos))
 	for _, in := range infos {
+		if in.ToolCache {
+			continue // no cache a job named
+		}
 		if in.SizeBytes < 0 {
 			continue // "unknown" is not zero, and the two lead to opposite decisions
 		}
-		readings[metrics.LabelKey(in.Runner, in.Name)] = float64(in.SizeBytes)
+		// Whoever's jobs share it (A130): one reading for each name on a runner.
+		readings[metrics.LabelKey(in.Runner, in.Name)] += float64(in.SizeBytes)
 	}
 	a.metrics.CacheBytes.Replace(readings)
 }

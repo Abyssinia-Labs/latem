@@ -42,13 +42,12 @@ Among the checks worth knowing about:
   that uid 1000 exists, `$HOME` is writable, and `bash` and `git` are present.
   An image missing them fails forty minutes into a build as npm `EACCES` or a
   Gradle daemon that will not start — errors that look like tooling bugs.
-- **The tool cache a docker runner's next run mounts** (`toolcache.<runner>`,
-  A109). One volume per image, filled by the agent, with a marker written
+- **The tool cache a branch's next run on a docker runner mounts**
+  (`toolcache.<runner>`, A109, A130). One volume per image, filled by the agent, with a marker written
   last. A volume whose fill was cut short is a warning: until the next run
   fills it again, a step finds part of the image's `/opt/hostedtoolcache`,
-  and in `latem-ubuntu` no node. Volumes no run mounts again, an earlier
-  latem's or an image's since rebuilt, are named with their
-  `docker volume rm`.
+  and in `latem-ubuntu` no node. Volumes no run mounts again, since their
+  image was rebuilt, are named with their `docker volume rm`.
 - **Where the agent's Docker is** (`docker.daemon`, A106, A111). The agent
   dials `[docker] host`, else `DOCKER_HOST`, else `/var/run/docker.sock`, and
   never `docker context`. When nothing answers there and an engine answers at

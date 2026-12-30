@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Abyssinia-Labs/latem/internal/mirrorlock"
+	"github.com/Abyssinia-Labs/latem/internal/rmtree"
 )
 
 // vmPrefix is the name every Tart VM the agent creates carries, from
@@ -97,6 +98,9 @@ func (l *Local) pruneCaches(ctx context.Context, opts PruneOptions, report *Repo
 	}
 
 	for _, info := range infos {
+		if info.ToolCache {
+			continue // the Docker executor's to remove (A109)
+		}
 		if info.SizeBytes < 0 {
 			continue // the daemon could not size it; "unknown" is not "over"
 		}
@@ -126,8 +130,7 @@ func (l *Local) pruneCaches(ctx context.Context, opts PruneOptions, report *Repo
 // lock through the deletion, rather than checking it and letting it go, is
 // what stops a run from mounting the cache halfway through.
 func (l *Local) evict(ctx context.Context, info Info, target int64, report *Report) error {
-	volumeBacked := l.volumeBacked(info.Runner)
-	release, ok, err := l.locks.tryExclusive(l.paths.lockPath(info.Runner, info.Name, volumeBacked))
+	release, ok, err := l.locks.tryExclusive(l.paths.lockOf(info))
 	if err != nil || !ok {
 		// An error here is a lock file that cannot be opened or locked; the
 		// safe answer is the same as for a busy one, leave the cache alone.
@@ -135,7 +138,7 @@ func (l *Local) evict(ctx context.Context, info Info, target int64, report *Repo
 	}
 	defer release()
 
-	if !volumeBacked {
+	if !info.IsVolume() {
 		freed, err := evictDir(info.Source, target)
 		if freed > 0 {
 			report.BytesReclaimed += freed
@@ -152,41 +155,52 @@ func (l *Local) evict(ctx context.Context, info Info, target int64, report *Repo
 	return nil
 }
 
-// Remove deletes one cache, waiting at most the lock timeout for every run
-// that holds it to finish (A117). It is `latem cache rm`.
+// Remove deletes one listed cache, waiting at most the lock timeout for every
+// run that holds it to finish (A117). It is `latem cache rm`.
 //
 // It waits where prune does not, because a person typed it and would rather
 // wait than be told to try again; and it waits on LOCK_EX, so a cache shared
 // by several runs is deleted only once the last of them lets go.
-func (l *Local) Remove(ctx context.Context, runner, name string) error {
-	if err := validateName("runner", runner); err != nil {
-		return cacheErr(err, "removing cache %q", name)
+//
+// What is deleted is what [Local.List] found, where it found it. What its
+// runner is today says nothing about that: it may be another kind by now, or
+// no longer in the config.
+func (l *Local) Remove(ctx context.Context, in Info) error {
+	if in.IsVolume() && l.opts.Docker == nil {
+		return cacheErr(nil, "%s is a Docker volume, and no docker client is configured", in.Source)
 	}
-	if err := validateName("cache", name); err != nil {
-		return cacheErr(err, "removing a cache on runner %s", runner)
-	}
-	volumeBacked := l.volumeBacked(runner)
-	if volumeBacked && l.opts.Docker == nil {
-		return cacheErr(nil, "runner %s is docker-backed but no docker client is configured", runner)
-	}
-
-	release, err := l.locks.waitExclusive(ctx, l.paths.lockPath(runner, name, volumeBacked), l.opts.LockTimeout)
-	if err != nil {
-		return cacheErr(err, "waiting for the runs using cache %q on runner %s", name, runner)
-	}
-	defer release()
-
-	if volumeBacked {
-		vol := VolumeName(runner, name)
-		if err := l.opts.Docker.VolumeRemove(ctx, vol); err != nil {
-			return cacheErr(err, "removing volume %s", vol)
+	if in.ToolCache {
+		// It has no lock. Docker refuses one that a container still has.
+		if err := l.opts.Docker.VolumeRemove(ctx, in.Source); err != nil {
+			return cacheErr(err, "removing volume %s", in.Source)
 		}
 		return nil
 	}
+	if err := validateName("runner", in.Runner); err != nil {
+		return cacheErr(err, "removing cache %q", in.Name)
+	}
+	if err := validateName("cache", in.Name); err != nil {
+		return cacheErr(err, "removing a cache on runner %s", in.Runner)
+	}
+
+	release, err := l.locks.waitExclusive(ctx, l.paths.lockOf(in), l.opts.LockTimeout)
+	if err != nil {
+		return cacheErr(err, "waiting for the runs using cache %q on runner %s", in.Name, in.Runner)
+	}
+	defer release()
+
+	if in.IsVolume() {
+		if err := l.opts.Docker.VolumeRemove(ctx, in.Source); err != nil {
+			return cacheErr(err, "removing volume %s", in.Source)
+		}
+		return nil
+	}
+	dir := l.paths.cacheDir(in.Runner, in.Name)
 	// Everything but the lock file, which is held open right now and which
 	// is also the cache's last-used stamp; an empty cache with a stamp is
-	// one the next run fills.
-	dir := l.paths.cacheDir(runner, name)
+	// one the next run fills. The directory stays whoever's it was: a native
+	// job left ~/.gradle or the like as a link to it, and a link to nothing
+	// makes the tool fail for the person whose home that is.
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -198,7 +212,7 @@ func (l *Local) Remove(ctx context.Context, runner, name string) error {
 		if e.Name() == lockFileName {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+		if err := rmtree.Remove(filepath.Join(dir, e.Name())); err != nil {
 			return cacheErr(err, "removing %s", dir)
 		}
 	}
@@ -251,7 +265,7 @@ func evictDir(dir string, target int64) (int64, error) {
 		if total <= target {
 			break
 		}
-		if err := os.RemoveAll(c.path); err != nil {
+		if err := rmtree.Remove(c.path); err != nil {
 			return freed, fmt.Errorf("cache: evicting %s: %w", c.path, err)
 		}
 		total -= c.size

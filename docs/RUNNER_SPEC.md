@@ -1145,13 +1145,19 @@ The design point: hosted CI needs save/restore because its machines are ephemera
 
 ### 14.1 Docker caches
 
-One named volume per (runner, cache):
+One named volume per runner, cache and group of jobs that share it (A130):
 
 ```
-latem-cache-<runner-name>-<cache-name>
+latem-cache.branches-<runner-name>-<cache-name>-<digest>
+latem-cache.pulls-<runner-name>-<repo-key>-<cache-name>-<digest>
+latem-cache.changes-<runner-name>-<repo-key>-<cache-name>-<digest>
 ```
 
-Scoping by runner rather than by repo is deliberate: package stores are content-addressed and benefit from sharing across repos, while per-runner scoping avoids the concurrency hazard below without a lock in the hot path.
+- **Branches and tags** share, across repositories. Scoping by runner rather than by repo is deliberate: package stores are content-addressed and benefit from sharing across repos, while per-runner scoping avoids the concurrency hazard below without a lock in the hot path.
+- **A repository's pull requests** share among themselves, and **its changes runs** (A91) among themselves.
+- **An approved pull request's job**, and a job on any other ref, shares with none: no cache is mounted, and the log says so.
+
+The digest is what makes the names different: the first 12 hex digits of the SHA-256 of the runner, the repository (empty for branches) and the cache, each written as its length in bytes, a colon and itself. All three may hold hyphens, so runner `mac`'s cache `mini-pnpm` and runner `mac-mini`'s cache `pnpm` read the same without it. The volume's labels say what it is; the name is for people.
 
 A job on a ref in `release_refs` mounts none of them, no tool cache of the runner's and no warm workspace, released or not (A129). What it needs it fetches, and what it leaves goes with the run.
 
@@ -1163,11 +1169,13 @@ Host directories, shared into the VM with `--dir`, or used in place for native:
 ~/.latem/caches/<runner-name>/<cache-name>/
 ```
 
+Such a runner has one group, shared by every job on it but one on a ref in `release_refs`, which mounts none (A129). A pull request's job runs there only once it is approved (A85), and takes the same caches and locks as a branch's (A130).
+
 ### 14.3 Concurrency
 
 Two runs writing one `~/.gradle` or `~/.cargo` corrupt each other, and the resulting failures are confusing and intermittent. Required behaviour:
 
-- Runners never share a cache volume — the name embeds the runner.
+- Runners never share a cache volume — the name embeds the runner. Nor do two groups of jobs on a Docker runner (§14.1), so a run waits only for runs of its own group. A volume's lock is a host file named for the volume.
 - Within a runner, concurrency > 1 requires per-cache `flock` on `<cache-root>/.latem-lock`, acquired during `preparing` and released at `collecting`.
 - Each cache has a lock mode (A117). `exclusive`, the default, takes `LOCK_EX`: one run at a time. `shared` takes `LOCK_SH`: any number of runs mount the cache together. `shared` is for content-addressed package stores, which write each entry under a temporary name and rename it into place, so concurrent processes never see a partial entry. `~/.gradle` and `~/.cargo` rewrite shared index files in place and stay exclusive.
 - The mode is `caches[].lock` in `jobs.yaml`. For `uses: actions/cache` it is the `latem-lock` input, else `shared` when the path is a known content-addressed store (bun's install cache, npm's `_cacache`, the pnpm store, Go's module cache, pip's http cache), else `exclusive`.
@@ -1183,6 +1191,7 @@ Two runs writing one `~/.gradle` or `~/.cargo` corrupt each other, and the resul
 - Cache volumes exceeding `max_size` (default 25 GB per volume): evict by atime, oldest first, down to 80% of the cap.
 - Workspaces under `work/` older than 24h with no live run: delete. Nothing else to clean — §12's clones leave no administrative state behind in the mirror.
 - Warm workspaces under `warm/` that no run has used for `agent.warm_retention` (default 7d): delete, never one a run holds. Below a runner's disk floor, every one not in use goes (A90).
+- The volumes a latem before A130 filled are not deleted for being old. The size limit above holds for them too, and `latem cache rm --old` deletes them.
 - Mirror maintenance: `git gc --prune=30.days.ago` per mirror, skipped for any mirror a live run is reading, since automatic gc is disabled there (§12).
 - Tart: `tart list` for VMs matching `latem-run-*` with no live run; delete. A leaked VM starts as a near-free copy-on-write clone and grows toward the image's provisioned 140 GB (§13.2) as the build writes, which is the fastest way to fill a Mac mini.
 - Mirrors untouched for 90 days: report in `latem doctor`, never auto-delete (a mirror may be the only local copy).
@@ -2402,7 +2411,8 @@ later step of the same use of the action receives it as `STATE_name`.
 and expect to find the result there next time. It is a directory per runner that outlives
 runs: on the native executor a directory under the agent's own state, in a container a named
 volume `latem-toolcache-<runner>` mounted at `/opt/hostedtoolcache`, GitHub's path (since A109,
-one such volume per image, filled by latem). Two runs on
+one such volume per image, filled by latem; since A130, one for each group of jobs that share
+their caches, so `latem-toolcache.branches-<runner>-<digest>-<image>`). Two runs on
 one runner writing the same tool rely on the toolkit's own extract-then-mark-complete; a runner
 at concurrency 1, which is every native runner, never has two. `AGENT_TOOLSDIRECTORY` names
 the same directory, for the actions that read that instead.
@@ -4418,6 +4428,8 @@ removed without being read, whatever it has become. The agent runs git only in a
 seen.
 
 **Which directory.** `warm/<repo>/<runner>/<job>/tree`, beside `mirrors/` so the clone hard-links.
+Since A130 it is `warm/.changes/<repo>/…` for a changes run. On a Docker runner it is
+`warm/.branches/<repo>/…` for a branch or a tag and `warm/.pulls/<repo>/…` for a pull request.
 The runner is in the path because two runners are two toolchains. The job is in it because two
 jobs' outputs are not each other's. The path is the same every run, so what a tool wrote with an
 absolute path in it still names the right place. Beside the tree, and outside what a step is given,
@@ -5335,7 +5347,7 @@ image when no run still holds it, else at the next reap.
 
 **Upgrading.** The first run after the upgrade fills a new volume and removes `latem-toolcache-<runner>`,
 A51's, when no run holds it. Nothing is to be done by hand. The MacBook's half-filled volume is that
-volume.
+volume. (Since A130, `latem cache rm --old` is what removes it.)
 
 **Not in this amendment.** A volume that has its marker and was damaged after, which a person
 removes (`docker volume rm`); the next run fills it again. Two agents on one engine filling the same
@@ -6700,3 +6712,108 @@ setting. The invariants' own suite has a control plane with a genuine release in
 against a real agent and a real repository.
 
 **Not part of this.** The last row of question 3's table has a ticket of its own.
+
+### Amendment from pull requests that shared their caches with everything
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A130 | §13.1, §13.3, §14, §19, A51, A85, A90, A91, A109 | **Pull requests get caches of their own. On a Docker runner, what a job leaves for the next one, which is its package caches, its tool cache and its warm workspace, is shared inside one of three groups: the jobs of branches and tags, across repositories; one repository's pull requests; one repository's changes runs. A pull request's job approved on the machine shares with none, and neither does a job on any other ref. All three have new names, and nothing mounts the old ones. `latem cache rm --old` deletes those. On a native runner the caches stay where they are, and an approved pull request's job uses them as a branch's does: what protects there is the approval. It gets no warm workspace and a tool cache of its own, and a changes run has a warm workspace of its own** | LAT-64. All of a runner's jobs shared one of each, and jobs of different trust should not |
+
+**Decided by the ref, on the machine.** A job on a ref in `release_refs` shares with none, on every runner, whoever
+released or approved it (A129): a fix's branch is not one of the branches below. For every other job the group follows
+from the ref this machine normalized and from the run's own row, as A85's rule for pull requests does, and never from
+what the job asks for or what the event says.
+
+On a Docker runner:
+
+| The run | Package caches and tool cache | Warm workspace |
+|---|---|---|
+| a branch or a tag, `latem try` | `branches`, shared by every repository on the runner | `.branches`, the job's own |
+| a pull request, nobody approved it here | `pulls`, shared by that repository's pull requests | `.pulls`, the job's own |
+| a pull request approved here for this commit (A85) | none; a workflow's job has an empty tool cache, gone with the run | none, a fresh clone |
+| a changes run (A91), though it is under a branch's name | `changes`, shared by that repository's changes runs | `.changes`, the job's own |
+| any other ref | none, as an approved pull request | none, a fresh clone |
+
+On a native runner:
+
+| The run | Package caches | Tool cache | Warm workspace |
+|---|---|---|---|
+| a pull request nobody approved here | the job is held, and takes none | none | none, a fresh clone |
+| a pull request approved here for this commit (A85) | the runner's, with their locks, as before | a workflow's job has an empty one, gone with the run | none, a fresh clone |
+| a changes run | the runner's, as before | the runner's, as before | `.changes`, the job's own |
+| everything else | the runner's, as before | the runner's, as before | the job's own, where it was |
+
+An approval is for one commit (A85), so on a Docker runner its job starts from that commit alone. It is a cold build,
+and its log says that no cache was mounted and why. The setup actions refuse to run without a tool cache, so an
+approved job gets an empty directory in the run's temporary one, on both kinds of runner, made before its first step.
+
+**Why a native runner is not divided further.** On a native runner separate folders protect against leftovers and not
+against a job that means harm. Its jobs run as the agent's own user and can write any folder of any group, so more
+groups there would promise what they cannot keep. **What protects that machine is the approval, and an approved job
+can reach everything that the agent's user can**: the caches, the warm workspaces, and whatever else is in that user's
+home. So read the commit before `latem approve` releases it (A85). Changed files run there only where a person allowed
+them (A91).
+
+An approved pull request's job takes the runner's package caches at gate 18, after the gate that holds it, with the
+locks a branch's job takes. Leaving them out would not keep it from them. A step's `~/.gradle` is a link to the
+runner's cache and stays one between runs, so the job would use that cache anyway, without the lock and beside a
+branch's build.
+
+Two things do change, and both are about leftovers. A pull request's job has no warm workspace, because that is
+checked out at gate 10, before the gate that holds the job, and it has a tool cache of its own. And what a changes run
+leaves in the paths a repository ignores is not where a branch's next build starts.
+
+**The names.** §14.1 has them. Every group on a Docker runner has a new name, the branches' too, so nothing an
+earlier latem filled there is mounted by anyone. In a volume's name a dot follows `latem-cache` or `latem-toolcache`,
+where an older name has a hyphen. The digest is over the parts and their lengths, so names that run together the same
+way are still different volumes, and the lock is named for the volume. A warm workspace's
+group starts with a dot, which no repository's name can. The package that makes the names refuses a caller that does
+not say whose job it is.
+
+**What a person sees.** `latem cache ls` has a column that says whose jobs share each cache, and a run's log says it
+beside what was mounted. `latem cache rm <name>` deletes that name for every group on the runner. It deletes what the
+listing found, where it found it, so it also reaches what a runner left that has another executor now or is gone from
+the configuration. A cache that is a folder is emptied, and the folder stays. `latem_cache_size_bytes` is the sum of
+a name's groups.
+
+The listing says what it knows and no more. A folder or a warm workspace whose runner is gone from the configuration
+is "no job: its runner is gone", because no runner here can use it again. Such a folder is left out once it is empty.
+A volume of such a runner keeps the group that its labels say, because another agent may share the engine. A tool
+cache's volume has no such labels, so its group is worked out from its name, and is "unknown" when no runner here gives
+it. A machine without a Docker runner may have had one, so its engine is asked too, at the address of `docker.host` or
+`DOCKER_HOST`. When none answers, the commands say that Docker volumes were not looked at, and do not say that there is
+nothing old.
+
+**Upgrading.** On a Docker runner the first run of each group is a cold one: once for each runner and cache, and once
+for each warm workspace. A native runner's branches stay warm. The upgrade itself deletes nothing. The rules that
+were there before go on applying to the old volumes and workspaces: the size limit on a cache, a warm workspace
+unused for `agent.warm_retention`, a tool cache whose image was rebuilt. To get the space of the rest back, when no
+build started by the earlier latem is still running:
+
+```sh
+latem cache rm --old
+```
+
+It deletes a Docker runner's old package caches, tool caches and warm workspaces, and says how much each held. It
+also deletes the warm workspaces of a runner that is gone from the configuration. It leaves everything of a native
+runner's, which is in use. A warm workspace that a run holds is left, and it says so. A volume that a container still
+has is left, with an error.
+
+It deletes no folder under `caches/`, whichever runner left it. That no job uses one doesn't mean that nobody does:
+a native job makes `~/.gradle` and the like a link to its runner's folder, and the link outlives the runner. The
+person's own Gradle goes on using it, and may keep credentials in its `gradle.properties`. The commands say how many
+such folders there are, and that `latem cache rm <name> --runner <runner>` empties one.
+
+An earlier latem put back finds its own caches under the old names, if they are still there, and does not see the new
+ones.
+
+**What it costs.** At run time nothing: the same mounts under other names. On a Docker runner's disk, up to twice as
+much for a repository's caches when both its branches and its pull requests build there, each under the limit of
+§14.4. Also one tool cache for each repository with pull requests, a copy of the image's own: 1.02 GB with
+`latem-ubuntu` on the MacBook, and about 2 s to fill, once per image. An approved pull request's job downloads what it
+needs each time on a Docker runner. On a native one its package caches stay warm, its clone is fresh, and a setup
+action installs its tool again.
+
+**What it does not change.** Two pull requests of one repository share on a Docker runner. `latem try` and a branch
+that a person approved by hand count as branches, because a person at the machine chose them. The branches and tags of
+all repositories on one runner share, as before.

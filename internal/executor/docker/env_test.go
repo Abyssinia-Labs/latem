@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"errors"
@@ -589,7 +590,7 @@ func TestPrepare_ToolCacheVolume(t *testing.T) {
 	}
 }
 
-// A129: a run that shares no tool cache still has one, since the setup-*
+// A130: a run that shares no tool cache still has one, since the setup-*
 // actions fail without. It is in the run's own directory, and no volume.
 func TestPrepare_ARunsOwnToolCacheIsNoVolume(t *testing.T) {
 	f := &fakeAPI{envFileMissing: true}
@@ -608,6 +609,27 @@ func TestPrepare_ARunsOwnToolCacheIsNoVolume(t *testing.T) {
 	}
 	if !slices.Contains(f.execOpts[0].Env, "RUNNER_TOOL_CACHE="+want) {
 		t.Errorf("a step's environment is %q", f.execOpts[0].Env)
+	}
+}
+
+// That directory is there before the first step, which may look into it before
+// anything has made it.
+func TestPrepare_MakesARunsOwnToolCache(t *testing.T) {
+	for _, own := range []bool{true, false} {
+		f := &fakeAPI{envFileMissing: true}
+		e, _ := newExecutor(t, f, nil)
+		env, err := e.Prepare(context.Background(), executor.Spec{RunID: "run-1", Workspace: t.TempDir(), OwnToolCache: own})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = env.Close(context.Background()) })
+		made := slices.ContainsFunc(f.copiedTo, func(c copiedFile) bool {
+			h, ok := c.headers[executor.OwnToolCacheName+"/"]
+			return ok && c.dst == TempPath && h.Typeflag == tar.TypeDir
+		})
+		if made != own {
+			t.Errorf("own tool cache %t: the directory was made: %t", own, made)
+		}
 	}
 }
 

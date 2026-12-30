@@ -304,7 +304,7 @@ func TestPrepare_ToolCacheIsProbedOncePerVolume(t *testing.T) {
 }
 
 // A rebuilt image is another volume, filled from it, and the old image's
-// volume and A51's are removed once nothing names their image.
+// volume is removed once nothing names its image.
 func TestPrepare_ARebuiltImageGetsItsOwnVolume(t *testing.T) {
 	base := "latem-toolcache-linux"
 	f := &fakeAPI{
@@ -353,7 +353,7 @@ func TestPrepare_ARebuiltImageGetsItsOwnVolume(t *testing.T) {
 	}) {
 		t.Fatalf("second run mounts %v", got)
 	}
-	wantRemoved := []string{ToolCacheVolume(base, oldImage), base}
+	wantRemoved := []string{ToolCacheVolume(base, oldImage)}
 	if !slices.Equal(f.removedVolumes, wantRemoved) {
 		t.Errorf("removed %v, want %v: the tagged image's volume and another runner's stay", f.removedVolumes, wantRemoved)
 	}
@@ -426,21 +426,29 @@ func TestReap_StaleToolCaches(t *testing.T) {
 func TestCheckToolCache(t *testing.T) {
 	base := "latem-toolcache-linux"
 	current := ToolCacheVolume(base, fakeImageID)
+	rebuilt := ToolCacheVolume(base, oldImage)
 	volumes := func() []*volume.Volume {
 		return []*volume.Volume{
 			{Name: current, Labels: map[string]string{LabelToolCache: base, LabelToolCacheImage: fakeImageID}},
-			{Name: base, Labels: map[string]string{LabelManaged: "true"}},
+			{Name: rebuilt, Labels: map[string]string{LabelToolCache: base, LabelToolCacheImage: oldImage}},
 		}
 	}
 
 	t.Run("filled", func(t *testing.T) {
-		f := &fakeAPI{listedVolumes: volumes(), probeLogs: []string{fakeImageID + "\n"}}
+		f := &fakeAPI{
+			images: map[string]image.InspectResponse{
+				"test:latest": {ID: fakeImageID, RepoTags: []string{"test:latest"}},
+				fakeImageID:   {ID: fakeImageID, RepoTags: []string{"test:latest"}},
+				oldImage:      {ID: oldImage}, // no tag: a rebuild took it
+			},
+			listedVolumes: volumes(), probeLogs: []string{fakeImageID + "\n"},
+		}
 		e, _ := newExecutor(t, f, nil)
 		st, err := e.CheckToolCache(context.Background(), base, "test:latest")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !st.Exists || !st.Filled || st.Volume != current || !slices.Equal(st.Stale, []string{base}) {
+		if !st.Exists || !st.Filled || st.Volume != current || !slices.Equal(st.Stale, []string{rebuilt}) {
 			t.Errorf("state = %+v", st)
 		}
 		if len(f.volumes) != 0 {

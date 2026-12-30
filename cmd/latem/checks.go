@@ -26,6 +26,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/readiness"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
 	"github.com/Abyssinia-Labs/latem/internal/selfupdate"
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 	"github.com/Abyssinia-Labs/latem/internal/source"
 	"github.com/Abyssinia-Labs/latem/internal/system"
 	"github.com/Abyssinia-Labs/latem/internal/workflow/actions"
@@ -877,8 +878,8 @@ func (d *doctor) checkDockerImages(ctx context.Context) []check {
 	return out
 }
 
-// checkToolCaches says, for each docker runner, whether the tool cache its
-// next run mounts was filled from its default image (A109). A volume whose
+// checkToolCaches says, for each docker runner, whether the tool cache a
+// branch's or a tag's next run mounts was filled from its default image (A109). A volume whose
 // fill was cut short, or one an older image filled, hides the image's own
 // /opt/hostedtoolcache, and in latem-ubuntu node with it: every JavaScript
 // action then fails with exit 127. Since A109 the agent mends both before the
@@ -895,7 +896,7 @@ func (d *doctor) checkToolCaches(ctx context.Context) []check {
 			out = append(out, fail(id, title, err.Error(), d.startDockerCommand()))
 			continue
 		}
-		st, err := probe.CheckToolCache(ctx, docker.ToolCacheVolumePrefix+r.Name, r.Docker.DefaultImage)
+		st, err := probe.CheckToolCache(ctx, docker.ToolCacheBase(sharing.ForBranches(), r.Name), r.Docker.DefaultImage)
 		_ = probe.Close()
 		if err != nil {
 			// The image's own check above says why it cannot be read.
@@ -917,7 +918,7 @@ func (d *doctor) checkToolCaches(ctx context.Context) []check {
 			if c.Level == levelPass {
 				c = warn(id, title, c.Detail)
 			}
-			c.Notes = append(c.Notes, fmt.Sprintf("no run mounts %s again: an earlier latem's, or an image's since rebuilt. "+
+			c.Notes = append(c.Notes, fmt.Sprintf("no run mounts %s again: the image it was filled from was rebuilt or removed. "+
 				"The agent removes them at its next fill or daily reap.", strings.Join(st.Stale, ", ")))
 			for _, v := range st.Stale {
 				c.Fix = append(c.Fix, "docker volume rm "+v)

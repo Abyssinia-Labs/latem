@@ -18,6 +18,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/executor/docker"
 	"github.com/Abyssinia-Labs/latem/internal/logstream"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 	"github.com/Abyssinia-Labs/latem/internal/system"
 )
 
@@ -296,7 +297,7 @@ func TestDoctorToolCache(t *testing.T) {
 	dir := privateDir(t)
 	cfg := testConfig(dir)
 	runner := cfg.Runners[0].Name
-	base := docker.ToolCacheVolumePrefix + runner
+	base := docker.ToolCacheBase(sharing.ForBranches(), runner)
 	volume := base + "-0123456789ab"
 
 	check := func(t *testing.T, st docker.ToolCacheState, err error) []check {

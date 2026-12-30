@@ -5,11 +5,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Abyssinia-Labs/latem/internal/executor"
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
@@ -28,6 +30,12 @@ type fakeDocker struct {
 	removeErr  error
 }
 
+// branches is where the caches of a branch's or a tag's jobs are on a runner,
+// which most of these tests use: whose they are changes nothing they check.
+func branches(runner string) Place {
+	return Place{Runner: runner, Group: sharing.ForBranches()}
+}
+
 func newFakeDocker() *fakeDocker {
 	return &fakeDocker{volumes: map[string]*VolumeInfo{}}
 }
@@ -43,6 +51,7 @@ func (f *fakeDocker) VolumeEnsure(_ context.Context, name string, labels map[str
 			Name:   name,
 			Runner: labels[LabelRunner],
 			Cache:  labels[LabelCache],
+			Group:  sharing.Group{Kind: sharing.Kind(labels[LabelFor]), Repo: labels[LabelRepo]},
 		}
 	}
 	return nil
@@ -94,7 +103,7 @@ func TestAcquire_DirectoryBackedRunner(t *testing.T) {
 	root := t.TempDir()
 	l := newLocal(t, root, time.Second)
 
-	mounts, err := l.Acquire(context.Background(), "linux", "run-1", []Request{{Name: "pnpm", Target: "/cache/pnpm"}})
+	mounts, err := l.Acquire(context.Background(), branches("linux"), "run-1", []Request{{Name: "pnpm", Target: "/cache/pnpm"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +131,7 @@ func TestAcquire_DirectoryBackedRunner(t *testing.T) {
 func TestAcquire_RejectsRequestWithNoTarget(t *testing.T) {
 	l := newLocal(t, t.TempDir(), time.Second)
 
-	_, err := l.Acquire(context.Background(), "linux", "run-1", []Request{{Name: "pnpm"}})
+	_, err := l.Acquire(context.Background(), branches("linux"), "run-1", []Request{{Name: "pnpm"}})
 	if err == nil {
 		t.Fatal("accepted a cache request with no mount target")
 	}
@@ -136,15 +145,15 @@ func TestAcquire_VolumeBackedRunner(t *testing.T) {
 	docker := newFakeDocker()
 	l := newLocal(t, t.TempDir(), time.Second, func(o *Options) { o.Docker = docker })
 
-	mounts, err := l.Acquire(context.Background(), "docker", "run-1", []Request{{Name: "gradle", Target: "/cache/gradle"}})
+	mounts, err := l.Acquire(context.Background(), branches("docker"), "run-1", []Request{{Name: "gradle", Target: "/cache/gradle"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mounts[0].Source != "latem-cache-docker-gradle" {
+	if mounts[0].Source != VolumeName(branches("docker"), "gradle") {
 		t.Errorf("Source = %q, want the §14.1 volume name", mounts[0].Source)
 	}
 
-	v := docker.volumes["latem-cache-docker-gradle"]
+	v := docker.volumes[VolumeName(branches("docker"), "gradle")]
 	if v == nil {
 		t.Fatal("no volume was created")
 	}
@@ -161,7 +170,7 @@ func TestAcquire_VolumeBackedRunner(t *testing.T) {
 func TestAcquire_DockerRunnerWithoutADaemonFails(t *testing.T) {
 	l := newLocal(t, t.TempDir(), time.Second)
 
-	_, err := l.Acquire(context.Background(), "docker", "run-1", []Request{{Name: "gradle", Target: "/cache/gradle"}})
+	_, err := l.Acquire(context.Background(), branches("docker"), "run-1", []Request{{Name: "gradle", Target: "/cache/gradle"}})
 	if err == nil {
 		t.Fatal("Acquire silently substituted a directory for a volume")
 	}
@@ -175,7 +184,7 @@ func TestAcquire_ReportsVolumeCreationFailures(t *testing.T) {
 	docker.createErr = errors.New("daemon is not running")
 	l := newLocal(t, t.TempDir(), time.Second, func(o *Options) { o.Docker = docker })
 
-	_, err := l.Acquire(context.Background(), "docker", "run-1", []Request{{Name: "gradle", Target: "/cache/gradle"}})
+	_, err := l.Acquire(context.Background(), branches("docker"), "run-1", []Request{{Name: "gradle", Target: "/cache/gradle"}})
 	if CodeOf(err) != protocol.ErrCache {
 		t.Fatalf("err = %v, CodeOf = %q, want %s", err, CodeOf(err), protocol.ErrCache)
 	}
@@ -191,16 +200,16 @@ func TestList_ReportsBothBackends(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	if _, err := l.Acquire(ctx, "linux", "run-1", []Request{{Name: "pnpm", Target: "/cache/pnpm"}}); err != nil {
+	if _, err := l.Acquire(ctx, branches("linux"), "run-1", []Request{{Name: "pnpm", Target: "/cache/pnpm"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.Acquire(ctx, "docker", "run-1", []Request{{Name: "gradle", Target: "/cache/gradle"}}); err != nil {
+	if _, err := l.Acquire(ctx, branches("docker"), "run-1", []Request{{Name: "gradle", Target: "/cache/gradle"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "caches", "linux", "pnpm", "blob"), make([]byte, 512), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	docker.volumes["latem-cache-docker-gradle"].SizeBytes = 4096
+	docker.volumes[VolumeName(branches("docker"), "gradle")].SizeBytes = 4096
 
 	infos, err := l.List(ctx)
 	if err != nil {
@@ -238,7 +247,7 @@ func TestList_ReturnsWhatItCanWhenDockerFails(t *testing.T) {
 	l := newLocal(t, t.TempDir(), time.Second, func(o *Options) { o.Docker = docker })
 	ctx := context.Background()
 
-	if _, err := l.Acquire(ctx, "linux", "run-1", []Request{{Name: "pnpm", Target: "/cache/pnpm"}}); err != nil {
+	if _, err := l.Acquire(ctx, branches("linux"), "run-1", []Request{{Name: "pnpm", Target: "/cache/pnpm"}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -366,7 +375,8 @@ func TestWithTargets(t *testing.T) {
 }
 
 func TestVolumeName(t *testing.T) {
-	if got := VolumeName("mac-mini", "derived-data"); got != "latem-cache-mac-mini-derived-data" {
+	got := VolumeName(branches("mac-mini"), "derived-data")
+	if !strings.HasPrefix(got, "latem-cache.branches-mac-mini-derived-data-") {
 		t.Errorf("VolumeName = %q", got)
 	}
 }
