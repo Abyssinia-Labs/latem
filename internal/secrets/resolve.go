@@ -150,6 +150,9 @@ func (s *Set) Zero() {
 // unregistered is one function call wide, and no [Set] observable by a caller
 // ever contains an unregistered value.
 //
+// A name is the whole machine's: a declaration has no repository or
+// environment, and what is stored for one is not read by its stored name.
+//
 // Every declared name must resolve to something non-empty. Both failure modes
 // — no provider held it, and a provider held an empty value — are
 // E_MISSING_SECRET, reported together rather than one per attempt, because an
@@ -188,7 +191,7 @@ func ResolveAll(ctx context.Context, p Provider, reg logstream.Registrar, names 
 			return nil, &Error{Names: []string{name}, Msg: "declared secret is not usable", Err: err}
 		}
 
-		value, source, err := resolveFrom(ctx, p, name)
+		value, source, err := resolveLookup(ctx, p, Lookup{Name: name})
 		switch {
 		case err == nil:
 		case errors.Is(err, ErrNotFound):
@@ -297,7 +300,7 @@ func Diagnose(ctx context.Context, p Provider, names []string) []Status {
 			continue
 		}
 
-		value, source, err := resolveFrom(ctx, p, name)
+		value, source, err := resolveLookup(ctx, p, Lookup{Name: name})
 		switch {
 		case errors.Is(err, ErrNotFound):
 			st.Problem = "no provider holds this secret"

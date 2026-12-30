@@ -29,8 +29,39 @@ afresh, so nothing needs a reload.
 **`--repo` and `--env` say which jobs a value is for.** A workflow job of repo
 `R` in environment `E` looks a name up as `R__E__NAME`, then `R__NAME`, then
 `NAME` — most specific first (A50) — and `set` files the value under exactly
-the name that lookup builds. A value with neither flag is for every job on
+the name that lookup reads. A value with neither flag is for every job on
 the machine.
+
+**One environment is one whatever stands between its words** (A131). latem
+reads every character of an environment's name that is not a letter, a digit
+or `_` as `_`: `prod-eu` and `prod_eu` are the same environment here, and share
+their secrets. Capitals count, so write a name as the workflow does.
+
+**A job gets a secret only by its repository, its environment and its name**,
+never by the name a store has for it. A job in `.latem/jobs.yaml`, which has
+no environment, reads what is stored for the whole machine and nothing else.
+
+**A stored name that could mean two secrets is given to no job.**
+`app__MY__KEY` is `MY__KEY` of `app`, or `KEY` of its environment `MY`. It
+happens when `__` is in the secret's own name or, with `-` read as `_`, in the
+environment's or the repository's key, and when an underscore stands where two
+of them meet, as in `app___KEY`. A job that would read such a value is refused
+with `E_MISSING_SECRET`, and the refusal has the command that says which it is:
+
+```console
+$ latem secrets rename --stored app__MY__KEY --repo app MY__KEY
+renamed in the Keychain: app__MY__KEY
+  is now latem___app__MY_0_0KEY
+```
+
+The value is moved without being shown or typed again, and the workflow stays
+as it is. `set` files such a secret under the new form by itself: `latem___`,
+then the parts with each `_` in them written `_0`. For a value that comes from
+`LATEM_SECRET_<NAME>`, `pass` or `[secrets.commands]`, use that name there.
+`latem secrets list` shows a name that it can't place with the scope `?`, and
+so does `latem doctor`. That includes the names of a repository that this
+machine no longer builds: `latem secrets rm --stored <name>` removes one. Kist
+is asked by the parts and has no such names.
 
 **`latem secrets copy` moves a value to another machine** that builds the
 same repository, over ssh, on its stdin — never in an argument there either:

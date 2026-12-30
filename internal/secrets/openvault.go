@@ -377,9 +377,9 @@ func scopedEntryName(repo, entry string) (string, bool) {
 		return "", false
 	}
 	if env == "" {
-		return ScopedName(name, repo), true
+		return StoredName(name, repo), true
 	}
-	return ScopedName(name, repo, env), true
+	return StoredName(name, repo, env), true
 }
 
 // scopedFileName is the scoped name a file's path is read as: its
@@ -391,9 +391,9 @@ func scopedFileName(repo, entry string) (string, bool) {
 		return "", false
 	}
 	if env, _, nested := strings.Cut(entry, "/"); nested {
-		return ScopedName(variable, repo, env), true
+		return StoredName(variable, repo, env), true
 	}
-	return ScopedName(variable, repo), true
+	return StoredName(variable, repo), true
 }
 
 // ovListed is one entry of a collection's listing: a file's size and how many

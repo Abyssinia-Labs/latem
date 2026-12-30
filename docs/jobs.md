@@ -313,7 +313,8 @@ jobs:
     # Serialises across jobs on this machine, not merely across runners: two
     # releases signing at once contend for the same keychain.
     concurrency_group: release
-    # Resolved on the machine, never in this file. See docs/secrets.md.
+    # Resolved on the machine, never in this file: what is stored for the whole
+    # machine, not for a repository or an environment. See docs/secrets.md.
     secrets: [NPM_TOKEN, APP_STORE_CONNECT_KEY_P8]
     inputs:
       channel:

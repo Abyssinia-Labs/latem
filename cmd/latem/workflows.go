@@ -28,6 +28,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/readiness"
 	"github.com/Abyssinia-Labs/latem/internal/registry"
 	"github.com/Abyssinia-Labs/latem/internal/repovars"
+	"github.com/Abyssinia-Labs/latem/internal/secrets"
 	"github.com/Abyssinia-Labs/latem/internal/workflow"
 	"github.com/Abyssinia-Labs/latem/internal/workflow/actions"
 	"github.com/Abyssinia-Labs/latem/internal/workflow/expr"
@@ -1256,12 +1257,25 @@ func aliasTarget(label string, have map[string]bool) []string {
 // any scope its run would look in.
 func checkSecrets(t checkTarget, inv inventory, job *registry.Job, jr *jobReport) {
 	var missing, notPassed []string
+	refused := func(name string, scopes [][]string) bool {
+		stored, l := inv.refused(name, scopes)
+		if stored != "" {
+			jr.findings = append(jr.findings, finding{level: levelFail,
+				text: fmt.Sprintf("this job is refused: a value is stored as %s, which can be read as %s and as another secret",
+					stored, name),
+				fixes: []string{secrets.RenameCommand(stored, l)}})
+		}
+		return stored != ""
+	}
 	for _, name := range job.Secrets {
 		// GITHUB_TOKEN is minted for the job by the control plane (A52).
 		if name == workflow.TokenSecret {
 			continue
 		}
 		if job.SecretsFrom == nil {
+			if refused(name, lookupScopes(t.repoKey, job.Environment)) {
+				continue
+			}
 			if !inv.has(name, t.repoKey, job.Environment) {
 				missing = append(missing, name)
 			}
@@ -1273,9 +1287,13 @@ func checkSecrets(t checkTarget, inv inventory, job *registry.Job, jr *jobReport
 		if inv.inEnvironment(name, t.repoKey, job.Environment) {
 			continue
 		}
+		if t.repoKey != "" && job.Environment != "" && refused(name, [][]string{{t.repoKey, job.Environment}}) {
+			continue
+		}
 		switch from := job.SecretsFrom[strings.ToUpper(name)]; {
 		case from == "":
 			notPassed = append(notPassed, name)
+		case refused(from, lookupScopes(t.repoKey, "")):
 		case !inv.has(from, t.repoKey, ""):
 			missing = append(missing, from)
 		}

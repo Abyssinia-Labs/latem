@@ -1233,6 +1233,7 @@ Rules:
 - A job that its owner released (A129) gets the secrets of the environment it was signed for and no others: in every link of the chain only the name scoped `R/E` is asked, never `R/NAME` or a bare `NAME`. A name that is only there reads as empty, and the log says so. The release is written down as used before the first is read.
 - `latem secrets set [--repo R] [--env E] NAME` writes a value where links 2 and 3 read it, under the scoped name the run's lookup builds (A50, A54); the value arrives on stdin or at a prompt that does not echo, never in argv. `latem secrets list` prints names and scopes and reads no value. A value with a control character in it other than tab and a line ending is refused, and so is a variable's (A73).
 - A workflow job's variables are read from the vault too, with `[secrets] vault = true` (A104): a variable entry, never a secret's, in each scope before config.toml's (A96).
+- A secret is asked for by its parts, a repository, an environment and a name, in every link of the chain. A link that holds one flat name for it answers only when that name can be read as those parts and no others; one that can be read in two ways is given to no job, which is refused with the command that renames it (A131).
 - `latem secrets copy --to HOST [--repo R] [--env E] NAME...` reads each value from secrets.env or the Keychain here, under exactly that scope, and hands it to `latem secrets set` on HOST over ssh, on its stdin (A73).
 - A name secrets.env defines twice has no value, and the error names its lines; every other name in the file still resolves. `secrets set --store file` keeps one line and `secrets rm --store file` removes them all (A73).
 
@@ -1415,6 +1416,7 @@ latem repo add <owner/name> | list | remove <key>   Edit [repos.*] and reload (A
 latem repo release-refs <key> <pattern>… | --off   Branches an agent writes: their jobs are held, and one deploys only with a release; asks at a terminal, and off one exits 4 (A129)
 latem release-key set [--origin O] | show | remove   Pin the passkey that releases them: at a terminal, once its fingerprint is compared and typed; off one exits 4. remove needs none (A129)
 latem secrets set | list | rm [--repo R] [--env E] NAME   Values from stdin or a hidden prompt (A54)
+latem secrets rename --stored STORED [--repo R] [--env E] NAME   Say which secret a stored name with two readings is (A131)
 latem secrets copy --to HOST [-i KEY] [--repo R] [--env E] NAME...   To another machine's `secrets set`, on ssh's stdin (A73)
 latem vars set | list | rm --repo R [--env E] NAME [VALUE]   Edit [repos.*.vars] and reload (A54); list shows OpenVault's too, and which answers (A96)
 latem vault <args>...               The vault's own command, kist (else pinkvault, else latem-vault, else openvault), run with these arguments; says how to install it when it is missing (A110, A113, A115)
@@ -1494,7 +1496,7 @@ Stable codes; the web app maps them to human copy, and they appear in `Update.Er
 | `E_NO_RUNNER` | rejected | no | No runner carries all `runs_on` labels |
 | `E_RELEASE` | rejected | no | The job came with a release that may not be used here: not signed by the pinned passkey, for another job, too late, on a runner that does not isolate it, or used already. The message says which, and it cannot be approved: the owner starts the job again and releases that one (A129) |
 | `E_BAD_INPUT` | rejected | no | Undeclared input, or a type/bound violation |
-| `E_MISSING_SECRET` | rejected | no | Declared secret did not resolve |
+| `E_MISSING_SECRET` | rejected | no | Declared secret did not resolve, or the name it is stored under has two readings (A131) |
 | `E_SETUP_OFF` | rejected | no | A `setup` on a machine whose `[agent] install_tools` is not on, as config.toml is on disk now (A124) |
 | `E_SETUP_UNKNOWN_TOOL` | rejected | no | A `setup` names a tool that is not on this agent's list, or not for this machine's system. None of its tools is installed (A124) |
 | `E_SETUP_BUSY` | rejected | **yes** | Another `setup` is waiting or running here (A124) |
@@ -6820,3 +6822,40 @@ action installs its tool again.
 **What it does not change.** Two pull requests of one repository share on a Docker runner. `latem try` and a branch
 that a person approved by hand count as branches, because a person at the machine chose them. The branches and tags of
 all repositories on one runner share, as before.
+
+### Amendment from stored names that could be read in two ways
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A131 | §15, §19, §21, A50, A54, A73, A82, A86 | **A job reads a secret by its repository, its environment and its name, in every store. A store of flat names answers only when the stored name can be read as those parts and as no others. One that has two readings is given to no job: the run is `rejected`, `E_MISSING_SECRET`, with the command that renames it, `latem secrets rename`. `latem secrets set` files such a secret in an exact form. Environments that are stored alike, `prod-eu` and `prod_eu`, are one environment** | LAT-61. A name has one meaning in every store, as it has in the vault since A86 |
+
+**What a flat store holds.** The Keychain, secrets.env, `pass`, `LATEM_SECRET_*` and `[secrets.commands]` keep a value
+under one name. For a secret `NAME` of repository `R` in environment `E` it is `R__E__NAME`, with every character of
+`R` and `E` outside `[A-Za-z0-9_]` written `_` (A50). That stays the stored name wherever it is **clear**: `__` is in
+it once for each part before the name and nowhere else, where overlapping ones count each. So `KEY`, `app__KEY` and
+`app__staging_samples__KEY` are as they were, and what is stored today for an ordinary secret is read as before.
+
+The others are `MY__KEY` at any level, an environment such as `pro--duction`, a key that ends in `-` or `_`, and a name
+that starts with `_` under any scope. Each is stored in the **exact form**: `latem___`, then the parts, written as
+above and with each `_` in them as `_0`, with `__` between. `MY__KEY` of `app` is `latem___app__MY_0_0KEY`. No clear name
+has three underscores in a row, so the two forms never meet, and no two secrets share a stored name in either.
+
+**What a lookup does.** For each scope that A50 gives, most specific first, a flat store is asked for the stored name.
+When that is the exact form and the store has nothing under it, the store is asked whether it has the name as it would
+have been written before. If it does, the lookup stops there with an error that names the stored name, the store and the
+command. It is not a miss: a secret that is not found reads as empty in a workflow, and a deploy would go on without
+it. Nothing of the value is kept. The vault is asked by the parts, as before, and where it answers no flat store is asked.
+
+A job in `.latem/jobs.yaml` declares names without a repository or an environment, so it reads the machine's own.
+
+**One environment.** Two spellings that are stored alike are the same environment for secrets: `prod-eu`, `prod_eu` and
+`prod.eu`. Capitals count here, as they are stored.
+
+**The commands.** `latem secrets rename --stored STORED [--repo R] [--env E] NAME` reads the value, writes it under the
+name for those parts, reads it back, and only then removes `STORED`, in each store of `secrets set` that has it. It
+prints names and never the value, and stops when the new name is taken. `latem secrets rm --stored NAME` removes one by
+its whole stored name. `latem secrets list` shows a name that is no secret of the machine or of a repository in its
+config with the scope `?`, `latem doctor` warns of it, and `latem workflows check` fails a job that a run would refuse.
+
+**Upgrading.** `latem doctor` names what needs a rename. An earlier latem put back does not find a value in the exact
+form; `latem secrets set` there files it again.

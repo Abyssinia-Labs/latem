@@ -163,6 +163,10 @@ func (f *fakeSecrets) Resolve(_ context.Context, name string) (secrets.Value, er
 	return nil, secrets.ErrNotFound
 }
 
+func (f *fakeSecrets) ResolveStored(ctx context.Context, stored string) (secrets.Value, error) {
+	return f.Resolve(ctx, stored)
+}
+
 func (f *fakeSecrets) Providers() []string { return []string{"env", "file"} }
 
 func (f *fakeSecrets) factory() func(secrets.Options) (secretResolver, error) {
@@ -260,6 +264,7 @@ func newTestDoctor(goos, dir string, cmds map[string]fakeCmd, cfg *config.Config
 		loadCfg:    func() (*config.Config, error) { return cfg, cfgErr },
 		newDocker:  (&fakeDocker{}).factory(),
 		newSecrets: (&fakeSecrets{}).factory(),
+		stores:     func(config.Paths) (secretStores, error) { return secretStores{}, nil },
 		sameFS:     func(string, string) error { return nil },
 		// A machine with room. Every default here describes a healthy host, and
 		// free space was the one that came from the real filesystem instead —

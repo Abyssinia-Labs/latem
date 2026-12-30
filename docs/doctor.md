@@ -90,6 +90,11 @@ Among the checks worth knowing about:
   every developer's machine and fails on every runner — where every run is a
   fresh clone.
 
+- **Stored secrets that no job is given** (A131), because the name they are
+  stored under can be read as two different ones, each with the command that
+  renames it. Silent when there is none, and only names are read. See
+  [Where secret values live](secrets.md).
+
 `latem doctor --secrets` also resolves every locally-known secret name — names
 only, never values — and warns about any short enough that the redactor will
 skip it. `latem doctor --fix` prints a consolidated list of the remediation

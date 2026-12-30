@@ -430,3 +430,7 @@ func TestAppStoreSetDetail(t *testing.T) {
 		})
 	}
 }
+
+func (r *recordingSecrets) ResolveStored(ctx context.Context, stored string) (secrets.Value, error) {
+	return r.Resolve(ctx, stored)
+}

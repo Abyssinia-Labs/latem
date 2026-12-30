@@ -431,7 +431,7 @@ func (r scopedResolver) Resolve(ctx context.Context, name string) (secrets.Value
 			// gives OpenVault the repository's own collection (A86).
 			value, err = scoped.ResolveIn(ctx, scope, name)
 		} else {
-			candidate := secrets.ScopedName(name, scope...)
+			candidate := secrets.StoredName(name, scope...)
 			if secrets.ValidName(candidate) != nil {
 				continue // a repository key no store can scope a name with
 			}

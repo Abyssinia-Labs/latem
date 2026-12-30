@@ -83,9 +83,8 @@ puts it. The first name that does not copy stops the rest.`,
 			if err != nil {
 				return err
 			}
-			stored := make([]string, len(args))
-			for i, name := range args {
-				if stored[i], err = storedName(name, sc); err != nil {
+			for _, name := range args {
+				if _, err := storedName(name, sc); err != nil {
 					return err
 				}
 			}
@@ -106,8 +105,8 @@ puts it. The first name that does not copy stops the rest.`,
 			}
 
 			ctx, out := cmd.Context(), cmd.OutOrStdout()
-			for i, name := range args {
-				value, err := reader.Resolve(ctx, stored[i])
+			for _, name := range args {
+				value, err := secrets.NewChain(reader).ResolveIn(ctx, sc.parts(), name)
 				if errors.Is(err, secrets.ErrNotFound) {
 					return fmt.Errorf("no value for %s is stored for %s on this machine, so it and the names after it "+
 						"were not copied; `latem secrets list` shows what is", name, sc)

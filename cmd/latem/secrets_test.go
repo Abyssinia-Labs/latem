@@ -33,6 +33,14 @@ func (m *memoryKeychain) Remove(_ context.Context, name string) (bool, error) {
 	return ok, nil
 }
 
+// Resolve reads an item back, as the Keychain's provider does.
+func (m *memoryKeychain) Resolve(_ context.Context, name string) (secrets.Value, error) {
+	if v, ok := m.items[name]; ok {
+		return secrets.Value(v), nil
+	}
+	return nil, secrets.ErrNotFound
+}
+
 func (m *memoryKeychain) Names(context.Context) ([]string, error) {
 	return slices.Sorted(maps.Keys(m.items)), nil
 }
@@ -49,7 +57,7 @@ func fakeStores(t *testing.T, withKeychain bool) *memoryKeychain {
 	newSecretStores = func(p config.Paths) (secretStores, error) {
 		st := secretStores{file: secrets.NewFileStore(p.SecretsEnv)}
 		if kc != nil {
-			st.keychain = kc
+			st.keychain, st.keychainReader = kc, kc
 		}
 		return st, nil
 	}
@@ -167,10 +175,10 @@ func TestSecretsListAndRm(t *testing.T) {
 	want := "SCOPE\tNAME\tSTORE\n" +
 		"*\tCLOUDFLARE_API_TOKEN\tfile, keychain (file answers)\n" +
 		"*\tMATCH_PASSWORD\tcommand\n" +
-		"*\tODD__NAME\tfile\n" +
+		"?\tODD__NAME\tfile\n" +
 		"app\tSENTRY\tkeychain\n" +
 		"latem-cloud / production\tCONVEX_DEPLOY_KEY\tkeychain\n"
-	if out != want {
+	if rows, note, _ := strings.Cut(out, "\nno job is given"); rows != want || !strings.Contains(note, "latem secrets rename --stored") {
 		t.Errorf("secrets list =\n%s\nwant\n%s", out, want)
 	}
 
