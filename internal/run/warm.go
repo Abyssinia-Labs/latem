@@ -72,6 +72,10 @@ func (x *execution) warmCheckout(ctx context.Context, mirror Mirror, normalized,
 	if runner == nil {
 		return nil, nil // gate 13 refuses it, naming the labels
 	}
+	if x.releaseRef {
+		x.note("job %q asks for a warm workspace, and shares none on a ref in release_refs: building in a fresh clone (A129)", x.req.Job)
+		return nil, nil
+	}
 
 	reason, err := wm.WarmUnsupported(ctx, sha)
 	if err != nil {

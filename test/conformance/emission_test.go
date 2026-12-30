@@ -117,7 +117,9 @@ func TestConformance_AgentEmissions(t *testing.T) {
 		// A52: how an installation's repository finds its machines. A
 		// repository not on GitHub has a key and no slug.
 		Repos: []protocol.RepoInfo{
-			{Key: "myapp", GitHub: "Abyssinia-Labs/myapp", Vars: map[string]string{"LATEM": "b5bea41b6c623f7c"}},
+			// A129: and the refs it deploys only with a release.
+			{Key: "myapp", GitHub: "Abyssinia-Labs/myapp", Vars: map[string]string{"LATEM": "b5bea41b6c623f7c"},
+				ReleaseRefs: []string{"*-incident-fix-*"}},
 			{Key: "scratch"},
 		},
 		LabelAliases: map[string][]string{"blacksmith-6vcpu-macos-26": {"macos"}},
@@ -160,6 +162,8 @@ func TestConformance_AgentEmissions(t *testing.T) {
 		}},
 		// A124: a person here lets latem.dev install tools.
 		InstallTools: &yes,
+		// A129: whose release it takes, and the page that one is signed on.
+		ReleaseKey: "2DA4-5F2C-D1F9-C8E6", ReleaseOrigin: "https://gatherd.dev",
 	}); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}

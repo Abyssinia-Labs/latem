@@ -119,7 +119,7 @@ func requestOf(r store.Run) protocol.RunRequest {
 			ev := w.Event
 			req.Workflow, req.Event, req.Needs = w.Workflow, &ev, w.Needs
 			req.WorkflowRunID, req.RunNumber, req.RunAttempt = w.WorkflowRunID, w.RunNumber, w.RunAttempt
-			req.Matrix = w.Matrix
+			req.Matrix, req.Release = w.Matrix, w.Release
 		}
 	}
 	return req

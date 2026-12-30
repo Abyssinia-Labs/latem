@@ -46,6 +46,9 @@ type Source struct {
 	// that declares it, and its id there, which is github.job and
 	// $GITHUB_JOB. Path stays the triggered workflow's.
 	JobFile, Job string
+	// Needs are the jobs that a workflow run's job comes after, as its own
+	// file says it. Empty for a called workflow's job.
+	Needs []string
 }
 
 func (s Source) String() string { return s.Path }

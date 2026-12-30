@@ -72,7 +72,8 @@ func (c *CheckoutStep) validate() []error {
 // the tip of a ref the repository's policy admits.
 //
 // containing is every ref whose history holds sha, as the freshly fetched
-// mirror answers — asked only about [PolicyPrefixes], so it is short. Vouch is
+// mirror answers — asked only about [PolicyPrefixes], so it is short. A ref
+// that only releases vouches for nothing ([RepoPolicy.Trusts]). Vouch is
 // the policy ref that admitted it, for the log; it is empty for the pinned
 // commit, which needs no other reason.
 //
@@ -80,15 +81,14 @@ func (c *CheckoutStep) validate() []error {
 // `needs.bump.outputs.sha` is a commit on main, and a rollback tag is a tag
 // whose commit is on main; both are code the policy already trusts. A commit
 // only on a branch the policy does not name is not, whatever it is called.
-func AdmitCheckout(sha, pinned string, containing []string, allowedRefs []string) (vouch string, ok bool) {
+func AdmitCheckout(sha, pinned string, containing []string, policy RepoPolicy) (vouch string, ok bool) {
 	if sha == pinned {
 		return "", true
 	}
-	expanded := ExpandPolicy(allowedRefs)
 	refs := append([]string(nil), containing...)
 	sort.Strings(refs)
 	for _, r := range refs {
-		if MatchPolicy(r, expanded) {
+		if policy.Trusts(r) {
 			return r, true
 		}
 	}

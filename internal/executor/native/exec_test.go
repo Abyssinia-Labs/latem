@@ -941,6 +941,32 @@ func TestExec_ToolCacheOutlivesTheRun(t *testing.T) {
 	}
 }
 
+// A129: the tool cache of a run that shares none goes with the run, so what it
+// left there is in no other job's.
+func TestExec_ARunsOwnToolCacheGoesWithTheRun(t *testing.T) {
+	var dirs []string
+	for range 2 {
+		env, _ := live(t, executor.Spec{OwnToolCache: true}, Options{})
+		code, stdout, _ := run(t, env, executor.Step{
+			Run:   `test ! -e "$RUNNER_TOOL_CACHE/left" && mkdir -p "$RUNNER_TOOL_CACHE" && touch "$RUNNER_TOOL_CACHE/left" && echo "tc=$RUNNER_TOOL_CACHE"`,
+			Shell: executor.ShellGitHubBash,
+		})
+		if code != 0 || !strings.Contains(stdout, "tc="+env.ToolCacheDir()) || env.ToolCacheDir() == "" {
+			t.Fatalf("exit %d, tool cache %q: %s", code, env.ToolCacheDir(), stdout)
+		}
+		dirs = append(dirs, env.ToolCacheDir())
+		if err := env.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(env.ToolCacheDir()); !os.IsNotExist(err) {
+			t.Errorf("it outlived the run: %v", err)
+		}
+	}
+	if dirs[0] == dirs[1] {
+		t.Errorf("two runs had the same one, %s", dirs[0])
+	}
+}
+
 // loginShellKeepsPathOrder reports whether a login shell on this machine
 // keeps an entry put in front of PATH in front of it: what the assertion
 // above checks, asked of the machine first. A profile that only prepends

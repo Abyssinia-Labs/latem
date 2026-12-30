@@ -587,3 +587,25 @@ func TestPrepare_ToolCacheVolume(t *testing.T) {
 		t.Error("a run with no tool cache should report none")
 	}
 }
+
+// A129: a run that shares no tool cache still has one, since the setup-*
+// actions fail without. It is in the run's own directory, and no volume.
+func TestPrepare_ARunsOwnToolCacheIsNoVolume(t *testing.T) {
+	f := &fakeAPI{envFileMissing: true}
+	env := prepared(t, f, executor.Spec{RunID: "run-1", Workspace: t.TempDir(), OwnToolCache: true})
+	want := TempPath + "/" + executor.OwnToolCacheName
+	if env.ToolCacheDir() != want {
+		t.Errorf("ToolCacheDir() = %q, want %q", env.ToolCacheDir(), want)
+	}
+	for _, m := range runHost(t, f, "run-1").Mounts {
+		if m.Target == ToolCachePath {
+			t.Errorf("it mounts %+v", m)
+		}
+	}
+	if _, err := env.Exec(context.Background(), executor.Step{Name: "s", Run: "true"}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if !slices.Contains(f.execOpts[0].Env, "RUNNER_TOOL_CACHE="+want) {
+		t.Errorf("a step's environment is %q", f.execOpts[0].Env)
+	}
+}

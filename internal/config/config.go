@@ -33,6 +33,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/Abyssinia-Labs/latem/internal/registry"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
@@ -178,6 +179,9 @@ type Config struct {
 	// Docker is the machine's Docker daemon, which every docker runner, the
 	// volume caches and a native step's `docker` reach (A111).
 	Docker Docker `toml:"docker"`
+	// ReleaseKey is the passkey that may release a deploy from a ref in a
+	// repository's release_refs (A129).
+	ReleaseKey ReleaseKey `toml:"release_key"`
 	// LabelAliases maps a workflow's runs-on label onto this machine's runner
 	// labels (A50): `"blacksmith-4vcpu-ubuntu-2404" = ["linux"]`. GitHub's own
 	// hosted labels — ubuntu-latest, macos-latest and their versions — map
@@ -336,6 +340,12 @@ type Repo struct {
 	// names is registry.ExpandPolicy's job, so "main" means refs/heads/main
 	// and never refs/tags/main (INV-5).
 	AllowedRefs []string `toml:"allowed_refs"`
+	// ReleaseRefs are the refs whose jobs run without being trusted, as raw
+	// patterns of branches and tags (A129): a fix's branch, which an agent
+	// wrote. A deploy of one needs the owner's signature over that very job.
+	// It wins over AllowedRefs. A person sets it at the machine's terminal,
+	// with `latem repo release-refs`.
+	ReleaseRefs []string `toml:"release_refs"`
 	// RequireApprovalOtherwise sends a non-matching ref to awaiting_approval.
 	// The false default is the safe one: a non-matching ref is rejected
 	// outright rather than queued for someone to rubber-stamp.
@@ -364,6 +374,15 @@ type Repo struct {
 	// `environment:` — its variables here; its secrets are looked up under
 	// the environment's name (§15, A50).
 	Environments map[string]RepoEnvironment `toml:"environments"`
+}
+
+// Policy is what the gates ask of the repository's refs (§10).
+func (r Repo) Policy() registry.RepoPolicy {
+	return registry.RepoPolicy{
+		AllowedRefs:              r.AllowedRefs,
+		ReleaseRefs:              r.ReleaseRefs,
+		RequireApprovalOtherwise: r.RequireApprovalOtherwise,
+	}
 }
 
 // RepoEnvironment is one GitHub environment of a repository, as this machine

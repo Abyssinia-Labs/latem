@@ -278,7 +278,8 @@ func validToken(t string) bool {
 // validateWorkflowRun checks the fields a workflow run's job carries (A52).
 func (r RunRequest) validateWorkflowRun() error {
 	set := r.SHA != "" || r.Event != nil || len(r.Needs) > 0 || r.WorkflowRunID != "" ||
-		r.RunNumber != 0 || r.RunAttempt != 0 || r.Token != "" || r.FetchToken != "" || len(r.Matrix) > 0
+		r.RunNumber != 0 || r.RunAttempt != 0 || r.Token != "" || r.FetchToken != "" || len(r.Matrix) > 0 ||
+		r.Release != nil
 	if r.Workflow == "" {
 		if set {
 			return fmt.Errorf("protocol: run %s carries a workflow run's fields and names no workflow", r.ID)
@@ -321,6 +322,11 @@ func (r RunRequest) validateWorkflowRun() error {
 	}
 	if r.FetchToken != "" && !validToken(r.FetchToken) {
 		return fmt.Errorf("protocol: run fetch_token is not one printable word")
+	}
+	if r.Release != nil {
+		if err := r.Release.validate(); err != nil {
+			return err
+		}
 	}
 	if len(r.Matrix) > 0 {
 		if len(r.Matrix) > MaxMatrixBytes {

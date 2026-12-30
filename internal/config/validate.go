@@ -45,6 +45,7 @@ func validate(cfg *Config, md *toml.MetaData, opts Options) []error {
 	problems = append(problems, validateAgent(cfg, md, opts)...)
 	problems = append(problems, validateBroker(cfg, md)...)
 	problems = append(problems, validateRepos(cfg)...)
+	problems = append(problems, validateReleaseKey(cfg)...)
 	problems = append(problems, validateRunners(cfg)...)
 	problems = append(problems, validateSecrets(cfg)...)
 	problems = append(problems, validateDockerHost(cfg, opts)...)
@@ -319,7 +320,10 @@ func validateRepos(cfg *Config) []error {
 		if err := registry.ValidatePolicy(repo.AllowedRefs); err != nil {
 			add("repos.%s: %v — patterns are globs where * does not cross / (INV-5)", name, err)
 		}
-		if len(repo.AllowedRefs) == 0 && !repo.RequireApprovalOtherwise {
+		if err := registry.ValidateReleaseRefs(repo.ReleaseRefs); err != nil {
+			add("repos.%s: %v", name, err)
+		}
+		if len(repo.AllowedRefs) == 0 && len(repo.ReleaseRefs) == 0 && !repo.RequireApprovalOtherwise {
 			add("repos.%s: allowed_refs is empty and require_approval_otherwise is false, so no ref can ever run; list the refs you trust, or set require_approval_otherwise = true to gate them behind `latem approve`", name)
 		}
 		if repo.GitHub != "" && !githubSlugPattern.MatchString(repo.GitHub) {

@@ -280,6 +280,8 @@ func TestMCPStartRunWithChangesIsHeldToTheOperatorsRules(t *testing.T) {
 		"no grant": {false, nil, changesArgs(nil), "agent_changes = true"},
 		"a ref outside allowed_refs": {true, nil, changesArgs(map[string]any{"ref": "feature/x"}),
 			"not a ref app builds without a person's approval"},
+		"a ref that is in release_refs too": {true, nil, changesArgs(map[string]any{"ref": "fix-1"}),
+			"its allowed_refs, without its release_refs"},
 		"a base that is not on the ref": {true, func(f *fakeChangesRepo) { f.onRef = false }, changesArgs(nil),
 			"is not in the history of refs/heads/main"},
 		"no jobs.yaml at the base": {true, func(f *fakeChangesRepo) { f.jobs = "" }, changesArgs(nil),
@@ -301,6 +303,15 @@ func TestMCPStartRunWithChangesIsHeldToTheOperatorsRules(t *testing.T) {
 			dir := newClientConfigDir(t)
 			if tc.grant {
 				allowAgentChanges(t, dir)
+			}
+			if strings.Contains(name, "release_refs") {
+				path := filepath.Join(dir, config.FileName)
+				body := readConfigFile(t, dir)
+				body = strings.Replace(body, "[repos.app]\n", "[repos.app]\nrelease_refs = [\"fix-*\"]\n", 1)
+				body = strings.Replace(body, `allowed_refs = ["main"`, `allowed_refs = ["*", "main"`, 1)
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			repo := withChangesRepo(t)
 			if tc.set != nil {

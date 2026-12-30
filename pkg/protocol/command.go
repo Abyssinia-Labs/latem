@@ -207,6 +207,10 @@ type RunRequest struct {
 	// them (A55, 2.1). Data: the machine builds the leg only if it is one its
 	// own expansion of the pinned commit's matrix yields.
 	Matrix json.RawMessage `json:"matrix,omitempty"`
+	// Release is the owner's signature over this one job (A129, 2.16), for a
+	// ref in the repository's release_refs. The machine verifies it; without
+	// a key pinned there it is refused.
+	Release *Release `json:"release,omitempty"`
 }
 
 // CancelRequest carries an identifier and nothing executable.

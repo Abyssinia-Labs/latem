@@ -16,6 +16,11 @@ const (
 	ErrNoRunner      ErrorCode = "E_NO_RUNNER"
 	ErrBadInput      ErrorCode = "E_BAD_INPUT"
 	ErrMissingSecret ErrorCode = "E_MISSING_SECRET"
+	// ErrRelease is a job that came with its owner's release and may not run
+	// by it (A129): the signature, what was signed, or a release used before.
+	// The message says which. Not retryable: another attempt is another job,
+	// and only the owner releases one.
+	ErrRelease ErrorCode = "E_RELEASE"
 
 	// Registry failures — the commit is checked out but unusable.
 	ErrNoRegistry  ErrorCode = "E_NO_REGISTRY"
@@ -167,6 +172,7 @@ var errorTable = map[ErrorCode]errorInfo{
 	ErrNoRunner:        {StateRejected, false},
 	ErrBadInput:        {StateRejected, false},
 	ErrMissingSecret:   {StateRejected, false},
+	ErrRelease:         {StateRejected, false},
 	ErrApprovalExpired: {StateRejected, false},
 	ErrQueueExpired:    {StateRejected, false},
 

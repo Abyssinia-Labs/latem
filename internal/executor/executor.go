@@ -217,6 +217,11 @@ type Spec struct {
 	// the runner that sets up a tool.
 	ToolCache string
 
+	// OwnToolCache gives a run without a ToolCache one that is its own: a
+	// directory in its temporary one, empty at first and gone with it (A129).
+	// The actions that set a tool up refuse to run without any.
+	OwnToolCache bool
+
 	// PathPrepend are host directories in front of the PATH of every step of
 	// the run: the exact versions its repository pins (A125). Only for an
 	// executor that runs on the host, and nothing to any other. A runner's
@@ -314,6 +319,10 @@ const (
 // (A52): GitHub's webhook payload, which @actions/github reads as
 // context.payload.
 const EventPathVar = "GITHUB_EVENT_PATH"
+
+// OwnToolCacheName is a run's own tool cache, in its temporary directory
+// ([Spec.OwnToolCache]).
+const OwnToolCacheName = "latem-toolcache"
 
 // ToolCacheVar names the tool cache for a step, and AgentToolsDirVar names it
 // again for the actions that read the older name (A51).
