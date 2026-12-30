@@ -78,7 +78,7 @@ func TestRelease_AnythingElseThanWasSignedIsRefused(t *testing.T) {
 		{"no name on GitHub", `github = "owner/name" under [repos.app]`, func(h *releaseHarness, _ *releasetest.Intent, _ *protocol.RunRequest) {
 			h.cfg.Repos["app"].GitHub = ""
 		}},
-		{"no isolated runner", "it needs a docker or tart runner", func(h *releaseHarness, _ *releasetest.Intent, _ *protocol.RunRequest) {
+		{"no isolated runner", "it needs a docker runner", func(h *releaseHarness, _ *releasetest.Intent, _ *protocol.RunRequest) {
 			h.exec.name = "native"
 		}},
 	} {

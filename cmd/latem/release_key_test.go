@@ -132,7 +132,7 @@ func TestReleaseKey_IsRemovedWithoutATerminal(t *testing.T) {
 		}
 		lacks(t, out, "every release is refused from now on")
 		out, err = latemIn(t, dir, "", "release-key", "remove")
-		if err != nil || !strings.Contains(out, "no passkey was pinned") {
+		if err != nil || !strings.Contains(out, "no passkey was pinned in") {
 			t.Errorf("%s, twice: %v\n%s", name, err, out)
 		}
 	}

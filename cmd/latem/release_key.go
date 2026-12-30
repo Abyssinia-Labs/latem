@@ -59,7 +59,9 @@ first is then refused.
 
 Exit codes:
   0  pinned
-  1  not pinned: it is no passkey's key, or the characters did not match
+  1  not pinned: it is no passkey's key, or the characters did not match. Or it
+     is in config.toml, and the running agent did not take it: the message says
+     which
   2  usage
   4  there is no terminal. A person has to do this`,
 		Args: noArgs,
@@ -106,7 +108,7 @@ func runReleaseKeySet(cmd *cobra.Command, origin string) error {
 	switch was := cfg.ReleaseKey; {
 	case was == next:
 		printf(w, "it is pinned already; nothing was changed\n")
-		return nil
+		return applyReleaseKey(w, config.DerivePaths(configDir()))
 	case was != (config.ReleaseKey{}):
 		printf(out, "  replaces     %s, on %s\n", was.Fingerprint(), was.Origin)
 	}
@@ -139,9 +141,18 @@ func runReleaseKeySet(cmd *cobra.Command, origin string) error {
 	if warning != "" {
 		printf(w, "%s\n", warning)
 	}
-	announceConfigChange(w, paths)
 	if len(releaseRepos(cfg)) == 0 {
 		printf(w, "no repository has release_refs yet; `latem repo release-refs <key> <pattern>…` sets them\n")
+	}
+	return applyReleaseKey(w, paths)
+}
+
+// applyReleaseKey has the running agent read which key is pinned, or not, and
+// fails when it did not: it then goes by the one it had.
+func applyReleaseKey(w io.Writer, paths config.Paths) error {
+	if err := applyConfigChange(w, paths); err != nil {
+		return fmt.Errorf("%s is written, and this machine does not go by it yet. If another key was pinned, "+
+			"a release signed with that one can still run here.\n%w", paths.File, err)
 	}
 	return nil
 }
@@ -176,7 +187,12 @@ func newReleaseKeyRemoveCommand() *cobra.Command {
 		Long: `Take the pinned passkey away, so that every release is refused.
 
 This needs no terminal: a permission is never kept from being taken away. The
-refs in release_refs stay as they are, and their jobs stay held.`,
+refs in release_refs stay as they are, and their jobs stay held.
+
+Exit codes:
+  0  no passkey is pinned, and the running agent goes by that, or none runs
+  1  it is still pinned in config.toml, or it is gone from there and the
+     running agent did not take that. The message says which, and what to do`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
@@ -194,14 +210,19 @@ refs in release_refs stay as they are, and their jobs stay held.`,
 				return fmt.Errorf("%s has release_key in a form latem does not edit, and it is still pinned: take it out by hand", paths.File)
 			}
 			if removed == 0 {
-				printf(out, "no passkey was pinned\n")
-				return nil
+				printf(out, "no passkey was pinned in %s\n", paths.File)
+			} else {
+				printf(out, "removed the pinned passkey from %s\n", paths.File)
 			}
-			printf(out, "removed the pinned passkey from %s; every release is refused from now on\n", paths.File)
 			if warning != "" {
 				printf(out, "\n%s\n", warning)
 			}
-			announceConfigChange(out, paths)
+			// Also when none was there: an agent that refused the first reload
+			// still has the key, and this is typed again.
+			if err := applyReleaseKey(out, paths); err != nil {
+				return err
+			}
+			printf(out, "every release is refused from now on\n")
 			return nil
 		},
 	}

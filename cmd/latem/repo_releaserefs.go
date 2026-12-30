@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
@@ -23,21 +24,23 @@ func newRepoReleaseRefsCommand() *cobra.Command {
 		Long: `Say which branches may build here and deploy only what you signed (A129).
 
 For a branch that an agent writes, such as a fix's: "*-incident-fix-*". A job
-of it runs on an isolated runner when it asks for nothing. One that wants a
+of it runs on a docker runner when it asks for nothing. One that wants a
 secret, an environment, a token that can write or a native runner is held for
 ` + "`latem approve`" + `, as a pull request's is, unless it comes with a release: that
 exact job, signed with the passkey ` + "`latem release-key set`" + ` pinned.
 
 A ref here is never trusted the way one in allowed_refs is, also when it is in
-both. The patterns replace the ones there were. --off takes them all away.
+both. The patterns replace the ones there were. --off takes them all away, the
+line in config.toml too, which a latem from before A129 would not start with.
 
 Both ask first, --off too: a branch that allowed_refs also matches would be
 trusted again.
 
 Exit codes:
   0  written
-  1  not written: the answer was no, or a pattern takes in a branch such as
-     main that allowed_refs names
+  1  not written: the answer was no, a pattern takes in a branch such as main
+     that allowed_refs names, or without release_refs no ref could run. Or it
+     is written, and the running agent did not take it. The message says which
   2  usage
   4  there is no terminal. A person has to do this`,
 		Args: rangeArgs(1, 65),
@@ -74,9 +77,19 @@ func runRepoReleaseRefs(cmd *cobra.Command, arg string, patterns []string) error
 	// `latem approve` has it.
 	w := cmd.ErrOrStderr()
 	repo := cfg.Repos[key]
-	if slices.Equal(repo.ReleaseRefs, patterns) {
+	paths := config.DerivePaths(configDir())
+	// An empty list says nothing here, and an older latem does not start with
+	// it, so --off takes its line out as well.
+	if slices.Equal(repo.ReleaseRefs, patterns) && (len(patterns) > 0 || repo.ReleaseRefs == nil) {
 		printf(w, "repos.%s has that already; nothing was changed\n", key)
-		return nil
+		return applyReleaseRefs(w, paths)
+	}
+	if len(patterns) == 0 && len(repo.AllowedRefs) == 0 && !repo.RequireApprovalOtherwise {
+		return fmt.Errorf("nothing was written: repos.%[1]s has release_refs alone, and without them none of its refs could "+
+			"run, which latem does not start with. Say first, under %[2]s in %[3]s, what holds for its refs then. "+
+			"For every job to wait for `latem approve`:\n  require_approval_otherwise = true\n"+
+			"Or, for branches that you trust with every secret and the native runner, as main is, and so for none that an agent writes:\n"+
+			"  allowed_refs = [\"main\"]\nThen type this again", key, tomlHeader("repos", key), paths.File)
 	}
 	if over := registry.ReleaseRefsOver(repo.AllowedRefs, patterns); len(over) > 0 {
 		return fmt.Errorf("nothing was written: these patterns take in %s, which allowed_refs names, and its deploys would "+
@@ -88,7 +101,7 @@ func runRepoReleaseRefs(cmd *cobra.Command, arg string, patterns []string) error
 		printf(out, "  release_refs, now  %s\n", strings.Join(repo.ReleaseRefs, ", "))
 	}
 	if len(patterns) > 0 {
-		printf(out, "  release_refs, new  %s\n\nJobs of these branches will run here without asking, on an isolated runner and\n"+
+		printf(out, "  release_refs, new  %s\n\nJobs of these branches will run here without asking, on a docker runner and\n"+
 			"with no secret. To deploy one, you sign that job.\n", strings.Join(patterns, ", "))
 	}
 	if len(repo.ReleaseRefs) > 0 {
@@ -107,7 +120,6 @@ func runRepoReleaseRefs(cmd *cobra.Command, arg string, patterns []string) error
 		return errors.New("nothing was written: the answer was no")
 	}
 
-	paths := config.DerivePaths(configDir())
 	table := []string{"repos", key}
 	warning, err := editConfig(paths, func(body string) (string, error) {
 		if len(patterns) > 0 {
@@ -130,13 +142,19 @@ func runRepoReleaseRefs(cmd *cobra.Command, arg string, patterns []string) error
 	if warning != "" {
 		printf(w, "%s\n", warning)
 	}
-	announceConfigChange(w, paths)
-
 	if cfg, err = loadConfig(); err != nil {
 		return err
 	}
 	for _, m := range releaseMissing(cfg, key) {
 		printf(w, "no release can run yet: %s\n  %s\n", m.what, m.fix)
+	}
+	return applyReleaseRefs(w, paths)
+}
+
+func applyReleaseRefs(w io.Writer, paths config.Paths) error {
+	if err := applyConfigChange(w, paths); err != nil {
+		return fmt.Errorf("%s is written, and this machine does not go by it yet: until it does, it goes by the release_refs it had.\n%w",
+			paths.File, err)
 	}
 	return nil
 }
@@ -172,8 +190,9 @@ func releaseMissing(cfg *config.Config, key string) []missingForRelease {
 		out = append(out, missingForRelease{"this machine does not know the repository's name on GitHub",
 			`add github = "owner/name" under [repos.` + tomlKey(key) + "] in config.toml", false})
 	}
-	if !slices.ContainsFunc(cfg.Runners, func(r *config.Runner) bool { return r.Executor != config.ExecutorNative }) {
-		out = append(out, missingForRelease{"no runner here isolates a job", "add a docker or a tart [[runner]] to config.toml", false})
+	// Docker alone: a tart runner loads, and nothing runs on one yet (WS-13).
+	if !slices.ContainsFunc(cfg.Runners, func(r *config.Runner) bool { return r.Executor == config.ExecutorDocker }) {
+		out = append(out, missingForRelease{"no docker runner here, which is what isolates a job", "add a docker [[runner]] to config.toml", false})
 	}
 	return out
 }

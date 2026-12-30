@@ -201,7 +201,7 @@ func (x *execution) holdReleaseRef() (registry.Decision, bool) {
 		return registry.Decision{}, true
 	case x.release != nil && host:
 		return refuseRelease("runner %q would run it as this machine's own user, where every secret store is in reach; "+
-			"it needs a docker or tart runner", x.runner.Name), false
+			"it needs a docker runner", x.runner.Name), false
 	case x.release != nil:
 		return registry.Decision{}, true
 	case x.approvedHere():

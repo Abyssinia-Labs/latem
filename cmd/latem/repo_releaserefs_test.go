@@ -106,7 +106,8 @@ func TestDoctor_SaysWhoseSignatureReleasesAndWhatIsMissing(t *testing.T) {
 	}{
 		"ready":     {withRefs(`"*-fix-*"`) + key, levelPass, []string{"*-fix-*", "signed by "}},
 		"no key":    {withRefs(`"*-fix-*"`), levelWarn, []string{"no passkey is pinned", releaseKeySetCommand}},
-		"native":    {native(withRefs(`"*-fix-*"`)) + key, levelWarn, []string{"no runner here isolates a job"}},
+		"native":    {native(withRefs(`"*-fix-*"`)) + key, levelWarn, []string{"no docker runner here", "add a docker [[runner]]"}},
+		"tart":      {strings.Replace(native(withRefs(`"*-fix-*"`)), `executor = "native"`, "executor = \"tart\"\ntart.base_image = \"xcode\"", 1) + key, levelWarn, []string{"no docker runner here", "add a docker [[runner]]"}},
 		"over main": {withRefs(`"*"`) + key, levelWarn, []string{"takes in main"}},
 		"not GitHub's": {strings.Replace(withRefs(`"*-fix-*"`), "https://github.com/me/app.git", "/srv/git/app.git", 1) + key,
 			levelWarn, []string{"name on GitHub", `github = "owner/name"`}},
