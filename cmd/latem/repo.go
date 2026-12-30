@@ -31,7 +31,7 @@ comments included — byte for byte, then ask the running agent to reload.`,
 		Args: noArgs,
 		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
-	cmd.AddCommand(newRepoAddCommand(), newRepoListCommand(), newRepoRemoveCommand())
+	cmd.AddCommand(newRepoAddCommand(), newRepoListCommand(), newRepoReleaseRefsCommand(), newRepoRemoveCommand())
 	return cmd
 }
 
@@ -48,8 +48,10 @@ func newRepoAddCommand() *cobra.Command {
 		Long: `Allow this machine to build a GitHub repository.
 
 Writes [repos.<name>] with the repository's https URL and the refs it may
-build without approval: its default branch, and refs/pull/*/merge, which is
-what a pull request's checks run on. --allowed-refs replaces both.
+build without approval: its default branch, and refs/pull/*/merge and
+refs/pull/*/head, which are what a pull request's checks run on: its merge into
+the base, and its own commit. --allowed-refs replaces them all. A branch that
+an agent writes belongs in ` + "`latem repo release-refs`" + ` instead.
 
 The repository is checked first with git ls-remote, run the way the agent
 runs git — with no terminal to prompt on and without your shell's ssh agent,
@@ -80,7 +82,7 @@ Exit codes:
 	}
 	cmd.Flags().StringVar(&key, "key", "", "the name to file it under (default: the repository's name)")
 	cmd.Flags().StringSliceVar(&refs, "allowed-refs", nil,
-		"refs that may build without approval (default: the default branch and refs/pull/*/merge)")
+		"refs that may build without approval (default: the default branch, refs/pull/*/merge and refs/pull/*/head)")
 	cmd.Flags().BoolVar(&approval, "require-approval", false,
 		"park any other ref for `latem approve` instead of rejecting it")
 	cmd.Flags().BoolVar(&noVerify, "no-verify", false, "write the entry without checking that the repository is readable")
@@ -122,11 +124,11 @@ func runRepoAdd(cmd *cobra.Command, f repoAddFlags) error {
 			return err
 		}
 		if len(refs) == 0 && head != "" {
-			refs = []string{head, pullRequestRefs}
+			refs = append([]string{head}, pullRequestRefs...)
 		}
 	}
 	if len(refs) == 0 {
-		refs = []string{"main", pullRequestRefs}
+		refs = append([]string{"main"}, pullRequestRefs...)
 	}
 
 	table := tomlHeader("repos", f.key) + "\n" +
@@ -157,16 +159,17 @@ func runRepoAdd(cmd *cobra.Command, f repoAddFlags) error {
 	}
 	printf(out, "\n")
 	announceConfigChange(out, paths)
-	{
-		printf(out, "\nnext:\n  latem workflows check --repo %s   what this machine can run of it, and what it needs\n"+
-			"  latem secrets set --repo %s <NAME>   a secret its workflows read\n", f.key, f.key)
-	}
+	printf(out, "\nnext:\n  latem workflows check --repo %s   what this machine can run of it, and what it needs\n"+
+		"  latem secrets set --repo %s <NAME>   a secret its workflows read\n", f.key, f.key)
+	printf(out, "\nA branch that an agent writes, such as a fix's, does not belong in --allowed-refs, which trusts it like main: "+
+		"see `latem repo release-refs --help`\n")
 	return nil
 }
 
 // pullRequestRefs is what a pull request's checks are built from: GitHub's
-// merge of the branch into its base (PROTOCOL.md §3.2).
-const pullRequestRefs = "refs/pull/*/merge"
+// merge of the branch into its base (PROTOCOL.md §3.2), and the branch's own
+// commit, which a fix's checks run at (A129). A85 holds both alike.
+var pullRequestRefs = []string{"refs/pull/*/merge", "refs/pull/*/head"}
 
 // parseGitHubSlug accepts owner/name, or a github.com URL in any form git
 // takes, and returns owner/name.
@@ -326,9 +329,13 @@ func newRepoListCommand() *cobra.Command {
 				if r.RequireApprovalOtherwise {
 					refs += " (+approval)"
 				}
-				rows = append(rows, []string{k, slug, refs, r.URL})
+				release := strings.Join(r.ReleaseRefs, ",")
+				if release == "" {
+					release = "-"
+				}
+				rows = append(rows, []string{k, slug, refs, r.URL, release})
 			}
-			printTable(out, []string{"KEY", "REPOSITORY", "ALLOWED REFS", "URL"}, rows)
+			printTable(out, []string{"KEY", "REPOSITORY", "ALLOWED REFS", "URL", "RELEASE REFS"}, rows)
 			return nil
 		},
 	}

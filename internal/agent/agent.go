@@ -781,7 +781,9 @@ func (a *Agent) health(ctx context.Context) protocol.MachineHealth {
 	cfg := a.current()
 	repos := cfg.Repos
 	for _, key := range slices.Sorted(maps.Keys(repos)) {
-		info := protocol.RepoInfo{Key: key, Vars: a.heartbeatVars(key, repos[key])}
+		info := protocol.RepoInfo{
+			Key: key, Vars: a.heartbeatVars(key, repos[key]), ReleaseRefs: repos[key].ReleaseRefs,
+		}
 		if slug, ok := repos[key].GitHubRepository(); ok {
 			info.GitHub = slug
 		}
@@ -797,6 +799,11 @@ func (a *Agent) health(ctx context.Context) protocol.MachineHealth {
 	// plane that says 2.14.
 	allowed := a.installToolsNow()
 	h.InstallTools = &allowed
+	// A129: whose release this machine takes, beside each repository's
+	// release_refs. Sent only to a control plane that says 2.16.
+	if key, err := cfg.ReleaseKey.Key(); err == nil && key != nil {
+		h.ReleaseKey, h.ReleaseOrigin = key.Fingerprint(), key.Origin()
+	}
 	if a.caches != nil {
 		if free, err := a.caches.FreeGB(ctx); err == nil {
 			h.DiskFreeGB = free

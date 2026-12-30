@@ -31,7 +31,7 @@ func TestAdmitCheckout(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			vouch, ok := AdmitCheckout(c.sha, pinned, c.containing, c.allowed)
+			vouch, ok := AdmitCheckout(c.sha, pinned, c.containing, RepoPolicy{AllowedRefs: c.allowed})
 			if ok != c.wantOK || vouch != c.wantVouch {
 				t.Fatalf("AdmitCheckout = %q, %v; want %q, %v", vouch, ok, c.wantVouch, c.wantOK)
 			}

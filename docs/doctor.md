@@ -60,8 +60,12 @@ Among the checks worth knowing about:
 - **FileVault**, which quietly falsifies "survives reboots". See below.
 - **Every configured repo, reachable with the credentials this machine has.**
   An agent started by launchd does not inherit your interactive ssh agent.
+- **What a release still needs** (`repo.<key>.release_refs`, A129), for each repository
+  with `release_refs`: a pinned passkey, the repository's name on GitHub, a docker
+  runner. It shows the passkey's fingerprint, to compare with Gatherd's, and warns when a
+  pattern takes in a branch such as `main`.
 - **Clock skew against the broker**, because token validation fails
-  confusingly otherwise.
+  confusingly otherwise. A release is refused on a clock that is off as well.
 - **Whether an App Store Connect credential set agrees with itself**, under
   `--secrets`. Not whether each value is present — whether the key id names the
   key that signs the token, and whether Apple accepts it. Every way of getting

@@ -252,21 +252,51 @@ func announceConfigProblem(w io.Writer, paths config.Paths) {
 
 func announceConfig(w io.Writer, paths config.Paths, quiet bool) {
 	st, err := signalReload(paths, agent.DefaultReloadWait)
+	notTaken := configNotTaken(st, err)
+	switch {
+	case notTaken != nil:
+		printf(w, "%v\n", notTaken)
+	case quiet && (err != nil || len(st.Deferred) == 0):
+	default:
+		printConfigTaken(w, st, err)
+	}
+}
+
+// applyConfigChange is announceConfigChange for an edit that is worth nothing
+// until the running agent has it, such as a key taken away: it fails when an
+// agent runs and did not take the edit, with what to type.
+func applyConfigChange(w io.Writer, paths config.Paths) error {
+	st, err := signalReload(paths, agent.DefaultReloadWait)
+	if notTaken := configNotTaken(st, err); notTaken != nil {
+		return notTaken
+	}
+	printConfigTaken(w, st, err)
+	return nil
+}
+
+// configNotTaken is why the agent that runs now goes on with the config it
+// had, or nil: it took the new one, or none runs.
+func configNotTaken(st agent.ReloadStatus, err error) error {
 	switch {
 	case errors.Is(err, agent.ErrNoAgent):
-		if !quiet {
-			printf(w, "no agent is running; the next one to start reads this\n")
-		}
+		return nil
 	case errors.Is(err, agent.ErrCannotReload):
-		printf(w, "the running agent predates `latem service reload`; apply this with:\n  latem service restart\n")
+		return errors.New("the running agent predates `latem service reload`; apply this with:\n  latem service restart")
 	case err != nil:
-		printf(w, "the running agent was not reloaded: %v\napply this with:\n  latem service restart\n", err)
+		return fmt.Errorf("the running agent was not reloaded: %w\napply this with:\n  latem service restart", err)
 	case st.Error != "":
-		printf(w, "the running agent refused the reload and kept the config it had:\n%s\n", st.Error)
-	case quiet && len(st.Deferred) == 0:
-	default:
-		printReloaded(w, st)
+		return fmt.Errorf("the running agent refused the reload and kept the config it had:\n%s\n"+
+			"once config.toml is right, apply this with:\n  latem service reload", st.Error)
 	}
+	return nil
+}
+
+func printConfigTaken(w io.Writer, st agent.ReloadStatus, err error) {
+	if err != nil { // agent.ErrNoAgent
+		printf(w, "no agent is running; the next one to start reads this\n")
+		return
+	}
+	printReloaded(w, st)
 }
 
 // runningWord reports the three states that matter, rather than folding the

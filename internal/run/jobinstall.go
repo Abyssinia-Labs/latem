@@ -80,8 +80,8 @@ func (x *execution) installsForJobs(ctx context.Context) *notInstalled {
 	}
 	// 4: the policy itself. An approval is for building one commit.
 	policy, _, ok := x.o.repoPolicy(x.req.Repo)
-	if !ok || !registry.MatchPolicy(x.refNormalized, registry.ExpandPolicy(policy.AllowedRefs)) {
-		return no(protocol.InstallRef, "%s is not in this repository's allowed_refs, and an approval is for building the commit alone", x.refNormalized)
+	if !ok || !policy.Trusts(x.refNormalized) {
+		return no(protocol.InstallRef, "%s is not a ref this repository trusts (allowed_refs, and not release_refs), and an approval is for building the commit alone", x.refNormalized)
 	}
 	// 5: gate 9 resolved the ref to the commit, or pin found the commit on it.
 	// There is no commit without one of the two.

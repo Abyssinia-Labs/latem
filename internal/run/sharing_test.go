@@ -78,17 +78,46 @@ func TestShares_WhoSharesWithWhom(t *testing.T) {
 				x.run.Workflow = &store.WorkflowRun{Local: true, Base: tc.base}
 			}
 			docker := &Runner{Name: "mini", Executor: &fakeExecutor{name: "docker"}}
-			got, shares := x.shares(docker)
-			if got != tc.want || shares == tc.none {
-				t.Errorf("shares() = %v, %t; want %v, %t", got, shares, tc.want, !tc.none)
-			}
-			if warm, sharesWarm := x.sharesWarm(docker); warm != got || sharesWarm != shares {
-				t.Errorf("sharesWarm() = %v, %t; want the same", warm, sharesWarm)
-			}
-			if caches, sharesCaches := x.sharesCaches(docker); caches != got || sharesCaches != shares {
-				t.Errorf("sharesCaches() = %v, %t; want the same", caches, sharesCaches)
+			for _, what := range everyLeftover {
+				if got, shares := x.shares(docker, what); got != tc.want || shares == tc.none {
+					t.Errorf("shares(%d) = %v, %t; want %v, %t", what, got, shares, tc.want, !tc.none)
+				}
 			}
 		})
+	}
+}
+
+var everyLeftover = []leftover{packageCaches, toolCache, warmWorkspace}
+
+// A job on a ref in release_refs shares with none (A129), and that comes before
+// what sort of ref it is: a fix's branch would be one of the branches otherwise,
+// with main's caches. Only on a native runner, and only approved for this very
+// commit, does it take the package caches, as a pull request's job does there.
+func TestShares_AJobOnAReleaseRefSharesWithNone(t *testing.T) {
+	const sha, other = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	for _, ref := range []string{"refs/pull/7/head", "refs/pull/7/merge", "refs/heads/fix", "refs/tags/v1", ""} {
+		for _, approved := range []string{"", other, sha} {
+			for _, base := range []string{"", other} {
+				for _, runner := range []string{"docker", "native"} {
+					x := &execution{refNormalized: ref, sha: sha, releaseRef: true,
+						req: protocol.RunRequest{Repo: "app"}, run: store.Run{ApprovedSHA: approved}}
+					if base != "" {
+						x.run.Workflow = &store.WorkflowRun{Local: true, Base: base}
+					}
+					on := &Runner{Name: "mini", Executor: &fakeExecutor{name: runner}}
+					for _, what := range everyLeftover {
+						want := sharing.Group{}
+						if runner == "native" && approved == sha && what == packageCaches {
+							want = sharing.ForBranches()
+						}
+						if group, ok := x.shares(on, what); group != want || ok != (want != sharing.Group{}) {
+							t.Errorf("%s on %s, approved %q, changes %q: shares(%d) = %v, %t; want %v",
+								ref, runner, approved, base, what, group, ok, want)
+						}
+					}
+				}
+			}
+		}
 	}
 }
 

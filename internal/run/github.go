@@ -122,7 +122,7 @@ func (x *execution) toolCache() string {
 	if x.workflow == nil || x.runner == nil || x.runner.Executor == nil {
 		return ""
 	}
-	group, ok := x.shares(x.runner)
+	group, ok := x.shares(x.runner, toolCache)
 	if !ok {
 		return ""
 	}

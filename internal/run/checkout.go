@@ -161,12 +161,16 @@ func (x *execution) checkoutTarget(ctx context.Context, written string) (checkou
 		}
 	}
 
+	if t.sha != x.sha && x.release != nil {
+		return checkoutTarget{}, fmt.Errorf("%w: checkout: %s (%s) is not the commit this job was released for, "+
+			"and a released job builds no other (A129)", errCheckoutRefused, shortSHA(t.sha), written)
+	}
 	if t.sha != x.sha {
 		refs, err := mirror.ContainingRefs(ctx, t.sha, registry.PolicyPrefixes(policy.AllowedRefs))
 		if err != nil {
 			return checkoutTarget{}, err
 		}
-		vouch, ok := registry.AdmitCheckout(t.sha, x.sha, refs, policy.AllowedRefs)
+		vouch, ok := registry.AdmitCheckout(t.sha, x.sha, refs, policy)
 		if !ok {
 			return checkoutTarget{}, fmt.Errorf("%w: checkout: %s (%s) is not in the history of any ref allowed_refs admits "+
 				"for %s, so it is code the policy does not trust; a checkout may reach only the run's commit or one "+

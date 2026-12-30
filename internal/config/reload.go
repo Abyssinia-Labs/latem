@@ -109,7 +109,7 @@ func (c *Config) InstallToolsNow() bool {
 //
 // Everything else reloads: the repo allowlist and each repo's refs, vars and
 // environments (the common case — adding a repo should not need downtime),
-// [label_aliases], [actions], and log retention.
+// [release_key], [label_aliases], [actions], and log retention.
 //
 // The second half of that list was longer before A54, and wrong: it named the
 // remote broker, the TTLs and the secrets chain, none of which any reload ever

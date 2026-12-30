@@ -64,13 +64,13 @@ func TestRepoAdd_WritesTheTableAndKeepsTheRestOfTheFile(t *testing.T) {
 		t.Errorf("url = %q", r.URL)
 	}
 	// The default branch the remote named, not a guessed "main".
-	if want := []string{"trunk", "refs/pull/*/merge"}; !slices.Equal(r.AllowedRefs, want) {
+	if want := []string{"trunk", "refs/pull/*/merge", "refs/pull/*/head"}; !slices.Equal(r.AllowedRefs, want) {
 		t.Errorf("allowed_refs = %v, want %v", r.AllowedRefs, want)
 	}
 	if strings.Index(body, "[repos.latem-cloud]") > strings.Index(body, "[[runner]]") {
 		t.Errorf("the new repo was not filed with the others:\n%s", body)
 	}
-	for _, want := range []string{"added repos.latem-cloud", "no agent is running", "latem workflows check", "latem secrets set --repo latem-cloud"} {
+	for _, want := range []string{"added repos.latem-cloud", "no agent is running", "latem workflows check", "latem secrets set --repo latem-cloud", "latem repo release-refs --help"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
@@ -198,14 +198,14 @@ func TestRepoAdd_UsageErrors(t *testing.T) {
 }
 
 func TestRepoList(t *testing.T) {
-	dir := configDirWith(t, baseConfig+"\n[repos.local]\nurl = \"/srv/git/local.git\"\nallowed_refs = [\"main\"]\nrequire_approval_otherwise = true\n")
+	dir := configDirWith(t, baseConfig+"\n[repos.local]\nurl = \"/srv/git/local.git\"\nallowed_refs = [\"main\"]\nrequire_approval_otherwise = true\nrelease_refs = [\"*-incident-fix-*\"]\n")
 	out, err := latemIn(t, dir, "", "repo", "list", "--no-color")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "KEY\tREPOSITORY\tALLOWED REFS\tURL\n" +
-		"app\tme/app\tmain\thttps://github.com/me/app.git\n" +
-		"local\t-\tmain (+approval)\t/srv/git/local.git\n"
+	want := "KEY\tREPOSITORY\tALLOWED REFS\tURL\tRELEASE REFS\n" +
+		"app\tme/app\tmain\thttps://github.com/me/app.git\t-\n" +
+		"local\t-\tmain (+approval)\t/srv/git/local.git\t*-incident-fix-*\n"
 	if out != want {
 		t.Errorf("repo list =\n%s\nwant\n%s", out, want)
 	}

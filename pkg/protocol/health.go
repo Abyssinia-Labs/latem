@@ -41,6 +41,13 @@ type MachineHealth struct {
 	// would be obeyed. False is said and absent is an older agent. No frame
 	// changes it; a person at the machine does.
 	InstallTools *bool `json:"install_tools,omitempty"`
+	// ReleaseKey is the fingerprint of the passkey this machine takes releases
+	// from (A129, 2.16), and ReleaseOrigin the page it signs on; both absent
+	// when none is pinned, and sent only to a control plane that says 2.16.
+	// With [RepoInfo.ReleaseRefs] they let one say, before the owner signs,
+	// that this machine would refuse. No frame changes them.
+	ReleaseKey    string `json:"release_key,omitempty"`
+	ReleaseOrigin string `json:"release_origin,omitempty"`
 }
 
 // Tools are the tools of the list `latem setup --tools` installs from that
@@ -149,6 +156,10 @@ type RepoInfo struct {
 	// 2.4), sent only to a control plane that says 2.4: enough to tell two
 	// machines' answers apart. An unset variable is an absent name.
 	Vars map[string]string `json:"vars,omitempty"`
+	// ReleaseRefs are the refs this machine takes for a deploy only with its
+	// owner's release (A129, 2.16), as the patterns its config has; sent only
+	// to a control plane that says 2.16.
+	ReleaseRefs []string `json:"release_refs,omitempty"`
 }
 
 // RunnerInfo describes one execution slot.

@@ -89,17 +89,19 @@ func TestExecuteNative_APullRequestTakesTheRunnersCachesOnlyOnceItIsApproved(t *
 
 // The caches ask for the approval themselves too, and one of another commit is
 // none.
-func TestSharesCaches_OnANativeRunnerAPullRequestNeedsTheApprovalOfItsCommit(t *testing.T) {
+func TestShares_OnANativeRunnerAPullRequestNeedsTheApprovalOfItsCommit(t *testing.T) {
 	const sha, other = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 	native := &Runner{Name: "mac", Executor: &fakeExecutor{name: "native"}}
 	for approved, want := range map[string]bool{"": false, other: false, sha: true} {
 		x := &execution{refNormalized: "refs/pull/7/merge", sha: sha,
 			req: protocol.RunRequest{Repo: "app"}, run: store.Run{ApprovedSHA: approved}}
-		if group, ok := x.sharesCaches(native); ok != want || group != sharing.ForBranches() {
+		if group, ok := x.shares(native, packageCaches); ok != want || group != sharing.ForBranches() {
 			t.Errorf("approved %q: %v, %t; want %t", approved, group, ok, want)
 		}
-		if _, ok := x.sharesWarm(native); ok {
-			t.Errorf("approved %q: it was given a warm workspace", approved)
+		for _, what := range []leftover{toolCache, warmWorkspace} {
+			if _, ok := x.shares(native, what); ok {
+				t.Errorf("approved %q: it was given the shared leftover %d", approved, what)
+			}
 		}
 	}
 }

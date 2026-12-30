@@ -173,7 +173,7 @@ latem vars set --repo latem LATEM true
 Then turn on `release-mac.yml`, and only that one, for the repository in latem.
 
 **Give `--allowed-refs` as it is above.** Without it `latem repo add` also
-admits `refs/pull/*/merge`, and this is a public repository whose job runs
+admits `refs/pull/*/merge` and `refs/pull/*/head`, and this is a public repository whose job runs
 natively, as you. With it the machine refuses a pull request's code itself,
 whatever a workflow is changed to say. A tag is something only a maintainer
 can push.

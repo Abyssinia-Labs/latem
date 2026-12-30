@@ -20,6 +20,10 @@ const MaxInputKeys = 64
 type RepoPolicy struct {
 	// AllowedRefs are raw patterns as written in config, before [ExpandPolicy].
 	AllowedRefs []string
+	// ReleaseRefs are the raw patterns of the refs whose jobs run without
+	// being trusted (A129). Where both lists match, this one wins: see
+	// [RepoPolicy.Trusts].
+	ReleaseRefs []string
 	// RequireApprovalOtherwise sends non-matching refs to awaiting_approval.
 	// When false, a non-matching ref is rejected outright.
 	RequireApprovalOtherwise bool
@@ -133,8 +137,7 @@ func PreAdmit(req protocol.RunRequest, p Policy) Decision {
 	// The cheap half of this gate is kept exactly where the answer is knowable
 	// with no I/O: a repo that does not permit approval at all is refused here,
 	// having caused no fetch.
-	expanded := ExpandPolicy(repo.AllowedRefs)
-	if !CouldMatchPolicy(req.Ref, expanded) && !repo.RequireApprovalOtherwise {
+	if !CouldMatchPolicy(req.Ref, repo.admitted()) && !repo.RequireApprovalOtherwise {
 		return reject(protocol.ErrInvalidRef,
 			"ref %q is outside allowed_refs for %q and approval is disabled",
 			req.Ref, req.Repo)
@@ -210,7 +213,7 @@ func ApprovalFor(approvedSHA, resolvedSHA string) Approval {
 // invariant entirely, which is why [ApprovedForAnotherCommit] parks the run
 // again rather than being rounded up to a yes.
 func AdmitRef(runID, repoName, normalized string, repo RepoPolicy, approval Approval) Decision {
-	if MatchPolicy(normalized, ExpandPolicy(repo.AllowedRefs)) {
+	if MatchPolicy(normalized, repo.admitted()) {
 		return Decision{}
 	}
 	if approval == ApprovedForThisCommit {

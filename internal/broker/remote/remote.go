@@ -939,6 +939,14 @@ func (b *Broker) speaksSetup() bool {
 	return versionAtLeast(b.peerVersion, 2, 14)
 }
 
+// speaksReleases reports whether the control plane said 2.16, so takes a
+// heartbeat's release_key and each repository's release_refs (A129).
+func (b *Broker) speaksReleases() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return versionAtLeast(b.peerVersion, 2, 16)
+}
+
 // healthForPeer is h without 2.2's toolchains, for a control plane that has
 // not said 2.2.
 func (b *Broker) healthForPeer(h protocol.MachineHealth) protocol.MachineHealth {
@@ -969,6 +977,14 @@ func (b *Broker) healthForPeer(h protocol.MachineHealth) protocol.MachineHealth 
 	}
 	if !b.speaksSetup() {
 		h.InstallTools = nil
+	}
+	// And 2.16's releases, copied for the reason the digests are.
+	if !b.speaksReleases() {
+		h.ReleaseKey, h.ReleaseOrigin = "", ""
+		h.Repos = slices.Clone(h.Repos)
+		for i := range h.Repos {
+			h.Repos[i].ReleaseRefs = nil
+		}
 	}
 	return h
 }

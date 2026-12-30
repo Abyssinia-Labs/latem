@@ -71,7 +71,7 @@ Exit codes are contract:
 | `1` | failure — a check failed, a run failed, an operation did not complete |
 | `2` | usage — an unknown flag, a missing argument, an unknown subcommand |
 | `3` | no agent is listening (`E_AGENT_DOWN`) |
-| `4` | a person has to act: `latem approve` with no terminal on stdin or stdout, or `latem setup apply` naming something that is a person's to do, `install-tools` with no terminal among it |
+| `4` | a person has to act: `latem approve` with no terminal on stdin or stdout, or `latem setup apply` naming something that is a person's to do, `install-tools` with no terminal among it, or `latem release-key set` or `latem repo release-refs` with no terminal |
 
 Three is the interesting one. A `latem run` finding no agent to wait for is
 not the same event as a build that failed, and a script has to be able to tell
@@ -111,7 +111,8 @@ logs. The state is in the output, not the status.
 
 A run waits in `awaiting_approval` when its ref is outside `allowed_refs`, or
 when it is a pull request's job that asks for one of the machine's secrets or
-would run on a native runner (A85). **`latem approve <run-id>` releases it, and
+would run on a native runner (A85), or a job of a branch in `release_refs` that asks
+for more than that allows (A129). **`latem approve <run-id>` releases it, and
 only a person at a terminal can run it.** It shows the commit the run would
 build and why it is held, then asks for the commit's short sha:
 
@@ -148,6 +149,45 @@ pipe have no terminal. It does not stop an agent that makes a terminal for
 itself with `ssh -tt` or `script`. It is a guard against an agent approving,
 not a wall against whoever holds the account, who could edit `config.toml`
 instead (RUNNER_SPEC A89). Over ssh, log in and run it at the prompt.
+
+## `latem release-key` and `latem repo release-refs`: a fix's branch
+
+A branch that an agent writes deploys here only when you signed that very job with your
+passkey (A129). Two settings make a machine take such a release. **Both need you at its
+terminal**: without one they change nothing and exit `4`.
+
+```console
+$ latem release-key set
+Whoever holds this passkey can deploy, on this machine, a branch in release_refs.
+Copy its public key from Gatherd, and from nowhere else.
+
+public key: pQECAyYgASFYIG6ynhGL38HTkv74FIAouPs35YJt8_amdgnqFfc0WMKEIlggaWt-2EPsh2iqw2wYxo8_FZyF-6ereibB6Pxe6Rs02zI
+
+  fingerprint  F524-902F-C40B-5D3D
+  signs on     https://gatherd.dev
+
+Compare that with the fingerprint Gatherd shows. If they are the same, type its first four characters: f524
+pinned F524-902F-C40B-5D3D in /Users/me/.latem/config.toml
+```
+
+`latem release-key show` prints the pinned key and the branches it releases. `latem release-key
+remove` takes it away, and every release is refused from then on. That one needs no
+terminal. Setting another key replaces the first. `--origin` is for a page that is not
+Gatherd's.
+
+`latem repo release-refs <key> <pattern>…` writes the branches, and replaces the ones there
+were. Quote a pattern, or your shell reads it as file names. `--off` takes them all away. Both
+show what changes and ask, `--off` too: a branch that `allowed_refs` also matches is trusted
+again afterwards. A pattern that takes in a branch `allowed_refs` names, such as `main`, is refused,
+because `main` would then wait for a signature too.
+
+Each of these ends with exit `1` when `config.toml` is written and the running agent did not
+take it, for example because another line of the file is wrong. **Until it does, the agent goes
+by what it had**: a key you removed still releases. The message says what to type.
+
+When a job's release may not be used, the run ends with `E_RELEASE` and says why. You cannot
+approve that run: start the job again and release the new one. If the reason names a time, look
+at this machine's clock first.
 
 ## `latem setup apply`: tools by name
 

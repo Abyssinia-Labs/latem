@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -229,6 +230,37 @@ func TestPullRequest_AJobsYamlJobAtAPullRequestsRefIsHeld(t *testing.T) {
 	req := h.request("secretive")
 	req.Ref = "refs/pull/7/merge"
 	held(t, h, h.run(o, req), "asks for secrets MATCH_PASSWORD")
+}
+
+// `latem repo add` allows a pull request's own commit beside GitHub's merge of
+// it, since a fix's checks run there (A129). A85 holds the two alike: with the
+// same reason, asking no store, or running with nothing.
+func TestPullRequest_ItsHeadIsHeldExactlyAsItsMergeIs(t *testing.T) {
+	for _, tc := range []struct{ name, executor, file string }{
+		{"a secret", "docker", prWorkflow},
+		{"production", "docker", prWorkflowAsksForProduction},
+		{"nothing, isolated", "docker", prWorkflowNoSecrets},
+		{"nothing, on the machine itself", "native", prWorkflowNoSecrets},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			results := map[string]Result{}
+			for _, ref := range []string{"refs/pull/7/merge", "refs/pull/7/head"} {
+				h := pullRequestHarness(t, tc.executor)
+				h.source.refs["refs/pull/7/head"] = true
+				h.cfg.Repos["app"].AllowedRefs = append(h.cfg.Repos["app"].AllowedRefs, "refs/pull/*/head")
+				req := prRequest(h, "run1", false)
+				req.Ref, req.Event.Ref = ref, ref
+				res := runPullRequest(t, h, h.build(), req, tc.file)
+				if asked := h.secret.lookedUp(); len(asked) > 0 {
+					t.Errorf("%s: the store was asked for %q", ref, asked)
+				}
+				results[ref] = res
+			}
+			if merge, head := results["refs/pull/7/merge"], results["refs/pull/7/head"]; !reflect.DeepEqual(merge, head) {
+				t.Errorf("the merge: %+v\nthe head: %+v", merge, head)
+			}
+		})
+	}
 }
 
 // The rule is about pull requests. A push to the default branch, on a native

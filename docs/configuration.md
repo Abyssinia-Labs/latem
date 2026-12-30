@@ -51,15 +51,18 @@ $ latem repo add me/myapp
 checking https://github.com/me/myapp.git the way the agent will fetch it …
 added repos.myapp to /Users/me/.latem/config.toml
   url           https://github.com/me/myapp.git
-  allowed refs  main, refs/pull/*/merge
+  allowed refs  main, refs/pull/*/merge, refs/pull/*/head
 
 the agent (pid 4182) reloaded config.toml
 ```
 
 It writes `[repos.<name>]` with the https URL and the refs a build may use
-without approval — the repository's default branch, and `refs/pull/*/merge`,
-which is what a pull request's checks are built from (`--allowed-refs`
-replaces both, `--require-approval` parks anything else). **A pull request's
+without approval — the repository's default branch, and `refs/pull/*/merge` and
+`refs/pull/*/head`, which are what a pull request's checks are built from: its
+merge into the base, and its own commit (`--allowed-refs` replaces them all,
+`--require-approval` parks anything else). A repository added before the head was
+written gets it by hand: add `"refs/pull/*/head"` to its `allowed_refs`, then
+`latem service reload`. **A pull request's
 build gets none of this machine's secrets unless you approve its commit**
 (A85). A pull request's job builds without approval only when it asks for no
 secret and its runner isolates it (docker). One that asks for a secret, or
@@ -74,6 +77,49 @@ inherit — so a repository only your terminal can read is refused here rather
 than failing every run at fetch. `latem repo list` shows what is allowed and
 `latem repo remove <key|owner/name>` takes one out. All three edit `config.toml` as
 text and leave the rest of the file, comments included, as you wrote it.
+
+### Branches an agent writes
+
+A fix that an agent makes ships from its own branch. In `allowed_refs` every job of
+that branch would be trusted like `main`'s. **`release_refs` is for such branches**: their jobs
+build on a docker runner, and one deploys only when you signed that exact
+job with your passkey (A129).
+
+```toml
+[release_key]
+public_key = "pQECAyYgASFYIA…"      # your passkey's, copied from Gatherd
+origin     = "https://gatherd.dev"
+
+[repos.myapp]
+allowed_refs = ["main", "refs/pull/*/merge", "refs/pull/*/head"]
+release_refs = ["*-incident-fix-*"]
+```
+
+Both are off unless written, and both are yours to write, at this machine's terminal:
+
+```bash
+latem release-key set
+latem repo release-refs myapp '*-incident-fix-*'
+```
+
+[Commands](commands.md#latem-release-key-and-latem-repo-release-refs-a-fixs-branch) has what each
+asks. A job on such a branch that asks for a secret, an environment, a token that can
+write or a native runner waits for `latem approve`, unless it comes with a release.
+The two are different in what they give: a release gives that job the secrets of its
+environment alone, on a docker runner, and `latem approve` gives it all it asks for.
+
+- `release_refs` wins over `allowed_refs`. A branch that both match is held.
+- Its jobs share no cache with other jobs, so each one installs its packages again. Only
+  one that you approve for a native runner uses the caches there.
+- The release names the repository as GitHub does. When `url` is not a github.com one, write
+  `github = "owner/name"` under `[repos.myapp]`.
+- An older latem refuses a config that has either setting. Before you go back to one:
+  `latem release-key remove`, and `latem repo release-refs myapp --off` for each repository
+  that has the list. A repository with `release_refs` and nothing else needs another rule
+  first, or none of its refs could run: `--off` then changes nothing and says which lines to
+  choose from.
+
+`latem doctor` says what is still missing.
 
 What this machine can run of a repository it allows, and how to run one of its
 jobs before you push, are in [Jobs](jobs.md#github-workflows).

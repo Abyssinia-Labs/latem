@@ -203,7 +203,66 @@ func (d *DB) Close() error {
 // the write lock. That is intentional even for the read-modify-write helpers:
 // they exist precisely because the read and the write must not be separable.
 func (d *DB) tx(ctx context.Context, fn func(*sql.Tx) error) error {
-	t, err := d.db.BeginTx(ctx, nil)
+	return txOn(ctx, d.db, fn)
+}
+
+// durableTx is tx for the one write that a power cut must not take back: when
+// it returns nil, the commit is on the disk.
+//
+// [dsn]'s synchronous=NORMAL syncs the log only at a checkpoint, and a
+// checkpoint asked for by hand does nothing while a reader is in the way. FULL
+// syncs the log in the commit itself, whoever reads. On macOS a sync leaves the
+// data in the drive's own cache unless fullfsync asks for more.
+//
+// Both are settings of a connection and can't be made inside a transaction, so
+// this takes one connection for itself. What it set is read back, because
+// sqlite says nothing about a setting it didn't take.
+func (d *DB) durableTx(ctx context.Context, fn func(*sql.Tx) error) error {
+	c, err := d.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("store: a connection for a durable write: %w", err)
+	}
+	defer func() {
+		// Back to the pool as it was. One that stays stricter is only slower.
+		_ = setSync(context.WithoutCancel(ctx), c, syncNormal, 0)
+		_ = c.Close()
+	}()
+	if err := setSync(ctx, c, syncFull, 1); err != nil {
+		return err
+	}
+	return txOn(ctx, c, fn)
+}
+
+// The values of PRAGMA synchronous.
+const (
+	syncNormal = 1
+	syncFull   = 2
+)
+
+func setSync(ctx context.Context, c *sql.Conn, synchronous, fullfsync int) error {
+	for _, p := range []struct {
+		name string
+		want int
+	}{{"synchronous", synchronous}, {"fullfsync", fullfsync}} {
+		if _, err := c.ExecContext(ctx, fmt.Sprintf("PRAGMA %s = %d", p.name, p.want)); err != nil {
+			return fmt.Errorf("store: setting %s: %w", p.name, err)
+		}
+		var got int
+		if err := c.QueryRowContext(ctx, "PRAGMA "+p.name).Scan(&got); err != nil {
+			return fmt.Errorf("store: reading %s: %w", p.name, err)
+		}
+		if got != p.want {
+			return fmt.Errorf("store: %s is %d, want %d", p.name, got, p.want)
+		}
+	}
+	return nil
+}
+
+func txOn(ctx context.Context, on interface {
+	BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
+}, fn func(*sql.Tx) error,
+) error {
+	t, err := on.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin: %w", err)
 	}

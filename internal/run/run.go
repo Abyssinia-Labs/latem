@@ -375,10 +375,7 @@ func (o *Orchestrator) policy(ctx context.Context) registry.Policy {
 		MinFreeGB: cfg.WeakestMinFreeGB(),
 	}
 	for name, r := range cfg.Repos {
-		p.Repos[name] = registry.RepoPolicy{
-			AllowedRefs:              r.AllowedRefs,
-			RequireApprovalOtherwise: r.RequireApprovalOtherwise,
-		}
+		p.Repos[name] = r.Policy()
 	}
 	// A cache manager that cannot answer leaves FreeGB at zero, which would
 	// reject every run against a non-zero floor. Gate 5 is a guard against a
@@ -403,10 +400,7 @@ func (o *Orchestrator) repoPolicy(name string) (registry.RepoPolicy, *config.Rep
 	if !ok {
 		return registry.RepoPolicy{}, nil, false
 	}
-	return registry.RepoPolicy{
-		AllowedRefs:              r.AllowedRefs,
-		RequireApprovalOtherwise: r.RequireApprovalOtherwise,
-	}, r, true
+	return r.Policy(), r, true
 }
 
 // approvalTTL and queueTTL are the deadlines a waiting state carries (§11).
@@ -440,6 +434,12 @@ func (o *Orchestrator) queueTTL() time.Duration {
 // proper E_NO_RUNNER decision listing what was missing — with E_UNKNOWN_JOB
 // still taking precedence, because Admit checks gate 12 first.
 func (o *Orchestrator) selectRunner(reg *registry.Registry, jobName string) *Runner {
+	return o.selectRunnerAmong(reg, jobName, func(*Runner) bool { return true })
+}
+
+// selectRunnerAmong is selectRunner with the runners that may not take the job
+// passed over, as if this machine had none of them.
+func (o *Orchestrator) selectRunnerAmong(reg *registry.Registry, jobName string, may func(*Runner) bool) *Runner {
 	job, ok := reg.Jobs[jobName]
 	if !ok {
 		return nil
@@ -451,7 +451,7 @@ func (o *Orchestrator) selectRunner(reg *registry.Registry, jobName string) *Run
 	need := job.RequiredExecutor()
 	var labelsOnly *Runner
 	for i := range o.runners {
-		if !hasAllLabels(o.runners[i].Labels, job.RunsOn) {
+		if !hasAllLabels(o.runners[i].Labels, job.RunsOn) || !may(&o.runners[i]) {
 			continue
 		}
 		suits := (need == "" || executorName(&o.runners[i]) == need) &&

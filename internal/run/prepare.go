@@ -51,6 +51,12 @@ func (x *execution) resolveSecrets(ctx context.Context) (outcome, bool) {
 		return fail(errors.New("a pull request's secrets are resolved only for a commit approved on this machine"),
 			protocol.ErrSecretBackend), false
 	}
+	// And the same for a ref in release_refs (A129): its owner's release, used
+	// for this run and no other, or an approval typed here.
+	if x.releaseRef && !x.approvedHere() && !x.releaseSpent && len(x.machineSecrets()) > 0 {
+		return fail(errors.New("the secrets of a job on a ref in release_refs are resolved only for a release that was used for it"),
+			protocol.ErrSecretBackend), false
+	}
 	if x.workflow != nil {
 		return x.resolveWorkflowSecrets(ctx, names)
 	}
@@ -127,6 +133,9 @@ func (x *execution) resolveWorkflowSecrets(ctx context.Context, names []string) 
 	for _, name := range missing {
 		tried := strings.Join(secrets.LookupNames(lookup(name)), ", ")
 		switch {
+		case x.release != nil:
+			x.note("secret %s is not set for the environment %s here (looked for %s); it reads as empty. "+
+				"A released job gets its environment's secrets and no others (A129)", name, x.resolved.Job.Environment, tried)
 		case from != nil && from[strings.ToUpper(name)] == "" && tried == "":
 			x.note("secret %s is not passed to this job by the workflow calling it; it reads as empty, as on GitHub", name)
 		case from != nil && from[strings.ToUpper(name)] == "":
@@ -203,6 +212,9 @@ func (x *execution) putSecretFiles(ctx context.Context) error {
 // name its callers passed it as, without the environment, which a caller never
 // has; one no caller passed is looked up as nothing.
 //
+// A released job reads its environment's and nothing wider (A129): that is the
+// one place whose secrets its owner agreed to.
+//
 // The scope is kept as its parts, not flattened, so that OpenVault can read
 // the repository's own collection (A86).
 func (x *execution) secretLookup() func(name string) []secrets.Lookup {
@@ -211,6 +223,9 @@ func (x *execution) secretLookup() func(name string) []secrets.Lookup {
 		var out []secrets.Lookup
 		if env != "" {
 			out = append(out, secrets.Lookup{Scope: []string{repo, env}, Name: name})
+		}
+		if x.release != nil {
+			return out
 		}
 		if from != nil {
 			if name = from[strings.ToUpper(name)]; name == "" {
@@ -259,7 +274,7 @@ func (x *execution) acquireCaches(ctx context.Context) ([]executor.CacheMount, e
 	if len(x.resolved.Caches) == 0 {
 		return nil, nil
 	}
-	group, ok := x.sharesCaches(x.runner)
+	group, ok := x.shares(x.runner, packageCaches)
 	if !ok {
 		x.noteSharesNothing(x.runner, "no cache is mounted, so this is a cold build ("+describeCaches(x.resolved.Caches)+")")
 		return nil, nil
@@ -317,7 +332,7 @@ func (x *execution) prepareEnv(ctx context.Context, mounts []executor.CacheMount
 		return err
 	}
 
-	_, shares := x.shares(x.runner)
+	_, shares := x.shares(x.runner, toolCache)
 	runEnv := x.buildEnv()
 	path := x.takeTools(ctx, runEnv)
 	spec := executor.Spec{

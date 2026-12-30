@@ -257,9 +257,9 @@ func startChangesRun(ctx context.Context, st *state, id string, r changesRun, cs
 				"allows it there with `agent_changes = true` under [repos.%s] in its config.toml. "+
 				"Until then, push the change and start the run on its branch", r.repo, r.repo)
 		}
-		if !registry.MatchPolicy(r.ref, registry.ExpandPolicy(repoCfg.AllowedRefs)) {
+		if !repoCfg.Policy().Trusts(r.ref) {
 			return changesQueued{}, fmt.Errorf("%s is not a ref %s builds without a person's approval "+
-				"(its allowed_refs), so an agent's changes cannot be based on it", r.ref, r.repo)
+				"(its allowed_refs, without its release_refs), so an agent's changes cannot be based on it", r.ref, r.repo)
 		}
 		for _, p := range append(pathsOf(changes.Writes), changes.Removes...) {
 			// By any capitals: a Mac's disk, and so its native runner's

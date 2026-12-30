@@ -450,6 +450,7 @@ func trimmed(list []string) []string {
 // Each one's workflows are read without a checkout and checked (A57).
 func setupRepositories(cmd *cobra.Command, p *prompter, f setupFlags, cfg *config.Config) error {
 	out := cmd.OutOrStdout()
+	setupReleases(out, cfg)
 	asking := len(f.repos) == 0 && len(cfg.Repos) == 0 && interactive(cmd)
 	if len(f.repos) == 0 && !asking {
 		if len(cfg.Repos) == 0 {

@@ -122,6 +122,11 @@ type Options struct {
 	// only when the job has a download. Nil, or none, refuses a download that
 	// nothing earlier in the job could satisfy, as A77 did.
 	ArtifactsFrom func() []string
+	// SHA256 is what the workflow file's bytes must hash to, in hexadecimal,
+	// when the owner released the job by that digest (A129). They are the very
+	// bytes that are compiled, so a checkout that wrote others than the commit
+	// holds is refused before anything reads them. Empty asks nothing.
+	SHA256 string
 	// IgnoreJobIf compiles a workflow run's job without evaluating its if:,
 	// for `latem try` (A76): the person named the job they want run, and
 	// whether this event would have run it is the question they did not ask.

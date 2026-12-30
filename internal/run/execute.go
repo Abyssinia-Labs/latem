@@ -13,6 +13,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/logstream"
 	"github.com/Abyssinia-Labs/latem/internal/needs"
 	"github.com/Abyssinia-Labs/latem/internal/registry"
+	"github.com/Abyssinia-Labs/latem/internal/release"
 	"github.com/Abyssinia-Labs/latem/internal/result"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
 	"github.com/Abyssinia-Labs/latem/internal/source"
@@ -62,6 +63,14 @@ type execution struct {
 	refNormalized string
 	sha           string
 	runner        *Runner
+	// releaseRef is whether refNormalized is in release_refs, as gate 8 found
+	// it, release what the owner signed for this very run, or nil, and
+	// releaseSpent whether that is written down as used (A129). releaseReads
+	// is what a released job reads that nobody signed.
+	releaseRef   bool
+	release      *release.Intent
+	releaseSpent bool
+	releaseReads string
 	// xcodeAtStart is the machine's Xcodes as the job began on a native
 	// runner, for the note that they changed under it (A64).
 	xcodeAtStart *string
@@ -236,7 +245,7 @@ func (x *execution) drive(ctx context.Context) Result {
 	}
 
 	// Gates 12-15: job lookup, label match, typed inputs, declared secrets.
-	runner := x.o.selectRunner(reg, x.req.Job)
+	runner := x.pickRunner(reg)
 	var labels []string
 	if runner != nil {
 		labels = runner.Labels
@@ -267,6 +276,17 @@ func (x *execution) drive(ctx context.Context) Result {
 	// commit to be approved here (A85).
 	if dec, ok := x.holdPullRequest(); !ok {
 		return x.awaitApproval(ctx, dec)
+	}
+	// The same for a ref in release_refs, unless its owner released this job,
+	// whose release is used up here, before anything reads a secret (A129).
+	if dec, ok := x.holdReleaseRef(); !ok {
+		if dec.State == protocol.StateAwaitingApproval {
+			return x.awaitApproval(ctx, dec)
+		}
+		return x.finish(ctx, fromDecision(dec))
+	}
+	if out, ok := x.spendRelease(jobCtx); !ok {
+		return x.finish(ctx, out)
 	}
 
 	// Gate 15, for real: resolve the values behind the declared names. §15
@@ -396,6 +416,9 @@ func (x *execution) acquire(ctx context.Context) (*registry.Registry, registry.D
 		x.note("approved locally at %s", shortSHA(sha))
 	}
 	x.note("ref %s → %s at %s", x.req.Ref, normalized, shortSHA(sha))
+	if d := x.openRelease(policy); !d.OK() {
+		return nil, d, nil
+	}
 
 	// Gate 10 — the workspace, at the commit gate 8 just admitted. Checkout
 	// rather than Acquire: Acquire resolves the ref again, and a second
@@ -429,6 +452,7 @@ func (x *execution) acquire(ctx context.Context) (*registry.Registry, registry.D
 	}
 	if x.isWorkflowRun() {
 		opts.ArtifactsFrom = x.artifactsFrom
+		x.releaseOptions(&opts)
 	}
 	var (
 		reg *registry.Registry
@@ -443,6 +467,9 @@ func (x *execution) acquire(ctx context.Context) (*registry.Registry, registry.D
 	// be why it failed, and is the truer account (A96).
 	if verr := x.varsFailed(ctx); verr != nil {
 		return nil, registry.Decision{}, verr
+	}
+	if x.releaseReads != "" {
+		return nil, x.checkCompiled(nil, src), nil // the truer account of a download that was refused
 	}
 	if err != nil {
 		return nil, registry.Decision{}, err
@@ -460,6 +487,11 @@ func (x *execution) acquire(ctx context.Context) (*registry.Registry, registry.D
 			for _, n := range j.Notes {
 				x.note("%s", n)
 			}
+		}
+	}
+	if job := reg.Jobs[x.req.Job]; job != nil && !job.Skip {
+		if d := x.checkCompiled(job, src); !d.OK() {
+			return nil, d, nil
 		}
 	}
 	return reg, registry.Decision{}, nil
@@ -703,6 +735,7 @@ func (x *execution) terminateWith(ctx context.Context, out outcome, refs []proto
 	if len(x.stepArtifacts) > 0 {
 		refs = append(append([]protocol.ArtifactRef(nil), x.stepArtifacts...), refs...)
 	}
+	out = x.afterRelease(out)
 	out.msg = x.redact(out.msg)
 	out.reason = x.redact(out.reason)
 

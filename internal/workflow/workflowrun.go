@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -48,6 +50,11 @@ func ResolveWorkflowJob(
 			Err:  err,
 		}
 	}
+	if sum := sha256.Sum256(data); opts.SHA256 != "" && hex.EncodeToString(sum[:]) != opts.SHA256 {
+		return nil, Source{}, &registry.Error{Code: protocol.ErrRelease, Msg: fmt.Sprintf(
+			"%s in this checkout is not the file that was signed: its SHA-256 is %x, and the release has %q",
+			file, sum, opts.SHA256)}
+	}
 	w, err := Parse(data, file)
 	if err != nil {
 		return nil, Source{}, err
@@ -57,6 +64,9 @@ func ResolveWorkflowJob(
 		name = file
 	}
 	src := Source{Path: file, Workflow: name}
+	if declared := w.Jobs[jobKey]; declared != nil {
+		src.Needs = declared.Needs
+	}
 
 	opts.Actions = rootLoader{root: root}
 	job, declaredIn, key, err := CompileJobPath(ctx, root.FS(), w, jobKey, sc, opts)

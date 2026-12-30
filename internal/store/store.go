@@ -115,6 +115,7 @@ func WorkflowRunOf(req protocol.RunRequest) *WorkflowRun {
 		RunNumber:     req.RunNumber,
 		RunAttempt:    req.RunAttempt,
 		Matrix:        req.Matrix,
+		Release:       req.Release,
 	}
 	if req.Event != nil {
 		w.Event = *req.Event
@@ -136,6 +137,10 @@ type WorkflowRun struct {
 	RunAttempt    int64                          `json:"run_attempt,omitempty"`
 	// Matrix is a matrix leg's values (A55).
 	Matrix json.RawMessage `json:"matrix,omitempty"`
+	// Release is the owner's signature over this job (A129). It is no secret
+	// and is good for one run, so it is kept with the run that carries it: an
+	// agent that restarts with the job queued still has it.
+	Release *protocol.Release `json:"release,omitempty"`
 	// Local marks a commit `latem try` made from a working tree, on no ref
 	// (A76): its Ref is a name for the github context, not one to resolve.
 	// Only that command sets it, writing the row itself. No RunRequest field
@@ -308,6 +313,10 @@ type Store interface {
 	ClearInstallFailure(ctx context.Context, tool string) error
 	InstallFailed(ctx context.Context, tool string) (InstallFailure, bool, error)
 
+	// SpendRelease uses up a release for one run (A129), or returns
+	// [ErrReleaseSpent] when another run has it.
+	SpendRelease(ctx context.Context, r SpentRelease) error
+
 	RecordArtifacts(ctx context.Context, runID string, refs []protocol.ArtifactRef) error
 	Artifacts(ctx context.Context, runID string) ([]protocol.ArtifactRef, error)
 
@@ -355,6 +364,10 @@ func (NotImplemented) ClearInstallFailure(context.Context, string) error {
 
 func (NotImplemented) InstallFailed(context.Context, string) (InstallFailure, bool, error) {
 	return InstallFailure{}, false, unsupported("InstallFailed")
+}
+
+func (NotImplemented) SpendRelease(context.Context, SpentRelease) error {
+	return unsupported("SpendRelease")
 }
 
 func (NotImplemented) Get(context.Context, string) (Run, error) {

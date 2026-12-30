@@ -73,7 +73,7 @@ func (x *execution) warmCheckout(ctx context.Context, mirror Mirror, normalized,
 	if runner == nil {
 		return nil, nil // gate 13 refuses it, naming the labels
 	}
-	group, ok := x.sharesWarm(runner)
+	group, ok := x.shares(runner, warmWorkspace)
 	if !ok {
 		x.noteSharesNothing(runner, fmt.Sprintf("job %q asks for a warm workspace, and is built in a fresh clone", x.req.Job))
 		return nil, nil

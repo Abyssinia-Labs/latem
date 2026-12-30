@@ -279,6 +279,8 @@ type machineOptions struct {
 	// install_tools (A124).
 	remoteURL    string
 	installTools bool
+	// repoLines are more lines of [repos.app], and tables more tables.
+	repoLines, tables string
 	// mutate adjusts the agent options after the defaults are applied.
 	mutate func(*agent.Options)
 }
@@ -342,7 +344,8 @@ url                        = %q
 allowed_refs               = %s
 require_approval_otherwise = true
 approval_ttl               = %q
-
+%s
+%s
 [[runner]]
 name        = "inv"
 executor    = "native"
@@ -351,7 +354,7 @@ concurrency = 1
 
   [runner.native]
   min_free_gb = 0.001
-`, opts.installTools, opts.queueTTL, remote, repo, opts.allowedRefs, opts.approvalTTL)
+`, opts.installTools, opts.queueTTL, remote, repo, opts.allowedRefs, opts.approvalTTL, opts.repoLines, opts.tables)
 
 	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
