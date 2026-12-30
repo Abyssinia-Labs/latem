@@ -15,6 +15,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/cache"
 	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/rmtree"
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 	"github.com/Abyssinia-Labs/latem/internal/source"
 )
 
@@ -193,13 +194,18 @@ func removeOldCaches(ctx context.Context, out io.Writer) error {
 	}
 
 	if _, statErr := os.Stat(cfg.Paths.Warm); statErr == nil {
+		sizes := map[string]int64{}
+		if kept, err := listWarmWorkspaces(); err == nil {
+			for _, w := range oldWarm(kept) {
+				sizes[w.Path] = dirBytes(w.Path)
+			}
+		}
 		warm, err := source.New(source.Config{MirrorDir: cfg.Paths.Mirrors, WorkDir: cfg.Paths.Work, WarmDir: cfg.Paths.Warm})
 		if err == nil {
 			var removed []source.WarmInfo
 			removed, err = warm.RemoveUnusedWarm()
 			for _, w := range removed {
-				count++
-				printf(out, "removed the warm workspace of %s %s on %s\n", w.Repo, w.Job, w.Runner)
+				gone(w.Path, sizes[w.Path])
 			}
 		}
 		if err != nil {
@@ -209,9 +215,21 @@ func removeOldCaches(ctx context.Context, out io.Writer) error {
 
 	switch {
 	case count > 0:
-		printf(out, "\n%d removed, %s and the warm workspaces' own\n", count, formatBytes(total))
+		printf(out, "\n%d removed, %s\n", count, formatBytes(total))
 	case len(errs) == 0:
 		printf(out, "nothing old here\n")
 	}
 	return errors.Join(errs...)
+}
+
+// oldWarm are the warm workspaces of an earlier latem's.
+func oldWarm(warm []source.WarmInfo) []source.WarmInfo {
+	return slices.DeleteFunc(slices.Clone(warm), func(w source.WarmInfo) bool { return w.For != sharing.Unused })
+}
+
+// printOld says how to delete what no job uses any more, when there is any.
+func printOld(out io.Writer, caches int, warm []source.WarmInfo) {
+	if n := caches + len(oldWarm(warm)); n > 0 {
+		printf(out, "\nkept by an earlier latem and used by no job any more: %d. `latem cache rm --old` deletes them\n", n)
+	}
 }

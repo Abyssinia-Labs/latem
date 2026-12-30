@@ -81,7 +81,7 @@ func TestCacheRmOld_DeletesWhatNoJobUsesAndNothingElse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"no job", "1 of them", "latem cache rm --old"} {
+	for _, want := range []string{"no job", "no job any more: 2.", "latem cache rm --old"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("the listing does not say %q:\n%s", want, stdout)
 		}
@@ -96,7 +96,7 @@ func TestCacheRmOld_DeletesWhatNoJobUsesAndNothingElse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cache rm --old: %v\n%s", err, stdout)
 	}
-	if !strings.Contains(stdout, "3 removed") {
+	if !strings.Contains(stdout, "3 removed, 12 B") {
 		t.Errorf("it does not say how many it removed:\n%s", stdout)
 	}
 	for _, path := range old {

@@ -104,15 +104,19 @@ func (l *Local) Unused(ctx context.Context) ([]Info, error) {
 	all, err := l.List(ctx)
 	var out []Info
 	for _, in := range all {
-		old := in.Name != "" && in.Group.Kind == sharing.Unused
-		if in.ToolCache {
-			old = strings.HasPrefix(in.Source, sharing.ToolCacheVolume+"-")
-		}
-		if old {
+		if in.Unused() {
 			out = append(out, in)
 		}
 	}
 	return out, err
+}
+
+// Unused reports whether it is one of [Local.Unused].
+func (in Info) Unused() bool {
+	if in.ToolCache {
+		return strings.HasPrefix(in.Source, sharing.ToolCacheVolume+"-")
+	}
+	return in.Name != "" && in.Group.Kind == sharing.Unused
 }
 
 // RemoveUnused deletes one of [Local.Unused], whatever its runner is now. A

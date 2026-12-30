@@ -80,6 +80,7 @@ zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
 			if len(infos) == 0 {
 				printf(cmd.OutOrStdout(), "no caches yet — they appear the first time a job declares one\n")
 				printWarmWorkspaces(cmd.OutOrStdout(), warm)
+				printOld(cmd.OutOrStdout(), 0, warm)
 				return nil
 			}
 			sort.Slice(infos, func(i, j int) bool {
@@ -97,18 +98,21 @@ zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
 			var total int64
 			var old int
 			for _, in := range infos {
-				if !in.ToolCache && in.Group.Kind == sharing.Unused {
+				shared := in.Group.String()
+				if in.Unused() {
 					old++
+				} else if in.ToolCache {
+					shared = "-"
 				}
 				if in.SizeBytes > 0 {
 					total += in.SizeBytes
 				}
 				if in.ToolCache {
-					printf(w, "(tool cache)\t-\t-\t%s\t-\t%s\n", formatBytes(in.SizeBytes), in.Source)
+					printf(w, "(tool cache)\t-\t%s\t%s\t-\t%s\n", shared, formatBytes(in.SizeBytes), in.Source)
 					continue
 				}
 				printf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
-					in.Name, in.Runner, in.Group, formatBytes(in.SizeBytes), formatAge(in.LastUsedAt), in.Source)
+					in.Name, in.Runner, shared, formatBytes(in.SizeBytes), formatAge(in.LastUsedAt), in.Source)
 			}
 			// Flushed before the summary, and the summary written to the
 			// underlying writer rather than through the tabwriter. Sent
@@ -120,10 +124,8 @@ zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
 				return err
 			}
 			printf(cmd.OutOrStdout(), "\n%s, %s\n", countCaches(len(infos)), formatBytes(total))
-			if old > 0 {
-				printf(cmd.OutOrStdout(), "%d of them are an earlier latem's, which no job uses any more: `latem cache rm --old` deletes them\n", old)
-			}
 			printWarmWorkspaces(cmd.OutOrStdout(), warm)
+			printOld(cmd.OutOrStdout(), old, warm)
 			return nil
 		},
 	}
