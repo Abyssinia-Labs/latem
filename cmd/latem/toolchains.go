@@ -23,6 +23,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/readiness"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
 	"github.com/Abyssinia-Labs/latem/internal/system"
+	"github.com/Abyssinia-Labs/latem/internal/toolstore"
 	"github.com/Abyssinia-Labs/latem/internal/workflow/ghcmd"
 )
 
@@ -60,6 +61,19 @@ type toolchainDeps struct {
 	// docker asks the daemon the agent's docker runners use, at config.toml's
 	// [docker] host when it is set (A106, A111). Nil asks nothing.
 	docker func(ctx context.Context, configured string) readiness.Docker
+
+	// The rest are for tools by name (A125). base is the PATH a step starts
+	// from and home the account's, each "" for the real one.
+	base, home string
+	// find finds a program in a PATH list, or "".
+	find func(name, list string) string
+	// step runs a script as a job's step would, in a login shell or GitHub's,
+	// with env as all of its environment.
+	step func(ctx context.Context, login bool, env map[string]string, script string) (string, error)
+	// lineTools reports whether this Mac has Apple's Command Line Tools.
+	lineTools func(ctx context.Context) bool
+	// store is where exact versions are kept.
+	store func(config.Paths) toolstore.Store
 }
 
 func realToolchainDeps() toolchainDeps {
@@ -92,6 +106,10 @@ func realToolchainDeps() toolchainDeps {
 		stores:    func(p config.Paths) (secretStores, error) { return newSecretStores(p) },
 		vaultHere: func() bool { return secrets.OpenVaultHere(os.Environ()) },
 		docker:    agentDocker,
+		find:      findIn,
+		step:      runStep,
+		lineTools: haveLineTools,
+		store:     func(p config.Paths) toolstore.Store { return toolstore.Store{Dir: p.Tools} },
 	}
 }
 
@@ -510,35 +528,10 @@ func configureInstall(out io.Writer, cfg *config.Config, r *config.Runner, argv 
 	if len(prepend) == 0 && len(env) == 0 {
 		return false, nil
 	}
-	list := slices.Clone(r.NativePathPrepend())
-	for _, dir := range prepend {
-		if !slices.Contains(list, dir) {
-			list = append(list, dir)
-		}
+	lines, kept, err := wireRunner(cfg, r, prepend, env)
+	for _, k := range kept {
+		printf(out, "    %s is %s for the %s runner already; left as it is\n", k, r.NativeEnv()[k], r.Name)
 	}
-	var lines []string
-	_, err = editConfig(cfg.Paths, func(body string) (string, error) {
-		var err error
-		if len(list) > len(r.NativePathPrepend()) {
-			if body, err = setRunnerKey(body, cfg, r.Name, []string{"native"}, "path_prepend", tomlStringList(list)); err != nil {
-				return "", err
-			}
-			lines = append(lines, "path_prepend = "+tomlStringList(list))
-		}
-		for _, k := range sortedStrings(env) {
-			switch have := r.NativeEnv()[k]; have {
-			case env[k]:
-			case "":
-				if body, err = setRunnerKey(body, cfg, r.Name, []string{"native", "env"}, k, tomlString(env[k])); err != nil {
-					return "", err
-				}
-				lines = append(lines, k+" = "+tomlString(env[k]))
-			default:
-				printf(out, "    %s is %s for the %s runner already; left as it is\n", k, have, r.Name)
-			}
-		}
-		return body, nil
-	})
 	if err != nil || len(lines) == 0 {
 		return false, err
 	}
@@ -547,6 +540,52 @@ func configureInstall(out io.Writer, cfg *config.Config, r *config.Runner, argv 
 		printf(out, "      %s\n", l)
 	}
 	return true, nil
+}
+
+// wireRunner adds prepend to a native runner's path_prepend and env to its
+// env, and returns the lines it wrote. A name the env already sets otherwise
+// is its owner's: left as it is, and returned in kept (A60).
+func wireRunner(cfg *config.Config, r *config.Runner, prepend []string, env map[string]string) (lines, kept []string, err error) {
+	list := slices.Clone(r.NativePathPrepend())
+	for _, dir := range prepend {
+		if !slices.Contains(list, dir) {
+			list = append(list, dir)
+		}
+	}
+	var set []string
+	for _, k := range sortedStrings(env) {
+		switch r.NativeEnv()[k] {
+		case env[k]:
+		case "":
+			set = append(set, k)
+		default:
+			kept = append(kept, k)
+		}
+	}
+	if len(list) == len(r.NativePathPrepend()) && len(set) == 0 {
+		return nil, kept, nil
+	}
+	_, err = editConfig(cfg.Paths, func(body string) (string, error) {
+		lines = nil
+		var err error
+		if len(list) > len(r.NativePathPrepend()) {
+			if body, err = setRunnerKey(body, cfg, r.Name, []string{"native"}, "path_prepend", tomlStringList(list)); err != nil {
+				return "", err
+			}
+			lines = append(lines, "path_prepend = "+tomlStringList(list))
+		}
+		for _, k := range set {
+			if body, err = setRunnerKey(body, cfg, r.Name, []string{"native", "env"}, k, tomlString(env[k])); err != nil {
+				return "", err
+			}
+			lines = append(lines, k+" = "+tomlString(env[k]))
+		}
+		return body, nil
+	})
+	if err != nil {
+		return nil, kept, err
+	}
+	return lines, kept, nil
 }
 
 // vaultCommand is the vault's command on this machine by name, for what latem
