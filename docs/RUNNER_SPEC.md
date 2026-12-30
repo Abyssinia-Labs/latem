@@ -5725,7 +5725,11 @@ is not Python without a developer directory: it opens a window that offers one.
 date, and now and then removes old versions of all of them. Every install latem runs now has
 `HOMEBREW_NO_INSTALL_UPGRADE` and `HOMEBREW_NO_INSTALL_CLEANUP`, beside A60's variables. What it asks for
 can still need a newer version of something it depends on, and Homebrew then upgrades that:
-`fastlane` can move `ruby`. A person typed the command, as they would have typed `brew`.
+`fastlane` can move `ruby`, so A60's sentence that one install "cannot upgrade the JDK or Ruby a
+working build relies on" holds for what is named and not for what that needs. A `brew.env` file of the
+owner's own is read after these variables and wins. Both are left as they are here because a person
+typed the command, as they would have typed `brew`. An install nobody at the machine asked for needs
+more than this, and nothing in this amendment starts one.
 
 **Exact versions.** `rust-1.100.1` is for the repositories on this machine whose files pin that
 version, or the one `--repo` names. No repository pinning it is a refusal that says what they do pin.
