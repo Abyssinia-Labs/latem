@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -239,5 +241,36 @@ func TestEditConfig_ListsAreTheFilesOwn(t *testing.T) {
 	}
 	if got := now.LabelAliases["mine"]; !slices.Equal(got, []string{"linux"}) {
 		t.Errorf("the alias = %q", got)
+	}
+}
+
+// An editor takes no lock. What it saved while a command worked is kept.
+func TestEditConfig_WhatAnEditorSavedMeanwhileStays(t *testing.T) {
+	dir := configDirWith(t, baseConfig)
+	paths := loadConfigIn(t, dir).Paths
+	saved := strings.Replace(baseConfig, `["main"]`, "[\"main\"]\nrelease_environments = [\"production\"]", 1)
+	_, err := editConfig(paths, func(body string) (string, error) {
+		writeConfigFile(t, dir, saved)
+		return setTableKey(body, []string{"actions"}, []string{"actions"}, "allow_unisolated", "true")
+	})
+	if err == nil || !strings.Contains(err.Error(), "config.toml changed meanwhile, run it again") || readConfigFile(t, dir) != saved {
+		t.Errorf("%v\n%s", err, readConfigFile(t, dir))
+	}
+
+	// register and setup write a file that may not be there yet.
+	if err := writeConfigAtomic(paths.File, nil, []byte(baseConfig)); err == nil || readConfigFile(t, dir) != saved {
+		t.Errorf("a new file over one that came meanwhile: %v", err)
+	}
+	if err := os.Remove(paths.File); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeConfigAtomic(paths.File, []byte(saved), []byte(baseConfig)); err == nil {
+		t.Error("it wrote a file that was deleted meanwhile")
+	}
+	if err := writeConfigAtomic(paths.File, nil, []byte(baseConfig)); err != nil || readConfigFile(t, dir) != baseConfig {
+		t.Errorf("a new file: %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".config.toml-*")); len(left) > 0 {
+		t.Errorf("left behind: %q", left)
 	}
 }

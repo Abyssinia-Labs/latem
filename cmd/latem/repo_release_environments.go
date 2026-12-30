@@ -83,11 +83,7 @@ func runRepoReleaseEnvironments(cmd *cobra.Command, arg string, names []string, 
 	if err != nil {
 		return err
 	}
-	key, err := resolveRepoKey(arg)
-	if err != nil {
-		return err
-	}
-	cfg, err := loadConfig()
+	cfg, key, err := loadRepo(arg)
 	if err != nil {
 		return err
 	}
@@ -128,7 +124,7 @@ func runRepoReleaseEnvironments(cmd *cobra.Command, arg string, names []string, 
 	// go onto the one that is there now.
 	table := []string{"repos", key}
 	warning, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
-		cur, err := sameRepository(now, key, slug, named)
+		cur, err := sameRepository(now, key, slug, repo)
 		if err != nil {
 			return "", err
 		}
@@ -188,7 +184,7 @@ func releaseEnvironmentsOff(cmd *cobra.Command, in, out *os.File, cfg *config.Co
 		return err
 	}
 	warning, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
-		if _, err := sameRepository(now, key, slug, true); err != nil {
+		if _, err := sameRepository(now, key, slug, cfg.Repos[key]); err != nil {
 			return "", err
 		}
 		keep = slices.DeleteFunc(slices.Clone(now.ReleaseEnvironmentsOf(slug)), func(n string) bool { return onList(names, n) })
@@ -231,11 +227,12 @@ func releaseEnvironmentsOff(cmd *cobra.Command, in, out *os.File, cfg *config.Co
 }
 
 // sameRepository is the entry key, if it is still the one of the repository
-// slug that the question was about. named is whether it had that name then.
-func sameRepository(now *config.Config, key, slug string, named bool) (*config.Repo, error) {
+// slug that the question was about. was is the entry as it was then, which may
+// have had no name on GitHub yet.
+func sameRepository(now *config.Config, key, slug string, was *config.Repo) (*config.Repo, error) {
 	repo := now.Repos[key]
 	if repo != nil {
-		if is, ok := repo.GitHubRepository(); strings.EqualFold(is, slug) || (!ok && !named) {
+		if is, named := repo.GitHubRepository(); named && strings.EqualFold(is, slug) || sameRepo(repo, was) {
 			return repo, nil
 		}
 	}
@@ -294,11 +291,7 @@ func runCloseCleanups(cmd *cobra.Command, arg string) error {
 	if err != nil {
 		return err
 	}
-	key, err := resolveRepoKey(arg)
-	if err != nil {
-		return err
-	}
-	cfg, err := loadConfig()
+	cfg, key, err := loadRepo(arg)
 	if err != nil {
 		return err
 	}

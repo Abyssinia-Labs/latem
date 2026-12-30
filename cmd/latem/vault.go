@@ -96,7 +96,7 @@ func vaultFormula(brew string) string {
 	// where the two differ, as on Intel macOS and Linux.
 	tap := filepath.Join(filepath.Dir(filepath.Dir(brew)), "Library", "Taps", "abyssinia-labs", "homebrew-tap")
 	for _, f := range []string{filepath.Join(tap, "Formula", "kist.rb"), filepath.Join(tap, "kist.rb")} {
-		if _, err := os.Stat(f); err == nil {
+		if _, err := os.Stat(f); err == nil { //nolint:gosec // whether a file is in Homebrew's own folder
 			return readiness.VaultFormula
 		}
 	}

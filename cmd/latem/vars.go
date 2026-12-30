@@ -126,8 +126,13 @@ func newVarsSetCommand() *cobra.Command {
 			if err := checkControl("vars."+name, []byte(value)); err != nil {
 				return usageErrorf("%v", err)
 			}
-			paths := config.DerivePaths(configDir())
-			warning, err := editConfig(paths, func(body string) (string, error) {
+			cfg, err := loadConfig()
+			if err != nil {
+				return err
+			}
+			paths := cfg.Paths
+			warning, err := editRepo(cfg, scope.repo, func(body, key string) (string, error) {
+				sc.repo = key
 				return setTableKey(body, varsTable(sc), []string{"repos", sc.repo}, name, tomlString(value))
 			})
 			if err != nil {
@@ -259,9 +264,14 @@ func newVarsRmCommand() *cobra.Command {
 			if err := checkVarName(name); err != nil {
 				return err
 			}
-			paths := config.DerivePaths(configDir())
+			cfg, err := loadConfig()
+			if err != nil {
+				return err
+			}
+			paths := cfg.Paths
 			found := false
-			warning, err := editConfig(paths, func(body string) (string, error) {
+			warning, err := editRepo(cfg, scope.repo, func(body, key string) (string, error) {
+				sc.repo = key
 				updated, ok, err := removeTableKey(body, varsTable(sc), name)
 				found = ok
 				return updated, err

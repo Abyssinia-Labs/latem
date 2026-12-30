@@ -588,6 +588,9 @@ func applyChange(body string, cfg *config.Config, c readiness.Change, slots int)
 		}
 		return setTableKey(body, actions, actions, "allowed", tomlStringList(allowed))
 	case readiness.ChangeLabelAlias:
+		if has, ok := cfg.LabelAliases[c.Key]; ok && !slices.Equal(has, c.Labels) {
+			return "", fmt.Errorf("config.toml has a label alias for %s already: %s", c.Key, tomlStringList(has))
+		}
 		aliases := []string{"label_aliases"}
 		return setTableKey(body, aliases, aliases, c.Key, tomlStringList(c.Labels))
 	case readiness.ChangeVault:

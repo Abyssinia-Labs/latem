@@ -110,10 +110,24 @@ func runReleaseKeySet(cmd *cobra.Command, origin string) error {
 
 	printf(out, "\n  fingerprint  %s\n  signs on     %s\n", key.Fingerprint(), key.Origin())
 	next := config.ReleaseKey{PublicKey: text, Origin: origin}
+	paths := config.DerivePaths(configDir())
+	// What this says of the pinned key, and what was answered to it, is about
+	// the one that was there when it asked.
+	edit := func(change func(body string) string) (warning string, err error) {
+		return editConfigNow(paths, func(body string, now *config.Config) (string, error) {
+			if now.ReleaseKey != cfg.ReleaseKey {
+				return "", errors.New("nothing was pinned: the pinned passkey changed while this asked. Type this again")
+			}
+			return change(body), nil
+		})
+	}
 	switch was := cfg.ReleaseKey; {
 	case was == next:
+		if _, err := edit(func(body string) string { return body }); err != nil {
+			return err
+		}
 		printf(w, "it is pinned already; nothing was changed\n")
-		return applyReleaseKey(w, config.DerivePaths(configDir()))
+		return applyReleaseKey(w, paths)
 	case was != (config.ReleaseKey{}):
 		printf(out, "  replaces     %s, on %s\n", was.Fingerprint(), was.Origin)
 	}
@@ -132,15 +146,11 @@ func runReleaseKeySet(cmd *cobra.Command, origin string) error {
 		return errors.New("nothing was pinned: that is not how this key's fingerprint begins")
 	}
 
-	paths := config.DerivePaths(configDir())
-	warning, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
-		if now.ReleaseKey != cfg.ReleaseKey {
-			return "", errors.New("nothing was pinned: the pinned passkey changed while this asked. Type this again")
-		}
+	warning, err := edit(func(body string) string {
 		body, _ = removeTables(body, []string{"release_key"})
 		return insertAfter(body, []string{"machine"}, tomlHeader("release_key")+"\n"+
 			"public_key = "+tomlString(next.PublicKey)+"\n"+
-			"origin     = "+tomlString(next.Origin)+"\n"), nil
+			"origin     = "+tomlString(next.Origin)+"\n")
 	})
 	if err != nil {
 		return err

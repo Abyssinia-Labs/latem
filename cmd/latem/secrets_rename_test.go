@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -186,6 +187,53 @@ func TestSecretsRename_AFailureHalfwayNamesWhatFinishesIt(t *testing.T) {
 			body, _ := os.ReadFile(env)
 			if ran == 0 || string(body) != to+"="+oldValue+"\n" || len(kc.items) != 1 || kc.items[to] != oldValue {
 				t.Errorf("after the %d commands of\n%v\nthe stores have %q and %v", ran, err, body, kc.items)
+			}
+		})
+	}
+}
+
+// A new name that something else stored between the look and the rename is
+// somebody's value, and so is the old one: neither is said to be removed.
+func TestSecretsRename_ANameTakenMeanwhileIsNobodysToRemove(t *testing.T) {
+	const from, to, theirs = "app__MY__KEY", "latem___app__MY_0_0KEY", "another-value"
+	for name, tc := range map[string]struct {
+		keychain bool // where it is taken, or else in the file
+		says     string
+		items    map[string]string
+		env      string
+	}{
+		"in the Keychain": {true, "the Keychain has both: this value as " + from + ", and as " + to,
+			map[string]string{from: oldValue, to: theirs}, from + "=" + oldValue + "\n"},
+		"in the file": {false, "the secrets.env has both: this value as " + from + ", and as " + to,
+			map[string]string{to: oldValue}, from + "=" + oldValue + "\n" + to + "=" + theirs + "\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := configDirWith(t, secretsConfig)
+			kc := &memoryKeychain{items: map[string]string{from: oldValue}}
+			env := writeSecretsEnv(t, dir, from+"="+oldValue+"\n")
+			taken := true
+			err := fmt.Errorf("an item for %s: %w", to, secrets.ErrTaken)
+			prev := newSecretStores
+			newSecretStores = func(p config.Paths) (secretStores, error) {
+				s := secretStores{file: secrets.NewFileStore(p.SecretsEnv), keychain: kc}
+				if tc.keychain {
+					s.keychain = failing{kc, &taken, err, func() { kc.items[to] = theirs }}
+				} else {
+					s.file = failing{s.file, &taken, err, func() { writeSecretsEnv(t, dir, tc.env) }}
+				}
+				return s, nil
+			}
+			t.Cleanup(func() { newSecretStores = prev })
+
+			_, got := latemIn(t, dir, "", "secrets", "rename", "--stored", from, "--repo", "app", "MY__KEY")
+			if got == nil || !strings.Contains(got.Error(), tc.says) || !strings.Contains(got.Error(), "No value was removed") {
+				t.Fatalf("got %v", got)
+			}
+			if strings.Contains(got.Error(), "latem secrets") || strings.Contains(got.Error(), oldValue) || strings.Contains(got.Error(), theirs) {
+				t.Errorf("it gives a command, or a value:\n%v", got)
+			}
+			if body, _ := os.ReadFile(env); string(body) != tc.env || !maps.Equal(kc.items, tc.items) {
+				t.Errorf("the stores have %q and %v", body, kc.items)
 			}
 		})
 	}

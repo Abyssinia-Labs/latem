@@ -450,10 +450,17 @@ func carryDockerHost(sys *system.System, w io.Writer, dryRun bool) error {
 	}
 	paths := config.DerivePaths(configDir())
 	docker := []string{"docker"}
-	if _, err := editConfig(paths, func(body string) (string, error) {
+	theirs := false
+	if _, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
+		if theirs = now.Docker.Host != ""; theirs {
+			return body, nil
+		}
 		return setTableKey(body, docker, docker, "host", tomlString(host))
 	}); err != nil {
 		return fmt.Errorf("carrying DOCKER_HOST=%s from the installed definition to config.toml: %w", host, err)
+	}
+	if theirs {
+		return nil
 	}
 	printf(w, "carried DOCKER_HOST from the installed definition to %s: [docker] host = %s\n\n", paths.File, tomlString(host))
 	return nil

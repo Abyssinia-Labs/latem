@@ -753,8 +753,8 @@ func giveRepoTool(cfg *config.Config, key string, c tools.Choice) (string, error
 	line := ""
 	_, err := editConfigNow(cfg.Paths, func(body string, now *config.Config) (string, error) {
 		repo := now.Repos[key]
-		if repo == nil {
-			return "", fmt.Errorf("repos.%s is not in %s any more", key, cfg.Paths.File)
+		if !sameRepo(repo, cfg.Repos[key]) {
+			return "", fmt.Errorf("repos.%s was given to another repository or removed meanwhile", key)
 		}
 		var list []string
 		for _, have := range repo.Tools {

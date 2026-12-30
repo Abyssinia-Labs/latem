@@ -458,7 +458,8 @@ func singleLineValue(line string) bool {
 // warning.
 //
 // No other latem command writes the file from the read to the write, so edit
-// must not ask, measure or fetch anything.
+// must not ask, measure or fetch anything. What an editor saved in between is
+// kept, and this edit refused.
 func editConfig(paths config.Paths, edit func(body string) (string, error)) (warning string, err error) {
 	if _, err := os.Stat(paths.File); os.IsNotExist(err) {
 		return "", fmt.Errorf("there is no %s yet; `latem setup` writes one", paths.File)
@@ -481,6 +482,28 @@ func editConfigNow(paths config.Paths, edit func(body string, now *config.Config
 			return "", fmt.Errorf("%s does not load, so it was left as it was: %w", paths.File, err)
 		}
 		return edit(body, now)
+	})
+}
+
+// editRepo is [editConfigNow] for an edit of the entry that arg names, by its
+// key or by the repository's name. The entry is found in the config that is
+// edited, and has to be the repository that arg named in before, the config as
+// the command began.
+func editRepo(before *config.Config, arg string, edit func(body, key string) (string, error)) (warning string, err error) {
+	key, err := repoKeyIn(before, arg)
+	if err != nil {
+		return "", err
+	}
+	was := before.Repos[key]
+	return editConfigNow(before.Paths, func(body string, now *config.Config) (string, error) {
+		key, err := repoKeyIn(now, arg)
+		if err != nil {
+			return "", err
+		}
+		if !sameRepo(now.Repos[key], was) {
+			return "", fmt.Errorf("nothing was written: repos.%s was given to another repository meanwhile, run it again", key)
+		}
+		return edit(body, key)
 	})
 }
 
@@ -517,7 +540,7 @@ func editConfigLocked(paths config.Paths, edit func(body string) (string, error)
 	default:
 		warning = fmt.Sprintf("%s still does not load, and this did not change that:\n  %v", paths.File, loadsAfter)
 	}
-	if err := writeFileAtomic(paths.File, []byte(updated), 0o600); err != nil {
+	if err := writeConfigAtomic(paths.File, original, []byte(updated)); err != nil {
 		return "", err
 	}
 	return warning, nil

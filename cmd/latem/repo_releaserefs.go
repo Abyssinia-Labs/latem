@@ -63,11 +63,7 @@ func runRepoReleaseRefs(cmd *cobra.Command, arg string, patterns []string) error
 	if err != nil {
 		return err
 	}
-	key, err := resolveRepoKey(arg)
-	if err != nil {
-		return err
-	}
-	cfg, err := loadConfig()
+	cfg, key, err := loadRepo(arg)
 	if err != nil {
 		return err
 	}

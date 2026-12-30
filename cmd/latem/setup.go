@@ -701,7 +701,7 @@ func writeSetupConfig(paths config.Paths, f setupFlags, goos string, docker bool
 		if _, err := os.Stat(paths.File); err == nil {
 			return fmt.Errorf("%s was written while setup looked at this machine, and was left as it is; run `latem setup` again", paths.File)
 		}
-		return writeFileAtomic(paths.File, []byte(body), 0o600)
+		return writeConfigAtomic(paths.File, nil, []byte(body))
 	})
 }
 

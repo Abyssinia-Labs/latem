@@ -375,16 +375,16 @@ repository has neither until a person says so.`,
 		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
-			paths := config.DerivePaths(configDir())
-			key, err := resolveRepoKey(args[0])
+			cfg, err := loadConfig()
 			if err != nil {
 				return err
 			}
-			removed := 0
-			warning, err := editConfig(paths, func(body string) (string, error) {
-				var updated string
-				updated, removed = removeTables(body, []string{"repos", key})
-				return updated, nil
+			paths := cfg.Paths
+			key, removed := "", 0
+			warning, err := editRepo(cfg, args[0], func(body, of string) (string, error) {
+				key = of
+				body, removed = removeTables(body, []string{"repos", key})
+				return body, nil
 			})
 			if err != nil {
 				return err
@@ -404,13 +404,39 @@ repository has neither until a person says so.`,
 	}
 }
 
-// resolveRepoKey finds the config key an argument names: a key as written, or
-// the owner/name of a repository the config allows.
+// resolveRepoKey is [repoKeyIn] of the config as it is now.
 func resolveRepoKey(arg string) (string, error) {
+	_, key, err := loadRepo(arg)
+	return key, err
+}
+
+// loadRepo is the config and the key in it that arg names.
+func loadRepo(arg string) (*config.Config, string, error) {
 	cfg, err := loadConfig()
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
+	key, err := repoKeyIn(cfg, arg)
+	return cfg, key, err
+}
+
+// sameRepo reports whether two entries, each from a config of another moment,
+// are one repository: by its name on GitHub, or by the URL when neither has one.
+func sameRepo(a, b *config.Repo) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	of, onGitHub := a.GitHubRepository()
+	other, too := b.GitHubRepository()
+	if onGitHub || too {
+		return onGitHub && too && strings.EqualFold(of, other)
+	}
+	return a.URL == b.URL
+}
+
+// repoKeyIn finds the key of cfg that an argument names: a key as written, or
+// the owner/name of a repository the config allows.
+func repoKeyIn(cfg *config.Config, arg string) (string, error) {
 	if _, ok := cfg.Repos[arg]; ok {
 		return arg, nil
 	}

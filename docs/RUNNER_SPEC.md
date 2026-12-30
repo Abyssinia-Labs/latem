@@ -6930,7 +6930,8 @@ of its repository isn't ready either.
   one is then asked whether it can take the new one: a name that secrets.env has twice, a file that would be too large or
   can't be replaced, a value that can't be read or doesn't fit. Nothing changes until all of them can.
 - When a write fails after that, the message says for each store which of the two names it has, and gives the commands that
-  finish it, with `--store`.
+  finish it, with `--store`. When something else stored a value under the new name meanwhile, it says that both are there
+  and gives no command: which of the two is the right one is for a person to find out.
 - No command writes a secrets.env over the 1 MiB that is read of one. The one that was there stays.
 
 It prints names and never the value. A name whose exact form is over 128 bytes has none, and every message says that it
@@ -6959,7 +6960,7 @@ environment's. `run`, `secrets`, `agent`, `repovars` are packages under `interna
 | `latem run NAME`, and the control plane's run of a job by its name | as the job of `.latem/jobs.yaml` that it is | `run` `TestAJobsYAMLJobReadsNoRepositorysOrEnvironmentsSecret` |
 | `latem store check`, by a repository and `--env` | every store, by A50's scopes, files too | `cmd/latem` `TestStoreCheck_SecretsAreLookedUpAsARunLooksThemUp`, `TestStoreCheck_FindsAFileAndNamesARefusal` |
 | `latem doctor --secrets` | each stored name as it is stored, to say whether it answers; no job gets one that way | `cmd/latem` `TestDoctorSecrets_AnUnclearNameIsNotSaidToResolve` |
-| `latem doctor --secrets`, the App Store Connect key | every flat store, the machine's own. Where that is a part of the set, whether the jobs of one repository and one environment get all three | `cmd/latem` `TestDoctorCredentials_ASetThatARepositoryCompletes`, `TestDoctorCredentials_ASetIsOneJobs` |
+| `latem doctor --secrets`, the App Store Connect key | every flat store, the machine's own. Where that is a part of the set, whether the jobs of one repository and one environment get all three, each with a value in it; one that comes back empty is named | `cmd/latem` `TestDoctorCredentials_ASetThatARepositoryCompletes`, `TestDoctorCredentials_ASetIsOneJobs`, `TestDoctorCredentials_AnEmptyValueIsNoPartOfASet` |
 | A plan's `vars` (A52, A96) | as `${{ vars.NAME }}` | `agent` `TestAgent_PlansWithTheVaultsVariablesAndRefusesWhenItIsDown` |
 | The heartbeat's `vars` (A68) | as `${{ vars.NAME }}`, sent as digests | `agent` `TestHeartbeatVars_AreTheVaultsOverConfigs` |
 | `latem secrets copy` | secrets.env and the Keychain, exactly one scope | `cmd/latem` `TestSecretsCopy_StopsAtANameWithTwoReadings` |
@@ -7050,8 +7051,11 @@ list it had. `--off` takes a line that would be empty out of the file.
 What it writes is its own names, put on or taken off the list that is in the file at that moment: what another command
 changed while it asked stays. An entry that has been removed or given to another repository meanwhile is refused, and
 nothing is written. Every command that changes config.toml reads it, changes it and writes it under one lock across
-processes, `config.lock` in the config directory, and goes by the lists it finds there. Where a yes was about the whole of
-what was shown, in `latem repo release-refs` and `latem release-key set`, it is refused when the file has something else.
+processes, `config.lock` in the config directory, and goes by what it finds there: the lists, whether something is there
+already, and which entry is the repository that was named. An entry is the same one while its name on GitHub is, or its URL
+where it has none. Where a yes was about the whole of what was shown, in `latem repo release-refs` and
+`latem release-key set`, it is refused when the file has something else. An editor takes no lock, so right before the file
+is replaced it is compared with what was read. When it changed, nothing is written, and the command says to run it again.
 
 `latem workflows check` asks of a job that names a listed environment what a run asks of a released one
 (`release.JobFacts`). One that no release can cover, such as a leg of a matrix, fails the check with the reason. One that

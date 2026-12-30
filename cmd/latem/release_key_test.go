@@ -87,6 +87,19 @@ func TestReleaseKey_ReplacesOnlyTheOneItShowed(t *testing.T) {
 	}
 }
 
+// It says that the key is pinned only of the file as it is once the key was
+// given.
+func TestReleaseKey_IsNotPinnedAlreadyOnceItWasRemoved(t *testing.T) {
+	key := releasetest.New(t).PublicKey()
+	dir := configDirWith(t, baseConfig+"\n[release_key]\npublic_key = \""+key+"\"\norigin = \""+release.DefaultOrigin+"\"\n")
+	noAgentRunning(t)
+	s := terminalSession{prompt: askedForKey, answer: key, meanwhile: func() { writeConfigFile(t, dir, baseConfig) }}
+	_, stderr, err := atTerminal(t, s, "release-key", "set", "--config-dir", dir)
+	if err == nil || !strings.Contains(err.Error(), "nothing was pinned") || strings.Contains(stderr, "pinned already") || readConfigFile(t, dir) != baseConfig {
+		t.Errorf("%v\n%s", err, stderr)
+	}
+}
+
 func TestReleaseKey_PinsNothingUnlessThePersonTypedHowItBegins(t *testing.T) {
 	dir := configDirWith(t, baseConfig)
 	noAgentRunning(t)

@@ -322,3 +322,27 @@ func TestReleaseEnvironments_WritesNothingForARepositoryNobodyWasAskedAbout(t *t
 		}
 	}
 }
+
+// Without a name on GitHub an entry is known by its URL alone.
+func TestReleaseEnvironments_AnUnnamedEntryIsItsURL(t *testing.T) {
+	body := strings.Replace(baseConfig, "https://github.com/me/app.git", "/srv/git/app.git", 1)
+	for name, c := range map[string]struct {
+		during string
+		writes bool
+	}{
+		"another repository":        {strings.Replace(body, "/srv/git/app.git", "/srv/git/other.git", 1), false},
+		"the name that was typed":   {strings.Replace(body, "/srv/git/app.git\"", "/srv/git/app.git\"\ngithub = \"me/app\"", 1), true},
+		"another name than typed":   {strings.Replace(body, "/srv/git/app.git\"", "/srv/git/app.git\"\ngithub = \"me/other\"", 1), false},
+		"the same with another ref": {strings.Replace(body, `["main"]`, `["main", "next"]`, 1), true},
+	} {
+		dir := configDirWith(t, body)
+		noAgentRunning(t)
+		s := terminalSession{prompt: "owner/name: ", answer: "me/app", later: []terminalAnswer{{askedToWrite, "y"}},
+			meanwhile: func() { writeConfigFile(t, dir, c.during) }}
+		_, _, err := releaseEnvironments(t, s, dir, "app", "production")
+		if c.writes && (err != nil || !loadConfigIn(t, dir).NeedsRelease("me/app", "production")) ||
+			!c.writes && (err == nil || !strings.Contains(err.Error(), "nothing was written") || readConfigFile(t, dir) != c.during) {
+			t.Errorf("%s: %v\n%s", name, err, readConfigFile(t, dir))
+		}
+	}
+}

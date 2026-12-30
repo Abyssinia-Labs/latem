@@ -166,6 +166,7 @@ func TestDoctorCredentials_ASetThatARepositoryCompletes(t *testing.T) {
 	kc := fakeStores(t, true)
 	d.stores = newSecretStores
 	kc.items["app__"+appstore.SecretIssuerID] = "x"
+	values["app__"+appstore.SecretIssuerID] = "x"
 	got := d.checkCredentials(t.Context())
 	if len(got) != 1 || got[0].Level != levelWarn || !strings.Contains(strings.Join(got[0].Fix, " "), "latem store check --repo app") {
 		t.Errorf("%+v", got)
@@ -204,10 +205,47 @@ func TestDoctorCredentials_ASetIsOneJobs(t *testing.T) {
 			d.stores = newSecretStores
 			kc.items[id] = "x"
 			for _, stored := range tc.stored {
-				kc.items[stored] = "x"
+				kc.items[stored], values[stored] = "x", "x"
 			}
 			got := d.checkCredentials(t.Context())
 			if len(got) != 1 || got[0].Level != tc.level || !strings.Contains(strings.Join(got[0].Fix, " "), tc.fix) {
+				t.Errorf("%+v", got)
+			}
+		})
+	}
+}
+
+// A command in [secrets.commands] is listed whatever it prints, so a job gets
+// the set only if each value of it is there.
+func TestDoctorCredentials_AnEmptyValueIsNoPartOfASet(t *testing.T) {
+	_, p8 := testKey(t)
+	const issuer = "app__" + appstore.SecretIssuerID
+	for name, tc := range map[string]struct {
+		value string
+		err   error
+		level level
+		says  string
+	}{
+		"a value":  {value: "x", level: levelWarn, says: "gets all three"},
+		"empty":    {level: levelFail, says: "for a job of repo app, " + appstore.SecretIssuerID + " came back empty"},
+		"an error": {err: errors.New("the command failed"), level: levelFail, says: "for a job of repo app, " + appstore.SecretIssuerID + " could not be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			values := fullSet(p8)
+			delete(values, appstore.SecretIssuerID)
+			values[issuer] = tc.value
+			fake := &fakeSecrets{values: values}
+			if tc.err != nil {
+				fake.errs = map[string]error{issuer: tc.err}
+			}
+			d := appStoreDoctor(t, nil, nil)
+			d.newSecrets = fake.factory()
+			d.cfg.Secrets.Commands = map[string]string{issuer: "op read op://ci/issuer"}
+			fakeStores(t, true)
+			d.stores = newSecretStores
+			got := d.checkCredentials(t.Context())
+			if len(got) != 1 || got[0].Level != tc.level || !strings.Contains(got[0].Detail, tc.says) ||
+				tc.level == levelFail && strings.Contains(got[0].Detail, "all three") {
 				t.Errorf("%+v", got)
 			}
 		})

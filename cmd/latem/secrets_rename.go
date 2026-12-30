@@ -122,7 +122,7 @@ func renameLocked(cmd *cobra.Command, cfg *config.Config, targets []secrets.Stor
 	slices.Reverse(holders)
 	for _, s := range holders {
 		if err := s.Rename(ctx, from, to); err != nil {
-			return fmt.Errorf("the %s: renaming %s: %w\n%s", storeWord(s), from, err, afterHalfARename(ctx, holders, from, l, err))
+			return fmt.Errorf("the %s: renaming %s: %w\n%s", storeWord(s), from, err, afterHalfARename(ctx, holders, s, from, l, err))
 		}
 		printf(out, "renamed in the %s: %s\n  is now %s\n", storeWord(s), from, to)
 	}
@@ -130,11 +130,13 @@ func renameLocked(cmd *cobra.Command, cfg *config.Config, targets []secrets.Stor
 }
 
 // afterHalfARename is what each of stores has once renaming from failed with
-// err in one of them, and the commands that finish it.
-func afterHalfARename(ctx context.Context, stores []secrets.Store, from string, l secrets.Lookup, err error) string {
+// err in the one that is failed, and the commands that finish it. There are
+// none when the new name was taken meanwhile: which of the two values is the
+// right one is for a person to find out, and neither is to be removed until then.
+func afterHalfARename(ctx context.Context, stores []secrets.Store, failed secrets.Store, from string, l secrets.Lookup, err error) string {
 	to := l.String()
 	var has, finish []string
-	changed := false
+	changed, both := false, false
 	for _, s := range stores {
 		rename := strings.Replace(secrets.RenameCommand(from, l), "rename ", "rename --store "+s.Name()+" ", 1)
 		names, nerr := s.Names(ctx)
@@ -144,6 +146,9 @@ func afterHalfARename(ctx context.Context, stores []secrets.Store, from string, 
 		case nerr != nil:
 			has = append(has, fmt.Sprintf("the %s can't be read now (%v)", storeWord(s), nerr))
 			finish = append(finish, "  latem secrets list   # which of the two names it has", "  "+rename+"   # if it is the old one")
+		case isOld && isNew && errors.Is(err, secrets.ErrTaken) && s.Name() == failed.Name():
+			both = true
+			has = append(has, fmt.Sprintf("the %s has both: this value as %s, and as %s one that something else stored meanwhile", storeWord(s), from, to))
 		case isOld && isNew && errors.Is(err, secrets.ErrOldStays):
 			has = append(has, fmt.Sprintf("the %s has it as %s, and still as %s too", storeWord(s), to, from))
 			finish = append(finish, rmStored([]secrets.Store{s}, from))
@@ -162,6 +167,9 @@ func afterHalfARename(ctx context.Context, stores []secrets.Store, from string, 
 		return "Nothing was changed in any store."
 	}
 	out := "Now " + strings.Join(has, ", and ") + "."
+	if both {
+		return out + " No value was removed. Find out which of the two the jobs need before you change either."
+	}
 	if len(finish) > 0 {
 		out += " Once the cause is mended, this finishes it:\n" + strings.Join(finish, "\n")
 	}
