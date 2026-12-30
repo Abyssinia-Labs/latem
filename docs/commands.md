@@ -71,7 +71,7 @@ Exit codes are contract:
 | `1` | failure — a check failed, a run failed, an operation did not complete |
 | `2` | usage — an unknown flag, a missing argument, an unknown subcommand |
 | `3` | no agent is listening (`E_AGENT_DOWN`) |
-| `4` | a person has to act: `latem approve` with no terminal on stdin or stdout, or `latem setup apply` naming something that is a person's to do |
+| `4` | a person has to act: `latem approve` with no terminal on stdin or stdout, or `latem setup apply` naming something that is a person's to do, `install-tools` with no terminal among it |
 
 Three is the interesting one. A `latem run` finding no agent to wait for is
 not the same event as a build that failed, and a script has to be able to tell
@@ -198,6 +198,39 @@ The same names go to `latem setup --tools node,go,jdk-17`, for a new machine
 A few names, such as `go` and `xcodegen`, are also ids of items in `latem setup
 --json`. The tool is meant, which closes the item too; with `--kind` it is the
 item (RUNNER_SPEC A125).
+
+## `latem setup apply install-tools`: let latem.dev install tools here
+
+Off unless you turn it on. With it on, latem.dev can ask this machine to install
+tools by the names above, and nothing else: it sends no command, no package and
+no download address.
+
+```console
+$ latem setup apply install-tools
+May latem.dev install tools on this machine?
+…
+  it writes [agent] install_tools = true
+Write this to config.toml? [y/N]
+```
+
+It asks only at a terminal, and exits `4` anywhere else. The first `latem setup`
+on a machine asks too. `latem setup apply install-tools --off` turns it off from
+anywhere, and a setup that is running stops after the tool it is on. No restart is
+needed: the agent reads the file before every install.
+
+An install that latem.dev asks for is stricter than one you type:
+
+- It never changes the version of a tool you installed or of one on latem's list.
+  Homebrew refuses, and the log says what would have moved and what to type if you
+  want it. A library that the new tool needs may be upgraded, and the log names it.
+- It never writes config.toml. A keg-only JDK or Ruby is installed, and the log
+  gives the `latem setup apply` line that puts it on every job's PATH.
+- Its installer has none of the agent's environment, so no secret.
+- One setup runs at a time, and 20 installs start in 24 hours.
+- Whatever needs `sudo`, a licence or Xcode stays yours.
+
+It is a run like any other: `latem list` shows it, and `latem logs <id>` and
+`latem cancel <id>` work on it. RUNNER_SPEC A124 has the threat model.
 
 ## `latem setup apply`: closing what is in the way, from a shell
 
