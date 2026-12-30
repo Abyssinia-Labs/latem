@@ -33,31 +33,23 @@ func (d *DB) SpendRelease(ctx context.Context, r SpentRelease) error {
 	if r.ApprovalID == "" || r.RunID == "" {
 		return errors.New("store: SpendRelease: a release needs its id and its run's")
 	}
-	err := d.tx(ctx, func(t *sql.Tx) error {
+	return d.durableTx(ctx, func(t *sql.Tx) error {
 		var by string
 		err := t.QueryRowContext(ctx, `SELECT run_id FROM releases WHERE approval_id = ?`, r.ApprovalID).Scan(&by)
 		switch {
 		case err == nil && by == r.RunID:
-			return nil
+			// Written again below, so that this commit syncs it too: the
+			// process may have died between the first one's write and its sync.
 		case err == nil:
 			return fmt.Errorf("%w: run %s used it", ErrReleaseSpent, by)
 		case !errors.Is(err, sql.ErrNoRows):
 			return fmt.Errorf("store: SpendRelease: %w", err)
 		}
-		if _, err := t.ExecContext(ctx, `INSERT INTO releases
+		if _, err := t.ExecContext(ctx, `INSERT OR REPLACE INTO releases
 			(approval_id, run_id, repo, sha, environment, spent_at) VALUES (?,?,?,?,?,?)`,
 			r.ApprovalID, r.RunID, r.Repo, r.SHA, r.Environment, toUnix(r.At)); err != nil {
 			return fmt.Errorf("store: SpendRelease: %w", err)
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	// A commit alone survives this process and not a power cut: the database
-	// syncs its log only at a checkpoint ([Open]). So this asks for one.
-	if _, err := d.db.ExecContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`); err != nil {
-		return fmt.Errorf("store: SpendRelease: %w", err)
-	}
-	return nil
 }

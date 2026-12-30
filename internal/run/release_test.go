@@ -2,8 +2,10 @@ package run
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -258,4 +260,22 @@ jobs:
 			t.Errorf("%s: the tool cache is %q, its own %v", ref, spec.ToolCache, spec.OwnToolCache)
 		}
 	}
+}
+
+// A release that this machine can't write down as used could be used twice, so
+// the job ends there, before a secret is read.
+func TestRelease_ReadsNoSecretWhenItsUseCannotBeWrittenDown(t *testing.T) {
+	h := newReleaseHarness(t, "docker")
+	o := h.build()
+	raw, err := sql.Open("sqlite", filepath.Join(h.dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.ExecContext(t.Context(), "CREATE TRIGGER full BEFORE INSERT ON releases BEGIN SELECT RAISE(ABORT, 'the disk is full'); END"); err != nil {
+		t.Fatal(err)
+	}
+	req := h.deploy("run1")
+	req.Release = h.passkey.Release(h.intentFor(shipWorkflow).Text())
+	refused(t, h, h.start(o, req, shipWorkflow), "could not write down that it is used")
 }
