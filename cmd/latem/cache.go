@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"text/tabwriter"
 	"time"
@@ -34,10 +35,10 @@ Caches are scoped per runner, never shared between runners, because two runs
 writing one ~/.gradle corrupt each other in ways that surface as intermittent
 build failures nobody attributes to caching (§14.3).
 
-On one runner, the jobs of branches and tags share theirs. On a docker runner, a
-repository's pull requests have caches of their own, and so do its runs from
-changed files. On a native one a pull request's job uses no cache that another
-job left (RUNNER_SPEC A130).`,
+On one docker runner, the jobs of branches and tags share theirs. A repository's
+pull requests have caches of their own, and so do its runs from changed files.
+On a native runner every job shares one set, a pull request's too once it is
+approved: such a job can reach all that the agent's user can (RUNNER_SPEC A130).`,
 		Args: noArgs,
 		RunE: func(c *cobra.Command, _ []string) error { return c.Help() },
 	}
@@ -54,9 +55,12 @@ func newCacheLsCommand() *cobra.Command {
 
   NAME    RUNNER    SHARED BY    SIZE    LAST USED    SOURCE
 
-SHARED BY is whose jobs mount it. "no job" is a cache an earlier latem made for
-every job on a docker runner. Nothing mounts it any more: ` + "`latem cache rm --old`" + `
-deletes them all.
+SHARED BY is whose jobs use it. "no job" is a cache that none can use any more:
+an earlier latem made it for every job on a docker runner, or its runner is not
+in config.toml now. ` + "`latem cache rm --old`" + ` deletes them all.
+
+Docker volumes are listed on a machine without a docker runner too, when its
+engine answers. When it doesn't, the listing says that they were not looked at.
 
 SIZE reads "unknown" for a volume whose driver cannot report one. That is not
 zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
@@ -67,7 +71,7 @@ zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
 			if err != nil {
 				return err
 			}
-			mgr, closeFn, err := openCacheManager()
+			mgr, closeFn, unseen, err := openCacheInventory(cmd.Context(), cfg)
 			if err != nil {
 				return err
 			}
@@ -83,14 +87,19 @@ zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
 			}
 			old := 0
 			for _, w := range warm {
-				if isOldWarm(cfg, w) {
+				if _, unused := warmUsers(cfg, w); unused {
 					old++
 				}
 			}
 			if len(infos) == 0 {
-				printf(cmd.OutOrStdout(), "no caches yet — they appear the first time a job declares one\n")
+				if unseen == "" {
+					printf(cmd.OutOrStdout(), "no caches yet — they appear the first time a job declares one\n")
+				} else {
+					printf(cmd.OutOrStdout(), "no caches among the files here — they appear the first time a job declares one\n")
+				}
 				printWarmWorkspaces(cmd.OutOrStdout(), cfg, warm)
 				printOld(cmd.OutOrStdout(), old)
+				printUnseen(cmd.OutOrStdout(), unseen)
 				return nil
 			}
 			sort.Slice(infos, func(i, j int) bool {
@@ -107,11 +116,9 @@ zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
 			printf(w, "NAME\tRUNNER\tSHARED BY\tSIZE\tLAST USED\tSOURCE\n")
 			var total int64
 			for _, in := range infos {
-				shared := in.Group.String()
+				shared := cacheUsers(cfg, in)
 				if in.Unused() {
 					old++
-				} else if in.ToolCache {
-					shared = "-"
 				}
 				if in.SizeBytes > 0 {
 					total += in.SizeBytes
@@ -135,6 +142,7 @@ zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
 			printf(cmd.OutOrStdout(), "\n%s, %s\n", countCaches(len(infos)), formatBytes(total))
 			printWarmWorkspaces(cmd.OutOrStdout(), cfg, warm)
 			printOld(cmd.OutOrStdout(), old)
+			printUnseen(cmd.OutOrStdout(), unseen)
 			return nil
 		},
 	}
@@ -174,8 +182,9 @@ func printWarmWorkspaces(out io.Writer, cfg *config.Config, warm []source.WarmIn
 		if in.InUse {
 			used = "in use"
 		}
+		users, _ := warmUsers(cfg, in)
 		printf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%.12s\n", in.Repo, in.Job, in.Runner,
-			warmGroup(cfg, in), formatBytes(size), used, in.SHA)
+			users, formatBytes(size), used, in.SHA)
 	}
 	_ = w.Flush()
 	printf(out, "\n%d warm, %s\n", len(warm), formatBytes(total))
@@ -334,27 +343,28 @@ func openCacheManager() (*cache.Local, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if !hasDockerRunner(cfg) {
+		return newCacheManager(cfg, nil, func() {})
+	}
+	// A daemon that is not reachable is doctor's problem to report, not a
+	// reason `latem cache prune` should refuse the host directories it can see.
+	api, closeAPI, err := openDockerCacheAPI(cfg.Docker.Host)
+	if err != nil {
+		return newCacheManager(cfg, nil, func() {})
+	}
+	return newCacheManager(cfg, api, closeAPI)
+}
+
+func hasDockerRunner(cfg *config.Config) bool {
+	return slices.ContainsFunc(cfg.Runners, func(r *config.Runner) bool { return r.Executor == config.ExecutorDocker })
+}
+
+func newCacheManager(cfg *config.Config, api cache.DockerAPI, closeFn func()) (*cache.Local, func(), error) {
 	runners := make(map[string]cache.RunnerConfig, len(cfg.Runners))
-	needDocker := false
 	for _, r := range cfg.Runners {
 		runners[r.Name] = cache.RunnerConfig{Executor: string(r.Executor), MinFreeGB: r.MinFreeGB()}
-		if r.Executor == config.ExecutorDocker {
-			needDocker = true
-		}
 	}
-
-	opts := cache.Options{Root: cfg.Paths.Dir, Runners: runners}
-	closeFn := func() {}
-	if needDocker {
-		api, closeAPI, err := openDockerCacheAPI(cfg.Docker.Host)
-		if err == nil {
-			opts.Docker, closeFn = api, closeAPI
-		}
-		// A daemon that is not reachable is doctor's problem to report, not a
-		// reason `latem cache ls` should refuse to show the host directories
-		// it can see.
-	}
-	mgr, err := cache.New(opts)
+	mgr, err := cache.New(cache.Options{Root: cfg.Paths.Dir, Runners: runners, Docker: api})
 	if err != nil {
 		closeFn()
 		return nil, nil, err

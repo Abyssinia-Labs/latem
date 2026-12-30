@@ -101,6 +101,12 @@ concurrency = 1
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return startEngine(t, sock)
+}
+
+// startEngine answers as a Docker daemon at sock.
+func startEngine(t *testing.T, sock string) *volumes {
+	t.Helper()
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

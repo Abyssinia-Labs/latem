@@ -85,6 +85,9 @@ func TestShares_WhoSharesWithWhom(t *testing.T) {
 			if warm, sharesWarm := x.sharesWarm(docker); warm != got || sharesWarm != shares {
 				t.Errorf("sharesWarm() = %v, %t; want the same", warm, sharesWarm)
 			}
+			if caches, sharesCaches := x.sharesCaches(docker); caches != got || sharesCaches != shares {
+				t.Errorf("sharesCaches() = %v, %t; want the same", caches, sharesCaches)
+			}
 		})
 	}
 }

@@ -12,8 +12,8 @@ import (
 )
 
 // listDirs reports the caches that are host directories. A Docker runner's are
-// volumes, so a directory of one is from when it was another kind of runner,
-// and no job mounts it.
+// volumes, so a directory of one is from when it was another kind of runner. No
+// job mounts that, nor one whose runner is not in the config any more.
 func (l *Local) listDirs() ([]Info, error) {
 	runners, err := subdirs(l.paths.caches())
 	if err != nil {
@@ -26,7 +26,7 @@ func (l *Local) listDirs() ([]Info, error) {
 			return out, err
 		}
 		group := sharing.ForBranches()
-		if l.volumeBacked(runner) {
+		if _, known := l.opts.Runners[runner]; !known || l.volumeBacked(runner) {
 			group = sharing.Group{}
 		}
 		for _, name := range names {
@@ -76,6 +76,9 @@ func (l *Local) listVolumes(ctx context.Context) ([]Info, error) {
 			ToolCache: strings.HasPrefix(v.Name, sharing.ToolCacheVolume),
 		}
 		if !info.ToolCache {
+			if info.Name == "" {
+				continue // a run's own volume (A44), which is no cache
+			}
 			info.LastUsedAt = l.lastUsed(l.paths.lockOf(info))
 		}
 		out = append(out, info)
@@ -84,7 +87,8 @@ func (l *Local) listVolumes(ctx context.Context) ([]Info, error) {
 }
 
 // Unused lists what no job mounts any more (A130): the caches and tool caches
-// that an earlier latem shared between every job on a Docker runner.
+// that an earlier latem shared between every job on a Docker runner, and the
+// directories of a runner that is a Docker one now or is gone.
 func (l *Local) Unused(ctx context.Context) ([]Info, error) {
 	all, err := l.List(ctx)
 	var out []Info
@@ -104,5 +108,5 @@ func (in Info) Unused() bool {
 	return in.Name != "" && in.Group.Kind == sharing.Unused
 }
 
-// isVolume reports whether the cache is a Docker volume, and not a directory.
-func (in Info) isVolume() bool { return !filepath.IsAbs(in.Source) }
+// IsVolume reports whether the cache is a Docker volume, and not a directory.
+func (in Info) IsVolume() bool { return !filepath.IsAbs(in.Source) }

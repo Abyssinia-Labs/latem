@@ -66,6 +66,8 @@ allowed_refs = ["main"]
 
 	t.Setenv("HOME", home)
 	t.Setenv("LATEM_CONFIG_DIR", dir)
+	// Never this machine's own engine: some of these tests delete volumes.
+	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(home, "no-engine.sock"))
 	t.Cleanup(func() { global.configDir = "" })
 	global.configDir = ""
 	return dir

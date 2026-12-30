@@ -138,7 +138,7 @@ func (l *Local) evict(ctx context.Context, info Info, target int64, report *Repo
 	}
 	defer release()
 
-	if !info.isVolume() {
+	if !info.IsVolume() {
 		freed, err := evictDir(info.Source, target)
 		if freed > 0 {
 			report.BytesReclaimed += freed
@@ -166,7 +166,7 @@ func (l *Local) evict(ctx context.Context, info Info, target int64, report *Repo
 // runner is today says nothing about that: it may be another kind by now, or
 // no longer in the config.
 func (l *Local) Remove(ctx context.Context, in Info) error {
-	if in.isVolume() && l.opts.Docker == nil {
+	if in.IsVolume() && l.opts.Docker == nil {
 		return cacheErr(nil, "%s is a Docker volume, and no docker client is configured", in.Source)
 	}
 	if in.ToolCache {
@@ -189,7 +189,7 @@ func (l *Local) Remove(ctx context.Context, in Info) error {
 	}
 	defer release()
 
-	if in.isVolume() {
+	if in.IsVolume() {
 		if err := l.opts.Docker.VolumeRemove(ctx, in.Source); err != nil {
 			return cacheErr(err, "removing volume %s", in.Source)
 		}

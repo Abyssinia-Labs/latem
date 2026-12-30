@@ -12,8 +12,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Abyssinia-Labs/latem/internal/cache"
-	"github.com/Abyssinia-Labs/latem/internal/config"
-	"github.com/Abyssinia-Labs/latem/internal/sharing"
 	"github.com/Abyssinia-Labs/latem/internal/source"
 )
 
@@ -41,10 +39,14 @@ minutes — for every run using the cache to finish, including each of several
 runs sharing one (RUNNER_SPEC A117). No run can mount the cache while it is
 being deleted.
 
---old deletes what a latem before A130 shared between every job on a docker
-runner: its package caches, tool caches and warm workspaces. No job uses them
-any more. Updating latem deletes none of them, so this is how to get their disk
-space back. A native runner's stay in use and are left.`,
+--old deletes what no job can use any more. That is what a latem before A130
+shared between every job on a docker runner: its package caches, tool caches and
+warm workspaces. Updating latem deletes none of them, so this is how to get their
+disk space back. It is also what a runner kept that config.toml no longer has.
+What a native runner keeps is in use and stays, and so does anything a run holds.
+
+Without a docker runner it still asks the machine's Docker engine for old volumes,
+and says so when none answers.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if !old {
 				return exactArgs(1)(cmd, args)
@@ -71,7 +73,7 @@ func removeCache(ctx context.Context, out io.Writer, name, runner string) error 
 	if err != nil {
 		return err
 	}
-	mgr, closeFn, err := openCacheManager()
+	mgr, closeFn, unseen, err := openCacheInventory(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -93,15 +95,14 @@ func removeCache(ctx context.Context, out io.Writer, name, runner string) error 
 	}
 	switch {
 	case len(matches) == 0:
-		// openCacheManager carries on without a daemon it cannot reach, so
-		// that `cache ls` still shows the directories. The cache may be there.
-		if err := dockerReachable(cfg); err != nil {
-			return err
-		}
+		where, but := "", ""
 		if runner != "" {
-			return fmt.Errorf("no cache named %q on runner %q — `latem cache ls` lists what is there", name, runner)
+			where = fmt.Sprintf(" on runner %q", runner)
 		}
-		return fmt.Errorf("no cache named %q — `latem cache ls` lists what is there", name)
+		if unseen != "" {
+			but = "; Docker volumes were not looked at: " + unseen // it may be there
+		}
+		return fmt.Errorf("no cache named %q%s — `latem cache ls` lists what is there%s", name, where, but)
 	case len(runners) > 1:
 		return usageErrorf("cache %q exists on %s; name one with --runner", name, strings.Join(runners, ", "))
 	}
@@ -111,28 +112,28 @@ func removeCache(ctx context.Context, out io.Writer, name, runner string) error 
 		if err := mgr.Remove(ctx, in); err != nil {
 			return err
 		}
-		printf(out, "removed %s, shared by %s (%s)\n", in.Source, in.Group, formatBytes(in.SizeBytes))
+		printf(out, "removed %s, shared by %s (%s)\n", in.Source, cacheUsers(cfg, in), formatBytes(in.SizeBytes))
 	}
 	return nil
 }
 
-// removeOldCaches deletes what a latem before A130 kept for every job on a
-// runner. One that cannot be deleted does not stop the rest.
+// removeOldCaches deletes what no job can use any more (A130). One that cannot
+// be deleted does not stop the rest.
 func removeOldCaches(ctx context.Context, out io.Writer) error {
 	cfg, err := loadConfig()
 	if err != nil {
 		return err
 	}
-	mgr, closeFn, err := openCacheManager()
+	mgr, closeFn, unseen, err := openCacheInventory(ctx, cfg)
 	if err != nil {
 		return err
 	}
 	defer closeFn()
 
 	var (
-		errs  []error
-		count int
-		total int64
+		errs        []error
+		count, left int
+		total       int64
 	)
 	gone := func(what string, size int64) {
 		count++
@@ -140,10 +141,8 @@ func removeOldCaches(ctx context.Context, out io.Writer) error {
 		printf(out, "removed %s (%s)\n", what, formatBytes(size))
 	}
 
-	// Without this, a daemon that cannot be reached would read as "nothing old
-	// here".
-	if err := dockerReachable(cfg); err != nil {
-		errs = append(errs, err)
+	if unseen != "" && hasDockerRunner(cfg) {
+		errs = append(errs, errors.New("this machine has a docker runner, and its volumes could not be listed"))
 	}
 	old, err := mgr.Unused(ctx)
 	if err != nil {
@@ -157,64 +156,43 @@ func removeOldCaches(ctx context.Context, out io.Writer) error {
 		gone(in.Source, in.SizeBytes)
 	}
 
-	if _, statErr := os.Stat(cfg.Paths.Warm); statErr == nil {
+	if _, statErr := os.Stat(cfg.Paths.Warm); !errors.Is(statErr, os.ErrNotExist) {
 		sizes := map[string]int64{}
-		if kept, err := listWarmWorkspaces(); err == nil {
-			for _, w := range kept {
-				if isOldWarm(cfg, w) {
-					sizes[w.Path] = dirBytes(w.Path)
-				}
-			}
-		}
 		warm, err := source.New(source.Config{MirrorDir: cfg.Paths.Mirrors, WorkDir: cfg.Paths.Work, WarmDir: cfg.Paths.Warm})
 		if err == nil {
 			var removed []source.WarmInfo
-			removed, err = warm.RemoveWarm(func(w source.WarmInfo) bool { return isOldWarm(cfg, w) })
+			removed, err = warm.RemoveWarm(func(w source.WarmInfo) bool {
+				_, unused := warmUsers(cfg, w)
+				if unused {
+					sizes[w.Path] = dirBytes(w.Path)
+				}
+				return unused
+			})
 			for _, w := range removed {
 				gone(w.Path, sizes[w.Path])
+				delete(sizes, w.Path)
 			}
 		}
 		if err != nil {
 			errs = append(errs, err)
+		} else {
+			for path := range sizes {
+				left++
+				printf(out, "left %s: a run holds it, or it could not be locked\n", path)
+			}
 		}
 	}
 
 	switch {
 	case count > 0:
 		printf(out, "\n%d removed, %s\n", count, formatBytes(total))
-	case len(errs) == 0:
+	case len(errs) == 0 && left == 0 && unseen == "":
 		printf(out, "nothing old here\n")
+	case len(errs) == 0 && left == 0:
+		printf(out, "nothing old among the files here\n")
 	}
+	printUnseen(out, unseen)
 	return errors.Join(errs...)
-}
-
-// dockerReachable is why the Docker daemon of a machine with a docker runner
-// cannot be asked, or nil.
-func dockerReachable(cfg *config.Config) error {
-	if !slices.ContainsFunc(cfg.Runners, func(r *config.Runner) bool { return r.Executor == config.ExecutorDocker }) {
-		return nil
-	}
-	_, closeAPI, err := openDockerCacheAPI(cfg.Docker.Host)
-	if err != nil {
-		return err
-	}
-	closeAPI()
-	return nil
-}
-
-// isOldWarm reports a warm workspace that no run builds in any more: one with
-// no kind in its path, for a docker runner. Another runner's is in use there.
-func isOldWarm(cfg *config.Config, w source.WarmInfo) bool {
-	r, ok := cfg.Runner(w.Runner)
-	return w.For == sharing.Unused && ok && r.Executor == config.ExecutorDocker
-}
-
-// warmGroup is whose runs build in a warm workspace.
-func warmGroup(cfg *config.Config, w source.WarmInfo) sharing.Group {
-	if w.For == sharing.Unused && !isOldWarm(cfg, w) {
-		return sharing.ForBranches()
-	}
-	return sharing.Group{Kind: w.For, Repo: w.Repo}
 }
 
 // printOld says how to delete what no job uses any more, when there is any.

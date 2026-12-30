@@ -88,16 +88,18 @@ cache depends on what they build (RUNNER_SPEC A130):
 - **Branches and tags** share one set, across repositories.
 - **A repository's pull requests** share another. Its runs from changed files
   (`latem run --changes`) have a third.
-- **A pull request's job you approved** with `latem approve` gets none. It
+- **A pull request's job you approved** with `latem approve` gets none there. It
   downloads what it needs, and its log says so.
 
 The tool cache that `setup-node` and its kind install into, and warm
 workspaces, are kept apart the same way. `latem cache ls` shows whose jobs
 share each cache.
 
-A native runner has one set, and a pull request's job there gets none of it: no
-cache, an empty tool cache and a fresh clone. A run from changed files uses the
-runner's caches there, and has a warm workspace of its own.
+A native runner has one set, for every job on it. A pull request's job uses it
+too, once you approved it. What protects the machine there is your approval: an
+approved job can reach everything that the agent's user can, so read the commit
+first. It starts from a fresh clone with an empty tool cache, also with
+`workspace: warm`. A run from changed files has a warm workspace of its own.
 
 **Jobs that cache the same package store run at the same time.** A cache from
 `actions/cache` is named by its path, so every job of a branch on a runner that

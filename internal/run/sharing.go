@@ -21,12 +21,12 @@ import (
 // no further than that commit. So the job it is for shares with none.
 //
 // A runner that does not isolate its jobs keeps one group, the one it always
-// had, and only a pull request's job shares none there. It runs there only with
-// an approval, but its warm workspace would be checked out before the gate that
-// holds it, so this does not ask. A run from changed files runs there where a
-// person allowed them, and could reach any of these folders whatever latem
-// mounted: its caches are the branches', and [execution.sharesWarm] keeps what
-// it left in a workspace from theirs.
+// had. What protects it is who may start a job there: a pull request's job needs
+// an approval, and a run from changed files a person who allowed them. Such a
+// job can reach every one of these folders whatever latem mounts. So this keeps
+// a pull request's job there from the tool cache, [execution.sharesCaches] gives
+// it the package caches once it is approved, and [execution.sharesWarm] keeps
+// leftovers apart.
 func (x *execution) shares(on *Runner) (sharing.Group, bool) {
 	if !keepsGroups(on) {
 		return sharing.ForBranches(), !x.isPullRequest()
@@ -43,7 +43,20 @@ func (x *execution) shares(on *Runner) (sharing.Group, bool) {
 	return sharing.Group{}, false
 }
 
-// sharesWarm is [execution.shares] for a warm workspace. A run from changed
+// sharesCaches is [execution.shares] for the package caches. On a runner that
+// keeps one group an approved pull request's job takes them with their locks, as
+// every job there does: ~/.gradle is a link to the cache and stays one, so the
+// job would use it without the lock otherwise, beside a branch's build.
+func (x *execution) sharesCaches(on *Runner) (sharing.Group, bool) {
+	if !keepsGroups(on) {
+		return sharing.ForBranches(), !x.isPullRequest() || x.approvedHere()
+	}
+	return x.shares(on)
+}
+
+// sharesWarm is [execution.shares] for a warm workspace. A pull request's job
+// has none on a runner that keeps one group, approved or not, since it would be
+// checked out into it before the gate that holds it. A run from changed
 // files has its own on every runner: what an agent's files made of the ignored
 // paths is not what a branch's build starts from.
 func (x *execution) sharesWarm(on *Runner) (sharing.Group, bool) {
@@ -57,12 +70,20 @@ func (x *execution) sharesWarm(on *Runner) (sharing.Group, bool) {
 // whose jobs can reach only what is mounted for them.
 func keepsGroups(r *Runner) bool { return r != nil && executorName(r) == "docker" }
 
+// sharedBy names, for the log, the jobs a cache of group is shared by.
+func sharedBy(on *Runner, group sharing.Group) string {
+	if !keepsGroups(on) {
+		return "every job on this runner"
+	}
+	return group.String()
+}
+
 // noteSharesNothing says in the log what the run goes without, and why.
 func (x *execution) noteSharesNothing(on *Runner, what string) {
 	why := fmt.Sprintf("%s is no branch, tag or pull request, so it shares none with other jobs", x.refNormalized)
 	switch {
 	case x.isPullRequest() && !keepsGroups(on):
-		why = "a pull request's job shares none with other jobs on a runner that does not isolate it"
+		why = "a pull request's commit is checked out before anybody approves it, so it gets none that other jobs on this runner use"
 	case x.isPullRequest():
 		why = "a pull request's job that was approved here shares none with other jobs"
 	}

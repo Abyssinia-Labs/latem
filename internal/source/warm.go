@@ -499,6 +499,9 @@ func (m *Manager) ListWarm() ([]WarmInfo, error) {
 	var out []WarmInfo
 	for _, kind := range append([]sharing.Kind{sharing.Unused}, sharing.Kinds...) {
 		root := filepath.Join(m.cfg.WarmDir, kind.Dir())
+		if !m.ownWarmDir(root) {
+			continue
+		}
 		repos, err := readDirNames(root)
 		if err != nil {
 			return nil, err
@@ -525,6 +528,27 @@ func (m *Manager) ListWarm() ([]WarmInfo, error) {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].UsedAt.Before(out[j].UsedAt) })
 	return out, nil
+}
+
+// ownWarmDir reports whether every directory between WarmDir and dir, itself
+// included, is one, and no link to one: what a link leads to is listed where it
+// is, or is not this package's.
+func (m *Manager) ownWarmDir(dir string) bool {
+	rel, err := filepath.Rel(m.cfg.WarmDir, dir)
+	if err != nil {
+		return false
+	}
+	at := m.cfg.WarmDir
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "." {
+			continue // WarmDir, which a person may have linked to another disk
+		}
+		at = filepath.Join(at, part)
+		if info, err := os.Lstat(at); err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
 // readDirNames are the directories in dir that a repository, a runner or a job
@@ -597,13 +621,20 @@ func (m *Manager) RemoveWarm(goes func(WarmInfo) bool) ([]WarmInfo, error) {
 			<-gate
 			continue // a run in another process holds it
 		}
-		rmErr := rmtree.Remove(info.Path)
+		own := m.ownWarmDir(info.Path) // still, now that its lock is held
+		var rmErr error
+		if own {
+			rmErr = rmtree.Remove(info.Path)
+		}
 		if lock != nil {
 			_ = lock.Close()
 		}
 		<-gate
 		if rmErr != nil {
 			return gone, wrapErr(protocol.ErrSource, rmErr, "removing the warm workspace %s", info.Path)
+		}
+		if !own {
+			continue
 		}
 		gone = append(gone, info)
 		// Leave no empty <repo>/<runner> behind; a directory that still

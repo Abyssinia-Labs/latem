@@ -87,3 +87,58 @@ func TestWarmCheckout_ARunnerWithOneGroupKeepsItsBranchesWorkspacesWhereTheyWere
 		}
 	}
 }
+
+// A group's own folder is a directory, as those below it are. A link in its
+// place is not followed: what it leads to would be listed as another group's,
+// and removed as that.
+func TestRemoveWarm_AGroupsFolderThatIsALinkIsNeitherListedNorFollowed(t *testing.T) {
+	f := newWarmFixture(t)
+	warm := filepath.Join(f.root, "warm")
+	job := filepath.Join(sharing.Branches.Dir(), "myapp", "linux", "test")
+	kept := filepath.Join(warm, job, "tree")
+	elsewhere := filepath.Join(f.root, "elsewhere", "myapp", "linux", "test", "tree")
+	for _, dir := range []string{kept, elsewhere} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for kind, to := range map[sharing.Kind]string{
+		sharing.Pulls:   filepath.Join(warm, sharing.Branches.Dir()),
+		sharing.Changes: filepath.Join(f.root, "elsewhere"),
+	} {
+		if err := os.Symlink(to, filepath.Join(warm, kind.Dir())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := f.mgr.ListWarm()
+	if err != nil || len(all) != 1 || all[0].For != sharing.Branches {
+		t.Fatalf("ListWarm = %+v, %v; want the branches' alone", all, err)
+	}
+	gone, err := f.mgr.RemoveWarm(func(w WarmInfo) bool { return w.For != sharing.Branches })
+	if err != nil || len(gone) != 0 {
+		t.Errorf("RemoveWarm = %+v, %v", gone, err)
+	}
+	for _, dir := range []string{kept, elsewhere} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("it removed through a link: %v", err)
+		}
+	}
+
+	// A folder that becomes a link after it was listed is not followed either.
+	gone, err = f.mgr.RemoveWarm(func(w WarmInfo) bool {
+		dir := filepath.Join(warm, sharing.Branches.Dir())
+		if err := os.Rename(dir, dir+"-moved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(dir+"-moved", dir); err != nil {
+			t.Fatal(err)
+		}
+		return true
+	})
+	if err != nil || len(gone) != 0 {
+		t.Errorf("RemoveWarm = %+v, %v; it says it removed what a link leads to", gone, err)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Errorf("it removed through the new link: %v", err)
+	}
+}

@@ -1136,7 +1136,7 @@ Host directories, shared into the VM with `--dir`, or used in place for native:
 ~/.latem/caches/<runner-name>/<cache-name>/
 ```
 
-Such a runner has one group, shared by every job on it but a pull request's, which gets none (A130).
+Such a runner has one group, shared by every job on it. A pull request's job runs there only once it is approved (A85), and takes the same caches and locks as a branch's (A130).
 
 ### 14.3 Concurrency
 
@@ -6404,7 +6404,7 @@ read. It does not choose a machine: a job that needs Go still goes where its lab
 
 | # | Section | Change | Why |
 |---|---|---|---|
-| A130 | §13.1, §13.3, §14, §19, A51, A85, A90, A91, A109 | **Pull requests get caches of their own. On a Docker runner, what a job leaves for the next one, which is its package caches, its tool cache and its warm workspace, is shared inside one of three groups: the jobs of branches and tags, across repositories; one repository's pull requests; one repository's changes runs. A pull request's job approved on the machine shares with none, and neither does a job on any other ref. All three have new names, and nothing mounts the old ones. `latem cache rm --old` deletes those. On a native runner the caches stay where they are: a pull request's job is given none of them, and a changes run has a warm workspace of its own** | LAT-64. All of a runner's jobs shared one of each, and jobs of different trust should not |
+| A130 | §13.1, §13.3, §14, §19, A51, A85, A90, A91, A109 | **Pull requests get caches of their own. On a Docker runner, what a job leaves for the next one, which is its package caches, its tool cache and its warm workspace, is shared inside one of three groups: the jobs of branches and tags, across repositories; one repository's pull requests; one repository's changes runs. A pull request's job approved on the machine shares with none, and neither does a job on any other ref. All three have new names, and nothing mounts the old ones. `latem cache rm --old` deletes those. On a native runner the caches stay where they are, and an approved pull request's job uses them as a branch's does: what protects there is the approval. It gets no warm workspace and a tool cache of its own, and a changes run has a warm workspace of its own** | LAT-64. All of a runner's jobs shared one of each, and jobs of different trust should not |
 
 **Decided by the ref, on the machine.** The group follows from the ref this machine normalized and from the run's
 own row, as A85's rule for pull requests does, and never from what the job asks for or what the event says.
@@ -6421,28 +6421,37 @@ On a Docker runner:
 
 On a native runner:
 
-| The run | Package caches and tool cache | Warm workspace |
-|---|---|---|
-| a pull request, before it is held and once it is approved | none; a workflow's job has an empty tool cache, gone with the run | none, a fresh clone |
-| a changes run | the runner's, as before | `.changes`, the job's own |
-| everything else | the runner's, as before | the job's own, where it was |
+| The run | Package caches | Tool cache | Warm workspace |
+|---|---|---|---|
+| a pull request nobody approved here | the job is held, and takes none | none | none, a fresh clone |
+| a pull request approved here for this commit (A85) | the runner's, with their locks, as before | a workflow's job has an empty one, gone with the run | none, a fresh clone |
+| a changes run | the runner's, as before | the runner's, as before | `.changes`, the job's own |
+| everything else | the runner's, as before | the runner's, as before | the job's own, where it was |
 
-An approval is for one commit (A85), so its job starts from that commit alone. It is a cold build, and its log says
-that no cache was mounted and why. The setup actions refuse to run without a tool cache, so it gets an empty
-directory in the run's temporary one, made before its first step.
+An approval is for one commit (A85), so on a Docker runner its job starts from that commit alone. It is a cold build,
+and its log says that no cache was mounted and why. The setup actions refuse to run without a tool cache, so an
+approved job gets an empty directory in the run's temporary one, on both kinds of runner, made before its first step.
 
 **Why a native runner is not divided further.** On a native runner separate folders protect against leftovers and not
 against a job that means harm. Its jobs run as the agent's own user and can write any folder of any group, so more
-groups there would promise what they cannot keep. What protects that machine is who may start a job on it: a pull
-request's job waits for `latem approve` (A85), and changed files run there only where a person allowed them (A91).
-So only two things change. A pull request's job is given nothing that another job uses. That holds before the approval
-too, because a warm workspace is checked out at gate 10, before the gate that holds the job. And what a changes run
+groups there would promise what they cannot keep. **What protects that machine is the approval, and an approved job
+can reach everything that the agent's user can**: the caches, the warm workspaces, and whatever else is in that user's
+home. So read the commit before `latem approve` releases it (A85). Changed files run there only where a person allowed
+them (A91).
+
+An approved pull request's job takes the runner's package caches at gate 18, after the gate that holds it, with the
+locks a branch's job takes. Leaving them out would not keep it from them. A step's `~/.gradle` is a link to the
+runner's cache and stays one between runs, so the job would use that cache anyway, without the lock and beside a
+branch's build.
+
+Two things do change, and both are about leftovers. A pull request's job has no warm workspace, because that is
+checked out at gate 10, before the gate that holds the job, and it has a tool cache of its own. And what a changes run
 leaves in the paths a repository ignores is not where a branch's next build starts.
 
 **The names.** §14.1 has them. Every group on a Docker runner has a new name, the branches' too, so nothing an
 earlier latem filled there is mounted by anyone. In a volume's name a dot follows `latem-cache` or `latem-toolcache`,
-where an older name has a hyphen. The digest is over the parts and their lengths, so no choice of a runner's, a
-repository's or a cache's name leads to another's volume, and the lock is named for the volume. A warm workspace's
+where an older name has a hyphen. The digest is over the parts and their lengths, so names that run together the same
+way are still different volumes, and the lock is named for the volume. A warm workspace's
 group starts with a dot, which no repository's name can. The package that makes the names refuses a caller that does
 not say whose job it is.
 
@@ -6450,6 +6459,13 @@ not say whose job it is.
 beside what was mounted. `latem cache rm <name>` deletes that name for every group on the runner. It deletes what the
 listing found, where it found it, so it also removes what a runner left that has another executor now or is gone from
 the configuration. `latem_cache_size_bytes` is the sum of a name's groups.
+
+The listing says what it knows and no more. A folder or a warm workspace whose runner is gone from the configuration
+is "no job: its runner is gone", because no runner here can use it again. A volume of such a runner keeps the group
+that its labels say, because another agent may share the engine. A tool cache's volume has no such labels, so its
+group is worked out from its name, and is "unknown" when no runner here gives it. A machine without a Docker runner
+may have had one, so its engine is asked too, at the address of `docker.host` or `DOCKER_HOST`. When none answers, the
+commands say that Docker volumes were not looked at, and do not say that there is nothing old.
 
 **Upgrading.** On a Docker runner the first run of each group is a cold one: once for each runner and cache, and once
 for each warm workspace. A native runner's branches stay warm. The upgrade itself deletes nothing. The rules that
@@ -6462,15 +6478,18 @@ latem cache rm --old
 ```
 
 It deletes a Docker runner's old package caches, tool caches and warm workspaces, and says how much each held. It
-leaves everything of a native runner's, which is in use. A volume that a container still has is left, with an error.
+also deletes the folders and warm workspaces of a runner that is gone from the configuration. It leaves everything of
+a native runner's, which is in use. A warm workspace that a run holds is left, and it says so. A volume that a
+container still has is left, with an error.
 An earlier latem put back finds its own caches under the old names, if they are still there, and does not see the new
 ones.
 
 **What it costs.** At run time nothing: the same mounts under other names. On a Docker runner's disk, up to twice as
 much for a repository's caches when both its branches and its pull requests build there, each under the limit of
 §14.4. Also one tool cache for each repository with pull requests, a copy of the image's own: 1.02 GB with
-`latem-ubuntu` on the MacBook, and about 2 s to fill, once per image. An approved pull request's job, and every pull
-request's job on a native runner, downloads what it needs each time.
+`latem-ubuntu` on the MacBook, and about 2 s to fill, once per image. An approved pull request's job downloads what it
+needs each time on a Docker runner. On a native one its package caches stay warm, its clone is fresh, and a setup
+action installs its tool again.
 
 **What it does not change.** Two pull requests of one repository share on a Docker runner. `latem try` and a branch
 that a person approved by hand count as branches, because a person at the machine chose them. The branches and tags of

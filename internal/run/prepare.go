@@ -259,7 +259,7 @@ func (x *execution) acquireCaches(ctx context.Context) ([]executor.CacheMount, e
 	if len(x.resolved.Caches) == 0 {
 		return nil, nil
 	}
-	group, ok := x.shares(x.runner)
+	group, ok := x.sharesCaches(x.runner)
 	if !ok {
 		x.noteSharesNothing(x.runner, "no cache is mounted, so this is a cold build ("+describeCaches(x.resolved.Caches)+")")
 		return nil, nil
@@ -293,7 +293,7 @@ func (x *execution) acquireCaches(ctx context.Context) ([]executor.CacheMount, e
 	if err != nil {
 		return nil, err
 	}
-	x.note("mounted %d cache(s), shared by %s: %s", len(mounts), group, describeCaches(x.resolved.Caches))
+	x.note("mounted %d cache(s), shared by %s: %s", len(mounts), sharedBy(x.runner, group), describeCaches(x.resolved.Caches))
 	return mounts, nil
 }
 

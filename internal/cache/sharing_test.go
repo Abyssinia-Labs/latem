@@ -228,6 +228,36 @@ func TestRemove_DeletesWhatWasListedWhateverItsRunnerIsNow(t *testing.T) {
 	}
 }
 
+// A directory whose runner is gone from the config is one no job can use, and a
+// native runner's is in use.
+func TestUnused_ADirectoryWhoseRunnerIsGoneIsOne(t *testing.T) {
+	root := t.TempDir()
+	l := newLocal(t, root, time.Second)
+	for _, runner := range []string{"linux", "sold"} {
+		writeSized(t, filepath.Join(root, "caches", runner, "bun", "pkg"), 3, time.Now())
+	}
+	old, err := l.Unused(context.Background())
+	if err != nil || len(old) != 1 || old[0].Runner != "sold" {
+		t.Fatalf("Unused = %+v, %v; want the removed runner's alone", old, err)
+	}
+	if err := l.Remove(context.Background(), old[0]); err != nil {
+		t.Fatal(err)
+	}
+	if in := listed(t, l); len(in) != 1 || in[0].Runner != "linux" {
+		t.Errorf("left: %+v", in)
+	}
+}
+
+// A run's own volume (A44) is latem's, and is no cache.
+func TestList_ARunsOwnVolumeIsNoCache(t *testing.T) {
+	docker := newFakeDocker()
+	l := newLocal(t, t.TempDir(), time.Second, func(o *Options) { o.Docker = docker })
+	docker.volumes["latem-run-1"] = &VolumeInfo{Name: "latem-run-1", SizeBytes: 5}
+	if in, err := l.List(context.Background()); err != nil || len(in) != 0 {
+		t.Errorf("List = %+v, %v", in, err)
+	}
+}
+
 // A directory no run uses goes whole, with its lock file, or it would be listed
 // for good.
 func TestRemove_AnOldDirectoryGoesWithItsLockFile(t *testing.T) {

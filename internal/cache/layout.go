@@ -193,7 +193,7 @@ func (p paths) oldVolumeLock(runner, name string) string {
 // runner may be of another kind by now, or gone from the config.
 func (p paths) lockOf(in Info) string {
 	switch {
-	case !in.isVolume():
+	case !in.IsVolume():
 		return p.dirLock(in.Runner, in.Name)
 	case in.Group.Kind == sharing.Unused:
 		return p.oldVolumeLock(in.Runner, in.Name)

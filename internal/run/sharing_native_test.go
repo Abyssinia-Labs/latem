@@ -7,6 +7,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/cache"
 	"github.com/Abyssinia-Labs/latem/internal/sharing"
 	"github.com/Abyssinia-Labs/latem/internal/source"
+	"github.com/Abyssinia-Labs/latem/internal/store"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
@@ -35,45 +36,71 @@ func TestExecuteNative_ABranchKeepsWhatItHad(t *testing.T) {
 	}
 }
 
-// A pull request's job on a native runner is held for a person first. Nothing
-// is shared with it before that, when its commit is checked out, nor after.
-func TestExecuteNative_APullRequestSharesNothingBeforeItIsHeldNorOnceItIsApproved(t *testing.T) {
+// A pull request's job on a native runner is held for a person before gate 18
+// takes any cache. Once approved it takes the runner's, lock and all, since it
+// would use them through ~/.gradle anyway. Its commit is checked out before the
+// approval, so it never has a warm workspace.
+func TestExecuteNative_APullRequestTakesTheRunnersCachesOnlyOnceItIsApproved(t *testing.T) {
 	for _, ref := range []string{"refs/pull/7/merge", "refs/pull/7/head"} {
 		t.Run(ref, func(t *testing.T) {
 			h := keepingHarness(t, "native")
 			o := h.build()
-			nothing := func(when string) {
-				t.Helper()
-				if keys := h.source.warm.keys; len(keys) != 0 {
-					t.Errorf("%s, it was checked out into the kept workspace %+v", when, keys)
-				}
-				if at := h.caches.places; len(at) != 0 {
-					t.Errorf("%s, it took caches at %+v", when, at)
-				}
-			}
 			req := h.request("test")
 			req.Ref = ref
 			if res := h.run(o, req); res.State != protocol.StateAwaitingApproval {
 				t.Fatalf("state = %s (%s), want awaiting_approval", res.State, res.ErrorMsg)
 			}
-			nothing("before it was held")
+			if at := h.caches.places; len(at) != 0 {
+				t.Errorf("before the approval, it took caches at %+v", at)
+			}
+			// acquireCaches says one of these two whenever it is reached.
+			for _, never := range []string{"mounted 1 cache(s)", "no cache is mounted"} {
+				if log := h.logContents("run1"); strings.Contains(log, never) {
+					t.Errorf("gate 18 was reached before the approval:\n%s", log)
+				}
+			}
 			if _, err := o.Approve(t.Context(), "run1"); err != nil {
 				t.Fatal(err)
 			}
 			if res := h.rerun(o, "run1"); res.State != protocol.StateSucceeded {
 				t.Fatalf("state = %s/%s (%s), want succeeded", res.State, res.ErrorCode, res.ErrorMsg)
 			}
-			nothing("approved")
-			if len(h.env.runSpec().Caches) != 0 {
-				t.Errorf("it mounted %+v", h.env.runSpec().Caches)
+			if at := h.caches.places; len(at) != 1 || at[0] != nativeBranches {
+				t.Errorf("approved, it took caches at %+v, want %+v", at, nativeBranches)
+			}
+			if h.caches.releaseCount() != 1 || len(h.env.runSpec().Caches) != 1 {
+				t.Errorf("it mounted %+v and released its locks %d times", h.env.runSpec().Caches, h.caches.releaseCount())
+			}
+			if keys := h.source.warm.keys; len(keys) != 0 {
+				t.Errorf("it was checked out into the kept workspace %+v", keys)
 			}
 			log := h.logContents("run1")
-			for _, want := range []string{"no cache is mounted", "built in a fresh clone", "a runner that does not isolate it"} {
+			for _, want := range []string{"shared by every job on this runner", "built in a fresh clone", "before anybody approves it"} {
 				if !strings.Contains(log, want) {
 					t.Errorf("the log does not say %q:\n%s", want, log)
 				}
 			}
+			if strings.Contains(log, "cold build") {
+				t.Errorf("the log calls it a cold build:\n%s", log)
+			}
 		})
+	}
+}
+
+// The caches ask for the approval themselves too, and one of another commit is
+// none.
+func TestSharesCaches_OnANativeRunnerAPullRequestNeedsTheApprovalOfItsCommit(t *testing.T) {
+	const sha, other = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	native := &Runner{Name: "mac", Executor: &fakeExecutor{name: "native"}}
+	for approved, want := range map[string]bool{"": false, other: false, sha: true} {
+		x := &execution{refNormalized: "refs/pull/7/merge", sha: sha,
+			req: protocol.RunRequest{Repo: "app"}, run: store.Run{ApprovedSHA: approved}}
+		if group, ok := x.sharesCaches(native); ok != want || group != sharing.ForBranches() {
+			t.Errorf("approved %q: %v, %t; want %t", approved, group, ok, want)
+		}
+		if _, ok := x.sharesWarm(native); ok {
+			t.Errorf("approved %q: it was given a warm workspace", approved)
+		}
 	}
 }
 
