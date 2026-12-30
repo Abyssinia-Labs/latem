@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 )
 
 // Executor kinds, as they appear in the agent's config. A runner's kind decides
@@ -16,11 +18,6 @@ const (
 	ExecutorTart   = "tart"
 	ExecutorNative = "native"
 )
-
-// VolumePrefix begins every managed volume name. It is what makes a volume
-// recognisably ours during a prune, and what stops the agent from deleting a
-// volume some other tool on the machine created.
-const VolumePrefix = "latem-cache-"
 
 // Label keys stamped on every managed volume.
 //
@@ -33,6 +30,10 @@ const (
 	LabelManaged = "latem.managed"
 	LabelRunner  = "latem.runner"
 	LabelCache   = "latem.cache"
+	// LabelFor and LabelRepo are the [sharing.Group] whose jobs mount it
+	// (A130). A volume without LabelFor is an earlier latem's.
+	LabelFor  = "latem.cache.for"
+	LabelRepo = "latem.cache.repo"
 )
 
 // Defaults from RUNNER_SPEC §14.3, §14.4 and §13.
@@ -105,14 +106,29 @@ func validateName(kind, name string) error {
 	return nil
 }
 
-// VolumeName is RUNNER_SPEC §14.1's `latem-cache-<runner-name>-<cache-name>`.
+// Place is where a job's caches are: on which runner, and among which jobs
+// (A130). Only a Docker runner has more than one group of them.
 //
-// The runner is in the name, not the repo, and that is deliberate: package
-// stores are content-addressed and benefit from sharing across repos, while
-// per-runner scoping removes the cross-runner concurrency hazard without a
-// lock in the hot path.
-func VolumeName(runner, name string) string {
-	return VolumePrefix + runner + "-" + name
+// The runner is in it because two runners' runs would corrupt each other's
+// stores (§14.3). The repository is in it only for pull requests and changes
+// runs: a branch's jobs share across repositories, because package stores are
+// content-addressed and benefit from it.
+type Place struct {
+	Runner string
+	Group  sharing.Group
+}
+
+func (p Place) validate() error {
+	if err := validateName("runner", p.Runner); err != nil {
+		return err
+	}
+	return p.Group.Validate()
+}
+
+// VolumeName is RUNNER_SPEC §14.1's name for a cache's volume, such as
+// `latem-cache.branches-<runner>-<cache>-<digest>`.
+func VolumeName(p Place, name string) string {
+	return p.Group.Volume(sharing.CacheVolume, p.Runner, name)
 }
 
 // paths derives every path the cache subsystem uses from the agent root
@@ -147,24 +163,42 @@ func (p paths) mirrors() string {
 	return filepath.Join(p.root, "mirrors")
 }
 
-// cacheDir is §14.2's `~/.latem/caches/<runner-name>/<cache-name>/`.
+// cacheDir is §14.2's `~/.latem/caches/<runner>/<cache-name>/`.
 func (p paths) cacheDir(runner, name string) string {
 	return filepath.Join(p.caches(), runner, name)
 }
 
-// lockPath is the flock file for one cache.
-//
-// For a directory-backed cache this is §14.3 literally: `.latem-lock` inside
-// the cache root. For a volume-backed cache there is no host-visible cache
-// root to put it in — on Docker Desktop for macOS the volume lives inside the
-// daemon's VM and /var/lib/docker is not a path this process can open — so the
-// lock lives beside the cache tree instead. No cache name can collide with
-// ".locks" because namePattern forbids a leading dot.
-func (p paths) lockPath(runner, name string, volumeBacked bool) string {
-	if volumeBacked {
-		return filepath.Join(p.caches(), ".locks", runner, name+lockFileName)
-	}
+// dirLock is the flock file of a cache that is a directory: §14.3 literally,
+// `.latem-lock` inside the cache root.
+func (p paths) dirLock(runner, name string) string {
 	return filepath.Join(p.cacheDir(runner, name), lockFileName)
+}
+
+// volumeLock is the flock file of a cache that is a Docker volume.
+//
+// There is no host-visible cache root to put it in: on Docker Desktop for macOS
+// the volume lives inside the daemon's VM and /var/lib/docker is not a path this
+// process can open. So the lock lives beside the cache tree instead, and is
+// named for the volume, so that two locks can never be for one volume.
+func (p paths) volumeLock(volume string) string {
+	return filepath.Join(p.caches(), ".locks", ".volumes", volume+lockFileName)
+}
+
+// oldVolumeLock is the one an earlier latem took for a volume of its own.
+func (p paths) oldVolumeLock(runner, name string) string {
+	return filepath.Join(p.caches(), ".locks", runner, name+lockFileName)
+}
+
+// lockOf is the flock file of a listed cache, by what it was found to be: its
+// runner may be of another kind by now, or gone from the config.
+func (p paths) lockOf(in Info) string {
+	switch {
+	case !in.IsVolume():
+		return p.dirLock(in.Runner, in.Name)
+	case in.Group.Kind == sharing.Unused:
+		return p.oldVolumeLock(in.Runner, in.Name)
+	}
+	return p.volumeLock(in.Source)
 }
 
 // isDotName reports whether a directory entry is one of ours rather than a

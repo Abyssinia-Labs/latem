@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/docker/docker/client"
+
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 )
 
 func dockerOrSkip(t *testing.T) DockerAPI {
@@ -38,8 +40,12 @@ func TestIntegrationVolumeLifecycle(t *testing.T) {
 	ctx := context.Background()
 
 	const runner, cache = "itest", "pnpm"
-	name := VolumeName(runner, cache)
-	labels := map[string]string{LabelManaged: "true", LabelRunner: runner, LabelCache: cache}
+	at := Place{Runner: runner, Group: sharing.ForPulls("app")}
+	name := VolumeName(at, cache)
+	labels := map[string]string{
+		LabelManaged: "true", LabelRunner: runner, LabelCache: cache,
+		LabelFor: string(at.Group.Kind), LabelRepo: at.Group.Repo,
+	}
 
 	t.Cleanup(func() { _ = api.VolumeRemove(context.Background(), name) })
 
@@ -65,7 +71,7 @@ func TestIntegrationVolumeLifecycle(t *testing.T) {
 		t.Fatalf("volume %s is not in the managed listing", name)
 	}
 	// The name is not parseable back into its parts; the labels are the truth.
-	if found.Runner != runner || found.Cache != cache {
+	if found.Runner != runner || found.Cache != cache || found.Group != at.Group {
 		t.Errorf("labels round-tripped as %+v", found)
 	}
 
@@ -87,13 +93,13 @@ func TestIntegrationAcquireThroughTheManager(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = api.VolumeRemove(context.Background(), VolumeName("itest", "gradle")) })
+	t.Cleanup(func() { _ = api.VolumeRemove(context.Background(), VolumeName(branches("itest"), "gradle")) })
 
-	mounts, err := l.Acquire(ctx, "itest", "run-1", []Request{{Name: "gradle", Target: "/cache/gradle"}})
+	mounts, err := l.Acquire(ctx, branches("itest"), "run-1", []Request{{Name: "gradle", Target: "/cache/gradle"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mounts[0].Source != VolumeName("itest", "gradle") {
+	if mounts[0].Source != VolumeName(branches("itest"), "gradle") {
 		t.Errorf("Source = %q", mounts[0].Source)
 	}
 
@@ -114,7 +120,7 @@ func TestIntegrationAcquireThroughTheManager(t *testing.T) {
 		t.Errorf("the acquired volume is missing from List: %+v", infos)
 	}
 
-	if err := l.Release(ctx, "itest", "run-1", []string{"gradle"}); err != nil {
+	if err := l.Release(ctx, branches("itest"), "run-1", []string{"gradle"}); err != nil {
 		t.Fatal(err)
 	}
 }

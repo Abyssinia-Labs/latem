@@ -64,7 +64,8 @@ type Metrics struct {
 	// QueueDepth is how many runs are queued or awaiting approval — the two
 	// states §11 parks a run in.
 	QueueDepth *GaugeVec
-	// CacheBytes is the size of each cache, labelled by runner and cache.
+	// CacheBytes is the size of each cache, labelled by runner and cache, and
+	// summed over the groups of jobs that have one of that name (A130).
 	// Sizes come from the daily prune sweep rather than from a walk per
 	// scrape; a scrape that stats a 25 GB volume tree is a scrape that
 	// competes with the build.

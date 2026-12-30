@@ -10,6 +10,7 @@ import (
 	"github.com/docker/docker/api/types/volume"
 
 	"github.com/Abyssinia-Labs/latem/internal/executor"
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
@@ -32,16 +33,9 @@ import (
 // never finished and is emptied and filled again. The run's mounts say
 // NoCopy, so the engine never starts a fill of its own.
 const (
-	// ToolCacheVolumePrefix and the runner's name are the runner's name for
-	// its tool cache ([executor.Spec.ToolCache]), which A51 used as the
-	// volume's and A109 begins each volume's with. Not the cache volumes'
-	// prefix, so §14.4's pruning, which is about caches, leaves them alone.
-	ToolCacheVolumePrefix = "latem-toolcache-"
-
-	// LabelToolCache names the runner's tool cache a volume belongs to (the
-	// name [executor.Spec.ToolCache] gives), and LabelToolCacheImage the id of
-	// the image it is filled from. Both are set on every tool cache volume
-	// created since A109; a volume with neither is A51's.
+	// LabelToolCache names the tool cache a volume belongs to (the name
+	// [executor.Spec.ToolCache] gives, [ToolCacheBase]), and
+	// LabelToolCacheImage the id of the image it is filled from.
 	LabelToolCache      = "latem.toolcache"
 	LabelToolCacheImage = "latem.toolcache.image"
 
@@ -84,6 +78,12 @@ echo toolcache=filled
 
 // toolCacheReadScript says what the marker names, for doctor.
 const toolCacheReadScript = `cat "$LATEM_TOOLCACHE_DST/` + ToolCacheMarker + `" 2>/dev/null || true`
+
+// ToolCacheBase is the name of the tool cache that group's jobs share on a
+// runner (A130), which each of its volumes' names begins with.
+func ToolCacheBase(group sharing.Group, runner string) string {
+	return group.Volume(sharing.ToolCacheVolume, runner, "")
+}
 
 // ToolCacheVolume names the volume of a runner's tool cache for one image:
 // the runner's name for it, then the first twelve hex digits of the image id.
@@ -165,20 +165,20 @@ func (e *Executor) ensureToolCache(ctx context.Context, base, img string) (strin
 	}
 	if strings.Contains(res.output, "toolcache=filled") {
 		// A new fill is when an older one is most likely to have been left
-		// behind: by a rebuilt image, or by A51's single volume. A volume
-		// that will not go is no reason to fail this run; the reap tries
-		// again and its caller logs what it could not remove.
+		// behind, by a rebuilt image. A volume that will not go is no reason
+		// to fail this run; the reap tries again and its caller logs what it
+		// could not remove.
 		_, _ = e.pruneToolCaches(ctx, base)
 	}
 	return name, nil
 }
 
-// pruneToolCaches removes the tool cache volumes no run will mount again: A51's
-// volume named base itself, and every volume filled from an image the engine
-// no longer has or has left with neither tag nor digest, as a rebuild leaves
-// the image it replaced. Base empty means every runner's. A volume a running
-// container holds is left for the next reap. It returns what it removed and
-// the first failure that was not the volume being in use.
+// pruneToolCaches removes the tool cache volumes no run will mount again: every
+// volume filled from an image the engine no longer has or has left with neither
+// tag nor digest, as a rebuild leaves the image it replaced. Base empty means
+// every tool cache's. A volume a running container holds is left for the next
+// reap. It returns what it removed and the first failure that was not the
+// volume being in use.
 func (e *Executor) pruneToolCaches(ctx context.Context, base string) ([]executor.Reaped, error) {
 	label := LabelToolCache
 	if base != "" {
@@ -194,11 +194,6 @@ func (e *Executor) pruneToolCaches(ctx context.Context, base string) ([]executor
 	for _, v := range vols.Volumes {
 		if v != nil && e.toolCacheImageGone(ctx, v.Labels[LabelToolCacheImage]) {
 			doomed = append(doomed, v.Name)
-		}
-	}
-	if base != "" {
-		if legacy, ok := e.legacyToolCache(ctx, base); ok {
-			doomed = append(doomed, legacy)
 		}
 	}
 
@@ -236,23 +231,6 @@ func (e *Executor) toolCacheImageGone(ctx context.Context, id string) bool {
 	return len(img.RepoTags) == 0 && len(img.RepoDigests) == 0
 }
 
-// legacyToolCache finds A51's volume for base: named base exactly, made by
-// latem, with no image label.
-func (e *Executor) legacyToolCache(ctx context.Context, base string) (string, bool) {
-	vols, err := e.api.VolumeList(ctx, volume.ListOptions{
-		Filters: filters.NewArgs(filters.Arg("name", base), filters.Arg("label", LabelManaged+"=true")),
-	})
-	if err != nil {
-		return "", false
-	}
-	for _, v := range vols.Volumes {
-		if v != nil && v.Name == base && v.Labels[LabelToolCacheImage] == "" {
-			return v.Name, true
-		}
-	}
-	return "", false
-}
-
 // ToolCacheState is what [Executor.CheckToolCache] found for one runner.
 type ToolCacheState struct {
 	// Image is the image's id, and Volume the volume its next run mounts.
@@ -263,9 +241,9 @@ type ToolCacheState struct {
 	// next run empties and fills it.
 	Exists bool
 	Filled bool
-	// Stale names the runner's tool cache volumes no run will mount again:
-	// A51's, and those of images since rebuilt or removed. The agent removes
-	// them at its next fill or reap.
+	// Stale names the volumes of this tool cache no run will mount again:
+	// those of images since rebuilt or removed. The agent removes them at its
+	// next fill or reap.
 	Stale []string
 }
 
@@ -293,9 +271,6 @@ func (e *Executor) CheckToolCache(ctx context.Context, base, img string) (ToolCa
 		case e.toolCacheImageGone(ctx, v.Labels[LabelToolCacheImage]):
 			st.Stale = append(st.Stale, v.Name)
 		}
-	}
-	if legacy, ok := e.legacyToolCache(ctx, base); ok {
-		st.Stale = append(st.Stale, legacy)
 	}
 	if !st.Exists {
 		return st, nil

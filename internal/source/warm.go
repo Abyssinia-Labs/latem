@@ -5,14 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/Abyssinia-Labs/latem/internal/registry"
+	"github.com/Abyssinia-Labs/latem/internal/rmtree"
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
@@ -45,10 +47,18 @@ import (
 // That is also what makes the content check unconditional: an index with no
 // stat data cannot take a timestamp's word for anything.
 
-// WarmKey names a warm workspace: one per repository, runner and job. The
-// runner is in it because two runners are two toolchains, and what one built
-// is not the other's to reuse.
+// WarmKey names a warm workspace: one per repository, runner and job, for each
+// kind of run that shares (A130). The runner is in it because two runners are
+// two toolchains, and what one built is not the other's to reuse. The kind is,
+// because a pull request's jobs, a branch's and a changes run's each have their
+// own.
 type WarmKey struct {
+	For sharing.Kind
+	// OneGroup is a runner that keeps one group of caches, as one does that
+	// does not isolate its jobs. A branch's and a tag's workspaces have no kind
+	// in the path there, and are where they always were.
+	OneGroup bool
+
 	Runner string
 	Job    string
 }
@@ -83,6 +93,11 @@ type WarmInfo struct {
 	UsedAt time.Time `json:"used_at"`
 	// Path is the directory that holds it. Not stored.
 	Path string `json:"-"`
+	// For is whose runs keep it (A130). It is empty for one without a kind in
+	// its path: a branch's or a tag's on a runner that does not isolate its
+	// jobs, and an earlier latem's on a Docker runner, which no run uses. Not
+	// stored: the path says it.
+	For sharing.Kind `json:"-"`
 	// InUse is set while a run holds it. Not stored.
 	InUse bool `json:"-"`
 }
@@ -121,17 +136,26 @@ func validWarmPart(s string) bool {
 	return repoKeyPattern.MatchString(s) && !strings.Contains(s, "..")
 }
 
-// warmPath is where a key's warm workspace lives: <WarmDir>/<repo>/<runner>/<job>.
+// warmPath is where a key's warm workspace lives:
+// <WarmDir>/.<kind>/<repo>/<runner>/<job>, without the kind for a branch's or a
+// tag's on a runner that keeps one group.
 func (m *Manager) warmPath(repo string, key WarmKey) (string, error) {
 	if m.cfg.WarmDir == "" {
 		return "", ErrWarmUnavailable
+	}
+	if !slices.Contains(sharing.Kinds, key.For) {
+		return "", codeErr(protocol.ErrSource, "%q is no kind of run that keeps a warm workspace", key.For)
 	}
 	for _, part := range []string{repo, key.Runner, key.Job} {
 		if !validWarmPart(part) {
 			return "", codeErr(protocol.ErrSource, "%q cannot name a warm workspace", part)
 		}
 	}
-	return filepath.Join(m.cfg.WarmDir, repo, key.Runner, key.Job), nil
+	kind := key.For.Dir()
+	if key.OneGroup && key.For == sharing.Branches {
+		kind = ""
+	}
+	return filepath.Join(m.cfg.WarmDir, kind, repo, key.Runner, key.Job), nil
 }
 
 // warmGate is the turn-taking for one warm workspace among this process's
@@ -253,7 +277,7 @@ func (mi *Mirror) WarmCheckout(
 		// may not enter, a file it may not replace — the answer is the same
 		// as for a workspace that was never there.
 		report.Rebuilt = firstLine(err.Error())
-		if rmErr := removeAllWritable(tree); rmErr != nil {
+		if rmErr := rmtree.Remove(tree); rmErr != nil {
 			return nil, report, wrapErr(protocol.ErrSource, rmErr, "removing the warm workspace %s", tree)
 		}
 		written, removed, err = m.syncWarm(ctx, mi, dir, runID, sha)
@@ -356,7 +380,7 @@ func (m *Manager) syncWarm(ctx context.Context, mi *Mirror, dir, runID, sha stri
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
 			if strings.HasPrefix(e.Name(), warmStagePrefix) {
-				_ = removeAllWritable(filepath.Join(dir, e.Name()))
+				_ = rmtree.Remove(filepath.Join(dir, e.Name()))
 			}
 		}
 	}
@@ -366,7 +390,7 @@ func (m *Manager) syncWarm(ctx context.Context, mi *Mirror, dir, runID, sha stri
 		return 0, 0, gitErr(err, "cloning %s for a warm workspace", mi.repo.Key)
 	}
 	dotGit := filepath.Join(tree, ".git")
-	if err := removeAllWritable(dotGit); err != nil {
+	if err := rmtree.Remove(dotGit); err != nil {
 		return 0, 0, wrapErr(protocol.ErrSource, err, "removing the last run's %s", dotGit)
 	}
 	if err := os.Rename(filepath.Join(stage, ".git"), dotGit); err != nil {
@@ -427,29 +451,6 @@ func (m *Manager) syncWarm(ctx context.Context, mi *Mirror, dir, runID, sha stri
 	return written, removed, nil
 }
 
-// removeAllWritable is os.RemoveAll for a tree a build wrote, which may hold
-// directories it made read-only: Go's module cache does, and so does any
-// `chmod -R a-w`. A first failure makes every directory writable and tries
-// once more.
-func removeAllWritable(path string) error {
-	err := os.RemoveAll(path)
-	if err == nil {
-		return nil
-	}
-	// Through an os.Root, so a symbolic link a build left cannot turn "make
-	// this tree writable" into a chmod of something outside it.
-	if root, openErr := os.OpenRoot(path); openErr == nil {
-		_ = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr == nil && d.IsDir() {
-				_ = root.Chmod(p, 0o700)
-			}
-			return nil
-		})
-		_ = root.Close()
-	}
-	return os.RemoveAll(path)
-}
-
 func firstLine(s string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
 	return line
@@ -496,26 +497,32 @@ func (m *Manager) ListWarm() ([]WarmInfo, error) {
 		return nil, nil
 	}
 	var out []WarmInfo
-	repos, err := readDirNames(m.cfg.WarmDir)
-	if err != nil {
-		return nil, err
-	}
-	for _, repo := range repos {
-		runners, err := readDirNames(filepath.Join(m.cfg.WarmDir, repo))
+	for _, kind := range append([]sharing.Kind{sharing.Unused}, sharing.Kinds...) {
+		root := filepath.Join(m.cfg.WarmDir, kind.Dir())
+		if !m.ownWarmDir(root) {
+			continue
+		}
+		repos, err := readDirNames(root)
 		if err != nil {
 			return nil, err
 		}
-		for _, runner := range runners {
-			jobs, err := readDirNames(filepath.Join(m.cfg.WarmDir, repo, runner))
+		for _, repo := range repos {
+			runners, err := readDirNames(filepath.Join(root, repo))
 			if err != nil {
 				return nil, err
 			}
-			for _, job := range jobs {
-				dir := filepath.Join(m.cfg.WarmDir, repo, runner, job)
-				info, _ := readWarmState(dir)
-				info.Repo, info.Runner, info.Job, info.Path = repo, runner, job, dir
-				info.InUse = m.warmBusy(dir)
-				out = append(out, info)
+			for _, runner := range runners {
+				jobs, err := readDirNames(filepath.Join(root, repo, runner))
+				if err != nil {
+					return nil, err
+				}
+				for _, job := range jobs {
+					dir := filepath.Join(root, repo, runner, job)
+					info, _ := readWarmState(dir)
+					info.Repo, info.Runner, info.Job, info.Path, info.For = repo, runner, job, dir, kind
+					info.InUse = m.warmBusy(dir)
+					out = append(out, info)
+				}
 			}
 		}
 	}
@@ -523,6 +530,29 @@ func (m *Manager) ListWarm() ([]WarmInfo, error) {
 	return out, nil
 }
 
+// ownWarmDir reports whether every directory between WarmDir and dir, itself
+// included, is one, and no link to one: what a link leads to is listed where it
+// is, or is not this package's.
+func (m *Manager) ownWarmDir(dir string) bool {
+	rel, err := filepath.Rel(m.cfg.WarmDir, dir)
+	if err != nil {
+		return false
+	}
+	at := m.cfg.WarmDir
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "." {
+			continue // WarmDir, which a person may have linked to another disk
+		}
+		at = filepath.Join(at, part)
+		if info, err := os.Lstat(at); err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+// readDirNames are the directories in dir that a repository, a runner or a job
+// can be named for: none that starts with a dot, which are the kinds'.
 func readDirNames(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -533,7 +563,7 @@ func readDirNames(dir string) ([]string, error) {
 	}
 	var names []string
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
 			names = append(names, e.Name())
 		}
 	}
@@ -560,6 +590,11 @@ func (m *Manager) warmBusy(dir string) bool {
 // needs. A zero cutoff removes every one not in use, for a disk below its
 // floor.
 func (m *Manager) PruneWarm(cutoff time.Time) ([]WarmInfo, error) {
+	return m.RemoveWarm(func(info WarmInfo) bool { return cutoff.IsZero() || info.UsedAt.Before(cutoff) })
+}
+
+// RemoveWarm removes the warm workspaces that goes says and no run holds.
+func (m *Manager) RemoveWarm(goes func(WarmInfo) bool) ([]WarmInfo, error) {
 	if m.readOnly {
 		return nil, errReader
 	}
@@ -569,7 +604,7 @@ func (m *Manager) PruneWarm(cutoff time.Time) ([]WarmInfo, error) {
 	}
 	var gone []WarmInfo
 	for _, info := range all {
-		if !cutoff.IsZero() && !info.UsedAt.Before(cutoff) {
+		if !goes(info) {
 			continue
 		}
 		if !validWarmPart(info.Repo) || !validWarmPart(info.Runner) || !validWarmPart(info.Job) {
@@ -586,13 +621,20 @@ func (m *Manager) PruneWarm(cutoff time.Time) ([]WarmInfo, error) {
 			<-gate
 			continue // a run in another process holds it
 		}
-		rmErr := removeAllWritable(info.Path)
+		own := m.ownWarmDir(info.Path) // still, now that its lock is held
+		var rmErr error
+		if own {
+			rmErr = rmtree.Remove(info.Path)
+		}
 		if lock != nil {
 			_ = lock.Close()
 		}
 		<-gate
 		if rmErr != nil {
 			return gone, wrapErr(protocol.ErrSource, rmErr, "removing the warm workspace %s", info.Path)
+		}
+		if !own {
+			continue
 		}
 		gone = append(gone, info)
 		// Leave no empty <repo>/<runner> behind; a directory that still

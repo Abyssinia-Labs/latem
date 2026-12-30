@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"errors"
@@ -585,5 +586,48 @@ func TestPrepare_ToolCacheVolume(t *testing.T) {
 	none := prepared(t, f2, executor.Spec{RunID: "run-2", Workspace: t.TempDir()})
 	if none.ToolCacheDir() != "" {
 		t.Error("a run with no tool cache should report none")
+	}
+}
+
+// A130: a run that shares no tool cache still has one, since the setup-*
+// actions fail without. It is in the run's own directory, and no volume.
+func TestPrepare_ARunsOwnToolCacheIsNoVolume(t *testing.T) {
+	f := &fakeAPI{envFileMissing: true}
+	env := prepared(t, f, executor.Spec{RunID: "run-1", Workspace: t.TempDir(), OwnToolCache: true})
+	want := TempPath + "/" + executor.OwnToolCacheName
+	if env.ToolCacheDir() != want {
+		t.Errorf("ToolCacheDir() = %q, want %q", env.ToolCacheDir(), want)
+	}
+	for _, m := range runHost(t, f, "run-1").Mounts {
+		if m.Target == ToolCachePath {
+			t.Errorf("it mounts %+v", m)
+		}
+	}
+	if _, err := env.Exec(context.Background(), executor.Step{Name: "s", Run: "true"}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	if !slices.Contains(f.execOpts[0].Env, "RUNNER_TOOL_CACHE="+want) {
+		t.Errorf("a step's environment is %q", f.execOpts[0].Env)
+	}
+}
+
+// That directory is there before the first step, which may look into it before
+// anything has made it.
+func TestPrepare_MakesARunsOwnToolCache(t *testing.T) {
+	for _, own := range []bool{true, false} {
+		f := &fakeAPI{envFileMissing: true}
+		e, _ := newExecutor(t, f, nil)
+		env, err := e.Prepare(context.Background(), executor.Spec{RunID: "run-1", Workspace: t.TempDir(), OwnToolCache: own})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = env.Close(context.Background()) })
+		made := slices.ContainsFunc(f.copiedTo, func(c copiedFile) bool {
+			h, ok := c.headers[executor.OwnToolCacheName+"/"]
+			return ok && c.dst == TempPath && h.Typeflag == tar.TypeDir
+		})
+		if made != own {
+			t.Errorf("own tool cache %t: the directory was made: %t", own, made)
+		}
 	}
 }
