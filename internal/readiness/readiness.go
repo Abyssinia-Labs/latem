@@ -189,6 +189,9 @@ type Job struct {
 	Secrets []string
 	Vars    []string
 	Env     string
+	// SecretScopes is where a value for one of Secrets goes when that is not
+	// Env of Repo: a repository's own, or none for the whole machine.
+	SecretScopes map[string][]string
 	// FromVault: a name it reads is held by the vault alone, so reading the
 	// vault is what gives it one (A97).
 	FromVault bool
@@ -986,9 +989,12 @@ func namesItem(repo string, jobs []Job, v Vault, vars bool) (Item, bool) {
 			names = j.Vars
 		}
 		for _, name := range names {
-			label := name
-			if j.Env != "" {
-				label = name + " (" + j.Env + ")"
+			label, scope := name, []string{repo, j.Env}
+			if at, ok := j.SecretScopes[name]; ok && !vars {
+				scope = append(slices.Clone(at), "", "")[:2]
+			}
+			if scope[1] != "" {
+				label = name + " (" + scope[1] + ")"
 			}
 			have := it.Secrets
 			if vars {
@@ -997,7 +1003,7 @@ func namesItem(repo string, jobs []Job, v Vault, vars bool) (Item, bool) {
 			if slices.Contains(have, label) {
 				continue
 			}
-			it.Yours = append(it.Yours, setArgv(v, repo, j.Env, name, vaulted, vars))
+			it.Yours = append(it.Yours, setArgv(v, scope[0], scope[1], name, vaulted && scope[0] != "", vars))
 			if vars {
 				it.Vars = append(it.Vars, label)
 			} else {
@@ -1024,7 +1030,8 @@ func namesItem(repo string, jobs []Job, v Vault, vars bool) (Item, bool) {
 }
 
 // setArgv is the command that sets one name where a job of repo in env reads
-// it first: the environment's own when the job has one.
+// it first: the environment's own when the job has one. repo is "" for a name
+// of the whole machine, which no vault holds.
 func setArgv(v Vault, repo, env, name string, vaulted, vars bool) []string {
 	switch {
 	case vaulted:
@@ -1044,7 +1051,10 @@ func setArgv(v Vault, repo, env, name string, vaulted, vars bool) []string {
 		}
 		return append(argv, name, "<value>")
 	}
-	argv := []string{"latem", "secrets", "set", "--repo", repo}
+	argv := []string{"latem", "secrets", "set"}
+	if repo != "" {
+		argv = append(argv, "--repo", repo)
+	}
 	if env != "" {
 		argv = append(argv, "--env", env)
 	}

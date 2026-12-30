@@ -33,6 +33,19 @@ func (m *memoryKeychain) Remove(_ context.Context, name string) (bool, error) {
 	return ok, nil
 }
 
+func (m *memoryKeychain) Rename(_ context.Context, from, to string) error {
+	if _, taken := m.items[to]; taken {
+		return secrets.ErrTaken
+	}
+	v, ok := m.items[from]
+	if !ok {
+		return secrets.ErrNotFound
+	}
+	m.items[to] = v
+	delete(m.items, from)
+	return nil
+}
+
 // Resolve reads an item back, as the Keychain's provider does.
 func (m *memoryKeychain) Resolve(_ context.Context, name string) (secrets.Value, error) {
 	if v, ok := m.items[name]; ok {
@@ -57,7 +70,7 @@ func fakeStores(t *testing.T, withKeychain bool) *memoryKeychain {
 	newSecretStores = func(p config.Paths) (secretStores, error) {
 		st := secretStores{file: secrets.NewFileStore(p.SecretsEnv)}
 		if kc != nil {
-			st.keychain, st.keychainReader = kc, kc
+			st.keychain = kc
 		}
 		return st, nil
 	}

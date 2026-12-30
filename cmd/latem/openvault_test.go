@@ -13,7 +13,7 @@ import (
 // fakeOpenVault is OpenVault as the commands see it: which collections this
 // machine holds, and the scoped names in each.
 type fakeOpenVault struct {
-	names map[string][]string // collection -> scoped names, as secrets.OpenVaultProvider.Names gives them
+	names map[string][]string // collection -> its entries, as the vault names them: production/KEY
 	// vars is each collection's variables (A96). A collection in names and
 	// not here holds none.
 	vars map[string]secrets.Variables
@@ -73,19 +73,24 @@ func (f *fakeOpenVault) Collections(context.Context) ([]string, error) {
 	return out, nil
 }
 
-func (f *fakeOpenVault) Names(_ context.Context, repos []string) (names, absent []string, err error) {
+func (f *fakeOpenVault) Index(_ context.Context, repos []string) (*secrets.VaultIndex, error) {
 	if f.err != nil {
-		return nil, nil, f.err
+		return nil, f.err
 	}
+	held := map[string][]secrets.VaultEntry{}
+	var absent []string
 	for _, r := range slices.Sorted(slices.Values(repos)) {
-		held, ok := f.names[r]
+		names, ok := f.names[r]
 		if !ok {
 			absent = append(absent, r)
+			continue
 		}
-		names = append(names, held...)
+		held[r] = []secrets.VaultEntry{}
+		for _, n := range names {
+			held[r] = append(held[r], secrets.VaultEntry{Name: n, File: strings.Contains(n, ".")})
+		}
 	}
-	slices.Sort(names)
-	return names, absent, nil
+	return secrets.NewVaultIndex(held, absent...), nil
 }
 
 func (f *fakeOpenVault) Socket() string { return "/home/tester/.openvault/service.sock" }
@@ -165,7 +170,7 @@ func withOpenVaultStores(t *testing.T, ov openVaultLister) *memoryKeychain {
 func TestSecretsList_ListsOpenVaultFirstAndNamesARepositoryWithNoCollection(t *testing.T) {
 	dir := configDirWith(t, secretsConfig+"\n[secrets]\nopenvault = true\n")
 	kc := withOpenVaultStores(t, &fakeOpenVault{names: map[string][]string{
-		"latem-cloud": {secrets.ScopedName("CONVEX_DEPLOY_KEY", "latem-cloud", "production")},
+		"latem-cloud": {"production/CONVEX_DEPLOY_KEY"},
 	}})
 	kc.items[secrets.ScopedName("CONVEX_DEPLOY_KEY", "latem-cloud", "production")] = "x"
 
@@ -210,7 +215,7 @@ func TestSecretsList_OpenVaultIsNotAskedUnlessConfigReadsIt(t *testing.T) {
 func TestSecretsSet_WarnsWhenOpenVaultHoldsTheNameAndIsReadFirst(t *testing.T) {
 	dir := configDirWith(t, secretsConfig+"\n[secrets]\nopenvault = true\n")
 	withOpenVaultStores(t, &fakeOpenVault{names: map[string][]string{
-		"latem-cloud": {secrets.ScopedName("CONVEX_DEPLOY_KEY", "latem-cloud", "production")},
+		"latem-cloud": {"production/CONVEX_DEPLOY_KEY"},
 	}})
 	out, err := latemIn(t, dir, "dk_prod_0123456789\n", "secrets", "set",
 		"--repo", "latem-cloud", "--env", "production", "CONVEX_DEPLOY_KEY")
@@ -227,23 +232,23 @@ type countingLister struct {
 	calls int
 }
 
-func (c *countingLister) Names(ctx context.Context, repos []string) ([]string, []string, error) {
+func (c *countingLister) Index(ctx context.Context, repos []string) (*secrets.VaultIndex, error) {
 	c.calls++
-	return c.openVaultLister.Names(ctx, repos)
+	return c.openVaultLister.Index(ctx, repos)
 }
 
 // A readiness beat reads the inventory once per repository; OpenVault is
 // asked once.
 func TestOnceOpenVault_AsksOncePerSetOfRepositories(t *testing.T) {
-	inner := &countingLister{openVaultLister: &fakeOpenVault{names: map[string][]string{"app": {"app__TOKEN"}}}}
+	inner := &countingLister{openVaultLister: &fakeOpenVault{names: map[string][]string{"app": {"TOKEN"}}}}
 	o := &onceOpenVault{inner: inner}
 	for range 5 {
-		names, _, err := o.Names(context.Background(), []string{"wake", "app"})
-		if err != nil || !slices.Equal(names, []string{"app__TOKEN"}) {
-			t.Fatalf("Names = %v, %v", names, err)
+		index, err := o.Index(context.Background(), []string{"wake", "app"})
+		if err != nil || index.Entry([]string{"app"}, "TOKEN") != "app/TOKEN" || !slices.Equal(index.Absent, []string{"wake"}) {
+			t.Fatalf("Index = %+v, %v", index, err)
 		}
 	}
-	if _, _, err := o.Names(context.Background(), []string{"app"}); err != nil {
+	if _, err := o.Index(context.Background(), []string{"app"}); err != nil {
 		t.Fatal(err)
 	}
 	if inner.calls != 2 {

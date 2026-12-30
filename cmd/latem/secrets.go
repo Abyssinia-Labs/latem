@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -109,7 +110,11 @@ func storedName(name string, scope secretScope) (string, error) {
 	if err := secrets.ValidName(name); err != nil {
 		return "", usageErrorf("%v", err)
 	}
-	stored := secrets.StoredName(name, scope.parts()...)
+	l := secrets.Lookup{Scope: scope.parts(), Name: name}
+	if long := l.TooLong(); long != "" {
+		return "", usageErrorf("%s. Give it a shorter name, here and in the workflow that reads it", long)
+	}
+	stored := l.String()
 	if err := secrets.ValidName(stored); err != nil {
 		// A repository key that starts with a digit makes a name no
 		// provider can hold, and the run's lookup skips that scope.
@@ -124,8 +129,6 @@ func storedName(name string, scope secretScope) (string, error) {
 type secretStores struct {
 	keychain secrets.Store
 	file     secrets.Store
-	// keychainReader reads the Keychain's values back, for `secrets rename`.
-	keychainReader secrets.Provider
 	// openvault lists what the vault holds, and is read only when config.toml
 	// says `[secrets] vault = true`. latem never writes to it: a value
 	// goes in with `latem-vault set`, on whichever machine may write the
@@ -133,10 +136,10 @@ type secretStores struct {
 	openvault openVaultLister
 }
 
-// openVaultLister is [secrets.OpenVaultProvider]'s listings: the scoped names
-// it holds, and a repository's variables (A96).
+// openVaultLister is [secrets.OpenVaultProvider]'s listings: the entries it
+// holds, and a repository's variables (A96).
 type openVaultLister interface {
-	Names(ctx context.Context, repos []string) (names, absent []string, err error)
+	Index(ctx context.Context, repos []string) (*secrets.VaultIndex, error)
 	Variables(ctx context.Context, collection string, envs func(string) bool) (secrets.Variables, error)
 	// ThisDevice names this device as `latem-vault scope` takes it (A97).
 	ThisDevice(ctx context.Context) (string, error)
@@ -206,23 +209,23 @@ func (o *onceOpenVault) Variables(ctx context.Context, collection string, envs f
 }
 
 type onceAnswer struct {
-	names, absent []string
-	err           error
+	index *secrets.VaultIndex
+	err   error
 }
 
-func (o *onceOpenVault) Names(ctx context.Context, repos []string) ([]string, []string, error) {
+func (o *onceOpenVault) Index(ctx context.Context, repos []string) (*secrets.VaultIndex, error) {
 	key := strings.Join(slices.Sorted(slices.Values(repos)), "\x00")
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if a, ok := o.seen[key]; ok {
-		return a.names, a.absent, a.err
+		return a.index, a.err
 	}
-	names, absent, err := o.inner.Names(ctx, repos)
+	index, err := o.inner.Index(ctx, repos)
 	if o.seen == nil {
 		o.seen = map[string]onceAnswer{}
 	}
-	o.seen[key] = onceAnswer{names, absent, err}
-	return names, absent, err
+	o.seen[key] = onceAnswer{index, err}
+	return index, err
 }
 
 // newSecretStores is a seam: a test must never write to, list, or delete from
@@ -238,19 +241,8 @@ var newSecretStores = func(paths config.Paths) (secretStores, error) {
 			return st, err
 		}
 		st.keychain = kc
-		if st.keychainReader, err = secrets.NewKeychainProvider("", secrets.ExecRunner{}); err != nil {
-			return st, err
-		}
 	}
 	return st, nil
-}
-
-// reader reads what s holds, by the name it is stored under.
-func (s secretStores) reader(paths config.Paths, of secrets.Store) secrets.Provider {
-	if of.Name() == "keychain" {
-		return s.keychainReader
-	}
-	return secrets.NewFileProvider(paths.SecretsEnv)
 }
 
 // chosen is the one store --store names, or all of them.
@@ -346,7 +338,9 @@ Setting a name that already has a value replaces it.`,
 				return err
 			}
 			defer value.Zero()
-			if err := dst.Set(cmd.Context(), stored, value); err != nil {
+			if err := secrets.Change(cmd.Context(), paths.Dir, func() error {
+				return dst.Set(cmd.Context(), stored, value)
+			}); err != nil {
 				return err
 			}
 
@@ -397,15 +391,11 @@ func openVaultShadow(ctx context.Context, stores secretStores, sc secretScope, n
 	if err != nil || !cfg.Secrets.Vault {
 		return ""
 	}
-	collection, entry, err := secrets.OpenVaultEntry(sc.parts(), name)
+	index, err := stores.openvault.Index(ctx, []string{sc.repo})
 	if err != nil {
 		return ""
 	}
-	names, _, err := stores.openvault.Names(ctx, []string{sc.repo})
-	if err != nil || !slices.Contains(names, secrets.StoredName(name, sc.parts()...)) {
-		return ""
-	}
-	return collection + "/" + entry
+	return index.Entry(sc.parts(), name)
 }
 
 // storeWord names a store in a sentence.
@@ -636,10 +626,7 @@ is the service manager's, not this shell's.`,
 			}
 			var rows [][]string
 			unclear := 0
-			for _, e := range inv.entries(cfg) {
-				if sc.repo != "" && (e.scope.repo != sc.repo || (sc.env != "" && !sameEnv(e.scope.env, sc.env))) {
-					continue
-				}
+			for _, e := range inv.entries(cfg, sc) {
 				if e.unclear {
 					unclear++
 				}
@@ -699,7 +686,8 @@ With --stored, NAME is the whole name as the store has it, for one that
 				}
 				of = sc.String()
 			}
-			stores, err := newSecretStores(config.DerivePaths(configDir()))
+			paths := config.DerivePaths(configDir())
+			stores, err := newSecretStores(paths)
 			if err != nil {
 				return err
 			}
@@ -709,15 +697,20 @@ With --stored, NAME is the whole name as the store has it, for one that
 			}
 			out := cmd.OutOrStdout()
 			removed := 0
-			for _, s := range targets {
-				ok, err := s.Remove(cmd.Context(), stored)
-				if err != nil {
-					return err
+			if err := secrets.Change(cmd.Context(), paths.Dir, func() error {
+				for _, s := range targets {
+					ok, err := s.Remove(cmd.Context(), stored)
+					if err != nil {
+						return err
+					}
+					if ok {
+						removed++
+						printf(out, "removed %s (%s) from the %s\n", args[0], of, storeWord(s))
+					}
 				}
-				if ok {
-					removed++
-					printf(out, "removed %s (%s) from the %s\n", args[0], of, storeWord(s))
-				}
+				return nil
+			}); err != nil {
+				return err
 			}
 			if removed == 0 && asKept {
 				return fmt.Errorf("nothing is stored as %s", stored)
@@ -735,13 +728,15 @@ With --stored, NAME is the whole name as the store has it, for one that
 }
 
 // inventory is every stored secret name on the machine and where each is
-// held. It is built from names alone; no value is read.
+// held. It is built from names alone: no value is kept, and none but
+// secrets.env's is read, which has its names and its values in one file.
 type inventory struct {
-	// byName maps a stored (scoped) name to its stores, in chain order.
-	byName map[string][]string
-	// noCollection are the configured repositories OpenVault holds no
-	// collection for on this machine, when it is read.
-	noCollection []string
+	// vault is what the vault holds for the configured repositories, nil when
+	// it is not read or does not answer.
+	vault *secrets.VaultIndex
+	// flat are the stores that keep a value under one name, in the order a run
+	// asks them, after the vault.
+	flat []*secrets.Index
 	// openvaultErr is why OpenVault could not be listed: most often, its
 	// service is not running. Its names are then absent, and so is every
 	// run's answer from it, so a list without them is the truth about what a
@@ -750,34 +745,62 @@ type inventory struct {
 }
 
 // secretInventory lists stored names from every store and from
-// [secrets.commands].
+// [secrets.commands]. LATEM_SECRET_* variables are not in it: they are in the
+// environment of the agent and not of this command.
 func secretInventory(ctx context.Context, cfg *config.Config, stores secretStores) (inventory, error) {
-	inv := inventory{byName: map[string][]string{}}
+	var inv inventory
 	if cfg.Secrets.Vault && stores.openvault != nil {
-		// First, as the chain reads it (A86). Only the configured
-		// repositories' collections: the vault's others are not latem's.
-		names, absent, err := stores.openvault.Names(ctx, slices.Sorted(maps.Keys(cfg.Repos)))
-		inv.noCollection, inv.openvaultErr = absent, err
-		for _, n := range names {
-			inv.byName[n] = append(inv.byName[n], secrets.VaultStore)
+		// Only the configured repositories' collections: the vault's others
+		// are not latem's.
+		inv.vault, inv.openvaultErr = stores.openvault.Index(ctx, slices.Sorted(maps.Keys(cfg.Repos)))
+		if inv.openvaultErr != nil {
+			inv.vault = nil
 		}
 	}
 	for _, s := range stores.all() {
 		if s == nil {
 			continue // none configured: doctor reads needs, not secrets
 		}
-		names, err := s.Names(ctx)
+		x, err := secrets.IndexOf(ctx, s)
 		if err != nil {
 			return inv, err
 		}
-		for _, n := range names {
-			inv.byName[n] = append(inv.byName[n], s.Name())
-		}
+		inv.flat = append(inv.flat, x)
 	}
-	for n := range cfg.Secrets.Commands {
-		inv.byName[n] = append(inv.byName[n], "command")
+	if len(cfg.Secrets.Commands) > 0 {
+		inv.flat = append(inv.flat, secrets.NewIndex("command", slices.Collect(maps.Keys(cfg.Secrets.Commands))...))
 	}
 	return inv, nil
+}
+
+// chain asks the inventory as a run asks the stores: the same [secrets.Chain],
+// in the same order (A86), over what they list.
+func (inv inventory) chain(vault bool) *secrets.Chain {
+	var providers []secrets.Provider
+	if vault && inv.vault != nil {
+		providers = append(providers, inv.vault)
+	}
+	for _, x := range inv.flat {
+		providers = append(providers, x)
+	}
+	return secrets.NewChain(providers...)
+}
+
+// find is what job gets for name, as the run would find it. An error is what
+// the run would stop with.
+func (inv inventory) find(ctx context.Context, job secrets.Reader, name string) (secrets.Found, error) {
+	return job.Find(ctx, inv.chain(true), name)
+}
+
+// onlyInVault reports whether the vault alone holds name for job, so that
+// without reading the vault it would read as unset (A97).
+func (inv inventory) onlyInVault(ctx context.Context, job secrets.Reader, name string) bool {
+	with, err := inv.find(ctx, job, name)
+	if err != nil || !with.Held {
+		return false
+	}
+	without, err := job.Find(ctx, inv.chain(false), name)
+	return err == nil && !without.Held
 }
 
 // printOpenVault says what the vault could not list for sc, by name: a
@@ -788,78 +811,15 @@ func (inv inventory) printOpenVault(w io.Writer, sc secretScope) {
 		printf(w, "%v — the vault's names are not listed\n", inv.openvaultErr)
 		return
 	}
-	for _, repo := range inv.noCollection {
+	if inv.vault == nil {
+		return
+	}
+	for _, repo := range inv.vault.Absent {
 		if sc.repo == "" || sc.repo == repo {
 			printf(w, "vault: this machine has no collection %s, so none of %s's secrets come from the vault here\n",
 				repo, repo)
 		}
 	}
-}
-
-// inEnvironment reports whether name is stored for repo's environment env
-// itself, not wider.
-func (inv inventory) inEnvironment(name, repo, env string) bool {
-	return repo != "" && env != "" && len(inv.byName[secrets.StoredName(name, repo, env)]) > 0
-}
-
-// has reports whether name resolves anywhere for a job of repo in env, the
-// way the run looks it up (internal/run's resolveWorkflowSecrets): repo and
-// environment, then repo, then the machine.
-func (inv inventory) has(name, repo, env string) bool {
-	for _, sc := range lookupScopes(repo, env) {
-		if len(inv.byName[secrets.StoredName(name, sc...)]) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// refused is the stored name that has a job of repo in env refused when it
-// reads name, and what the job looked for: one that can be read as another
-// secret too, where nothing narrower answers (A131). It is "" when there is
-// none.
-func (inv inventory) refused(name string, scopes [][]string) (string, secrets.Lookup) {
-	for _, sc := range scopes {
-		if len(inv.byName[secrets.StoredName(name, sc...)]) > 0 {
-			break
-		}
-		if plain := secrets.ScopedName(name, sc...); len(inv.byName[plain]) > 0 {
-			return plain, secrets.Lookup{Scope: sc, Name: name}
-		}
-	}
-	return "", secrets.Lookup{}
-}
-
-// onlyInVault reports whether the vault alone holds name for a job of repo in
-// env, so that without reading the vault it would read as unset (A97).
-func (inv inventory) onlyInVault(name, repo, env string) bool {
-	found := false
-	for _, sc := range lookupScopes(repo, env) {
-		for _, store := range inv.byName[secrets.StoredName(name, sc...)] {
-			if store != secrets.VaultStore {
-				return false
-			}
-			found = true
-		}
-	}
-	return found
-}
-
-// sameEnv reports whether two names are one environment: stored alike (A131).
-func sameEnv(a, b string) bool { return secrets.ScopedName("", a) == secrets.ScopedName("", b) }
-
-// lookupScopes are the scopes a job of repo in env reads a name under, most
-// specific first.
-func lookupScopes(repo, env string) [][]string {
-	switch {
-	case repo == "":
-		// A checkout this machine has no [repos.*] entry for: only the
-		// machine-wide name could answer.
-		return [][]string{nil}
-	case env != "":
-		return [][]string{{repo, env}, {repo}, nil}
-	}
-	return [][]string{{repo}, nil}
 }
 
 // inventoryEntry is one stored name, decoded into its scope.
@@ -885,35 +845,75 @@ func (e inventoryEntry) scopeLabel() string {
 	}
 }
 
-// entries decodes every stored name back into a scope and a name.
+// entries is what sc has in every store, by scope and name; the zero scope is
+// all of it.
 //
-// A repository is one this config has: its key's scoped form is what is
-// stored. MY__KEY with no repository MY here is not read as anything, since it
-// may be what a repository that was removed left behind. An environment comes
-// back as it is stored, prod_eu for prod-eu.
-func (inv inventory) entries(cfg *config.Config) []inventoryEntry {
+// The stores of flat names are read back from them. A repository is one this
+// config has: its key's scoped form is what is stored. MY__KEY with no
+// repository MY here is not read as anything, since it may be what a repository
+// that was removed left behind. An environment comes back as it is stored,
+// prod_eu for prod-eu, and is the one it is listed for in either spelling.
+//
+// The vault keeps the parts as they are, and finds each by its own spelling
+// alone, so that is how it is listed.
+func (inv inventory) entries(cfg *config.Config, sc secretScope) []inventoryEntry {
 	repoOf := map[string]string{}
 	for key := range cfg.Repos {
 		repoOf[strings.TrimSuffix(secrets.ScopedName("", key), secrets.ScopeSeparator)] = key
 	}
 	var out []inventoryEntry
-	for _, stored := range slices.Sorted(maps.Keys(inv.byName)) {
-		e := inventoryEntry{name: stored, stores: inv.byName[stored]}
-		scope, name, ok := secrets.ParseStored(stored)
-		key := ""
-		if len(scope) > 0 {
-			key = repoOf[scope[0]]
+	add := func(e inventoryEntry, store string, inEnv bool) {
+		if sc.repo != "" && (e.scope.repo != sc.repo || (sc.env != "" && !inEnv)) {
+			return
 		}
-		switch {
-		case !ok, len(scope) > 0 && key == "":
-			e.unclear = true
-		default:
-			e.name, e.scope.repo = name, key
-			if len(scope) == 2 {
-				e.scope.env = scope[1]
-			}
+		if i := slices.IndexFunc(out, func(o inventoryEntry) bool {
+			return o.scope == e.scope && o.name == e.name && o.unclear == e.unclear
+		}); i >= 0 {
+			out[i].stores = append(out[i].stores, store)
+			return
 		}
+		e.stores = []string{store}
 		out = append(out, e)
 	}
+	if inv.vault != nil {
+		for _, l := range inv.vault.Listed() {
+			e := inventoryEntry{name: l.Name, scope: secretScope{repo: l.Scope[0]}}
+			if len(l.Scope) == 2 {
+				e.scope.env = l.Scope[1]
+			}
+			add(e, secrets.VaultStore, e.scope.env == sc.env)
+		}
+	}
+	for _, x := range inv.flat {
+		for _, stored := range x.Names() {
+			e := inventoryEntry{name: stored}
+			scope, name, ok := secrets.ParseStored(stored)
+			key := ""
+			if len(scope) > 0 {
+				key = repoOf[scope[0]]
+			}
+			switch {
+			case !ok, len(scope) > 0 && key == "":
+				e.unclear = true
+			default:
+				e.name, e.scope.repo = name, key
+				if len(scope) == 2 {
+					e.scope.env = scope[1]
+				}
+			}
+			add(e, x.Name(), secrets.ScopedName("", e.scope.env) == secrets.ScopedName("", sc.env))
+		}
+	}
+	slices.SortStableFunc(out, func(a, b inventoryEntry) int {
+		return cmp.Or(strings.Compare(a.sortKey(), b.sortKey()), strings.Compare(a.scope.env, b.scope.env))
+	})
 	return out
+}
+
+// sortKey is the entry's name in a store of flat ones.
+func (e inventoryEntry) sortKey() string {
+	if e.unclear {
+		return e.name
+	}
+	return secrets.StoredName(e.name, e.scope.parts()...)
 }

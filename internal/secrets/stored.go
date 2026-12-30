@@ -127,21 +127,65 @@ func (e *UnclearNameError) Error() string {
 		msg, only, asked, RenameAdvice(e.Store, e.Stored, e.Asked))
 }
 
+// TooLong says that no store can hold l's value: its stored name would be over
+// [MaxNameLength] bytes. A shorter name helps, for the secret as the workflow
+// reads it, since the stored one is made of it. It is "" for one that fits.
+func (l Lookup) TooLong() string {
+	n := len(l.String())
+	if n <= MaxNameLength {
+		return ""
+	}
+	return fmt.Sprintf("the name is too long: %s would be stored under %d bytes, and a store takes %d",
+		l.describe(), n, MaxNameLength)
+}
+
+// shorter stands for the name that a person has to choose.
+const shorter = "SHORTER_NAME"
+
 // RenameAdvice is what makes a value that store holds as stored readable as l.
 func RenameAdvice(store, stored string, l Lookup) string {
-	switch to := l.String(); store {
-	case "file", "keychain":
-		return "types: " + RenameCommand(stored, l)
-	case "env":
-		return fmt.Sprintf("renames the variable to %s%s", EnvPrefix, to)
-	default:
-		return "renames it there to " + to
+	first := ""
+	if long := l.TooLong(); long != "" {
+		first = fmt.Sprintf("gives it a shorter name in the workflow, because %s, and then ", long)
+		l.Name = shorter
 	}
+	switch store {
+	case "file", "keychain":
+		return first + "types: " + RenameCommand(stored, l)
+	}
+	return first + renameThere(store, l)
+}
+
+// Fix is the refusal's remedy on a line of its own: the command, or for a store
+// that latem doesn't write, what to change there.
+func (e *UnclearNameError) Fix() string {
+	l := e.Asked
+	if l.TooLong() != "" {
+		l.Name = shorter
+	}
+	switch e.Store {
+	case "file", "keychain":
+		return RenameCommand(e.Stored, l)
+	}
+	return fmt.Sprintf("# %s has %s: whoever runs this machine %s", storeTitle(e.Store), e.Stored, renameThere(e.Store, l))
+}
+
+func renameThere(store string, l Lookup) string {
+	if store == "env" {
+		return fmt.Sprintf("renames the variable to %s%s", EnvPrefix, l)
+	}
+	return "renames it there to " + l.String()
 }
 
 // RenameCommand is the command that has stored hold l's value from now on.
 func RenameCommand(stored string, l Lookup) string {
-	words := []string{"latem", "secrets", "rename", "--stored", stored}
+	return command([]string{"latem", "secrets", "rename", "--stored", stored}, l)
+}
+
+// SetCommand is the command that stores a value for l.
+func SetCommand(l Lookup) string { return command([]string{"latem", "secrets", "set"}, l) }
+
+func command(words []string, l Lookup) string {
 	for i, flag := range []string{"--repo", "--env"} {
 		if i < len(l.Scope) {
 			words = append(words, flag, shellQuote(l.Scope[i]))

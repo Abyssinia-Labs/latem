@@ -92,8 +92,9 @@ Among the checks worth knowing about:
 
 - **Stored secrets that no job is given** (A131), because the name they are
   stored under can be read as two different ones, each with the command that
-  renames it. Silent when there is none, and only names are read. See
-  [Where secret values live](secrets.md).
+  renames it. Silent when there is none, and only names are read. A name that
+  is in order by itself, and not what a workflow means by it, is
+  `latem workflows check`'s to find. See [Where secret values live](secrets.md).
 
 `latem doctor --secrets` also resolves every locally-known secret name — names
 only, never values — and warns about any short enough that the redactor will

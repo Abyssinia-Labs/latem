@@ -498,6 +498,7 @@ func precheckTry(
 	// that did not answer then stopped it; this is the same answer.
 	vars, varsErr := repoVarsIn(ctx, cfg, stores, t)
 	rep := checkReport{aliases: map[string][]string{}}
+	t.local = true
 	jr := checkJob(ctx, cfg, t, inv, vars, fetcher, fsys, parsed, &plannedFile{pw: pw, ev: ev, all: []protocol.Event{ev}}, pj, &rep)
 	st := newStyler(w)
 	for _, f := range jr.findings {

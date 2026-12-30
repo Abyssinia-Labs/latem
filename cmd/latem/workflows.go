@@ -159,6 +159,9 @@ type checkTarget struct {
 	// without one an empty directory, so a pattern matches nothing rather
 	// than refusing the job.
 	workspace string
+	// local is a job that a person here starts with `latem try`, which has no
+	// GitHub token of its own (A76).
+	local bool
 }
 
 func runWorkflowsCheck(cmd *cobra.Command, dir string, f workflowsCheckFlags) error {
@@ -498,6 +501,8 @@ type jobReport struct {
 	// artifactsFrom is the jobs whose uploads its downloads read (A84).
 	artifactsFrom []string
 	environment   string
+	// secretAt is where a value for each of secrets would be stored.
+	secretAt map[string][]string
 	// stopped: this machine's variables keep the job from running here, on
 	// every event it was checked against, so nothing it needs is in the way.
 	stopped bool
@@ -682,16 +687,16 @@ func analyzeWorkflows(ctx context.Context, cfg *config.Config, t checkTarget, st
 		rep.workflows = append(rep.workflows, wr)
 	}
 	if data, err := fs.ReadFile(fsys, registry.Path); err == nil {
-		rep.workflows = append(rep.workflows, checkRegistry(cfg, t, inv, fsys, data))
+		rep.workflows = append(rep.workflows, checkRegistry(ctx, cfg, inv, fsys, data))
 	}
 	checkVersions(ctx, cfg, t, fsys, &rep)
 	return rep, nil
 }
 
 // checkRegistry checks .latem/jobs.yaml's jobs: whether a runner here takes
-// each, and the secrets it declares. Its labels are matched as written —
+// each, and the secrets it declares, which are the whole machine's. Its labels are matched as written —
 // [label_aliases] maps a workflow's runs-on, not these.
-func checkRegistry(cfg *config.Config, t checkTarget, inv inventory, fsys fs.FS, data []byte) workflowReport {
+func checkRegistry(ctx context.Context, cfg *config.Config, inv inventory, fsys fs.FS, data []byte) workflowReport {
 	wr := workflowReport{file: registry.Path, name: registry.Path, events: []string{"any ref this machine allows"}}
 	reg, err := registry.Parse(data)
 	if err != nil {
@@ -707,7 +712,7 @@ func checkRegistry(cfg *config.Config, t checkTarget, inv inventory, fsys fs.FS,
 		}
 		jr.runner = checkRegistryRunner(cfg, job, fail)
 		jr.carrier = jr.runner
-		checkSecrets(t, inv, job, &jr)
+		checkSecrets(ctx, cfg, inv, secrets.Reader{}, job, &jr)
 		wr.jobs = append(wr.jobs, jr)
 	}
 	return wr
@@ -979,7 +984,11 @@ func checkJob(
 			}
 		}
 	}
-	checkSecrets(t, inv, job, &jr)
+	who := secrets.Reader{Repo: t.repoKey, Env: job.Environment, From: job.SecretsFrom}
+	checkSecrets(ctx, cfg, inv, who, job, &jr)
+	if t.local {
+		checkOwnToken(ctx, inv, who, job, &jr)
+	}
 	checkJobVars(fsys, w, pj.Key, t, set, job.Environment, &jr)
 	return jr
 }
@@ -1253,56 +1262,50 @@ func aliasTarget(label string, have map[string]bool) []string {
 	return nil
 }
 
-// checkSecrets names the secrets the job reads that no store here holds under
-// any scope its run would look in.
-func checkSecrets(t checkTarget, inv inventory, job *registry.Job, jr *jobReport) {
-	var missing, notPassed []string
-	refused := func(name string, scopes [][]string) bool {
-		stored, l := inv.refused(name, scopes)
-		if stored != "" {
-			jr.findings = append(jr.findings, finding{level: levelFail,
-				text: fmt.Sprintf("this job is refused: a value is stored as %s, which can be read as %s and as another secret",
-					stored, name),
-				fixes: []string{secrets.RenameCommand(stored, l)}})
-		}
-		return stored != ""
-	}
+// checkSecrets says what the job's run would find of its secrets here: it asks
+// what the stores list as the run asks the stores (A131), and names each secret
+// that has no value, or that the run would stop at.
+func checkSecrets(
+	ctx context.Context, cfg *config.Config, inv inventory, who secrets.Reader, job *registry.Job, jr *jobReport,
+) {
+	var notPassed []string
+	// missing are the names as they are looked up last, and at where a value
+	// for each would be stored.
+	var missing []string
+	at := map[string][]string{}
 	for _, name := range job.Secrets {
-		// GITHUB_TOKEN is minted for the job by the control plane (A52).
-		if name == workflow.TokenSecret {
+		// GITHUB_TOKEN is minted for a workflow's job by the control plane (A52).
+		if name == workflow.TokenSecret && who.Repo != "" {
 			continue
 		}
-		if job.SecretsFrom == nil {
-			if refused(name, lookupScopes(t.repoKey, job.Environment)) {
-				continue
-			}
-			if !inv.has(name, t.repoKey, job.Environment) {
-				missing = append(missing, name)
-			}
-			jr.fromVault = jr.fromVault || inv.onlyInVault(name, t.repoKey, job.Environment)
-			continue
-		}
-		// A called workflow's job (A82): its environment's own, else what
-		// its callers pass it as.
-		if inv.inEnvironment(name, t.repoKey, job.Environment) {
-			continue
-		}
-		if t.repoKey != "" && job.Environment != "" && refused(name, [][]string{{t.repoKey, job.Environment}}) {
-			continue
-		}
-		switch from := job.SecretsFrom[strings.ToUpper(name)]; {
-		case from == "":
+		got, err := inv.find(ctx, who, name)
+		switch {
+		case err != nil:
+			jr.findings = append(jr.findings, refusedSecret(name, err))
+		case got.File && jr.runner != "" && !isNative(cfg, jr.runner):
+			jr.findings = append(jr.findings, finding{level: levelFail, text: fmt.Sprintf(
+				"this job is refused: %s is a vault file, which reaches a step only on a native runner, and %s is none",
+				name, jr.runner)})
+		case got.Held:
+			jr.fromVault = jr.fromVault || inv.onlyInVault(ctx, who, name)
+		case who.Passed(name) == "":
 			notPassed = append(notPassed, name)
-		case refused(from, lookupScopes(t.repoKey, "")):
-		case !inv.has(from, t.repoKey, ""):
-			missing = append(missing, from)
+		default:
+			// Most specific first, but what a caller passes is never its
+			// environment's.
+			for _, l := range who.Lookups(name) {
+				if l.Name == who.Passed(name) && (who.From == nil || len(l.Scope) < 2) {
+					missing, at[l.Name] = append(missing, l.Name), l.Scope
+					break
+				}
+			}
 		}
 	}
 	if len(notPassed) > 0 {
 		jr.findings = append(jr.findings, finding{level: levelWarn, text: "secrets the workflow calling this job " +
 			"does not pass, which read as empty: " + strings.Join(notPassed, ", ")})
 	}
-	jr.secrets, jr.environment = missing, job.Environment
+	jr.secrets, jr.secretAt, jr.environment = missing, at, job.Environment
 	if len(missing) == 0 {
 		return
 	}
@@ -1311,17 +1314,45 @@ func checkSecrets(t checkTarget, inv inventory, job *registry.Job, jr *jobReport
 		where = "for environment " + job.Environment
 	}
 	f := finding{level: levelFail, text: fmt.Sprintf("secrets with no value %s: %s", where, strings.Join(missing, ", "))}
-	scope := ""
-	if t.repoKey != "" {
-		scope = "--repo " + t.repoKey + " "
-		if job.Environment != "" {
-			scope += "--env " + job.Environment + " "
-		}
-	}
 	for _, n := range missing {
-		f.fixes = append(f.fixes, "latem secrets set "+scope+n)
+		f.fixes = append(f.fixes, secrets.SetCommand(secrets.Lookup{Scope: at[n], Name: n}))
 	}
 	jr.findings = append(jr.findings, f)
+}
+
+// checkOwnToken says when a try stops at GITHUB_TOKEN. No control plane minted
+// one for it, so it is a secret of this machine like any other (A76), and only
+// one that is not there reads as empty.
+func checkOwnToken(ctx context.Context, inv inventory, who secrets.Reader, job *registry.Job, jr *jobReport) {
+	if !slices.Contains(job.Secrets, workflow.TokenSecret) {
+		return
+	}
+	if _, err := inv.find(ctx, who, workflow.TokenSecret); err != nil {
+		jr.findings = append(jr.findings, refusedSecret(workflow.TokenSecret, err))
+	}
+}
+
+// refusedSecret is a job that stops at name with err.
+func refusedSecret(name string, err error) finding {
+	f := finding{level: levelFail, text: fmt.Sprintf("this job is refused at the secret %s: %v", name, err)}
+	var unclear *secrets.UnclearNameError
+	if errors.As(err, &unclear) {
+		f.text = fmt.Sprintf("this job is refused: a value is stored as %s, which can be read as %s and as another secret",
+			unclear.Stored, unclear.Asked.Name)
+		if long := unclear.Asked.TooLong(); long != "" {
+			f.text += ". Give it a shorter name in the workflow, because " + long
+		}
+		f.fixes = []string{unclear.Fix()}
+	}
+	return f
+}
+
+// isNative reports whether the runner called name runs a job on the machine
+// itself.
+func isNative(cfg *config.Config, name string) bool {
+	return slices.ContainsFunc(cfg.Runners, func(r *config.Runner) bool {
+		return r.Name == name && r.Executor == config.ExecutorNative
+	})
 }
 
 // varRef finds ${{ vars.NAME }} and vars['NAME'] in a workflow's text. A

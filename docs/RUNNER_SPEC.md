@@ -1235,7 +1235,7 @@ Rules:
 - A workflow job's variables are read from the vault too, with `[secrets] vault = true` (A104): a variable entry, never a secret's, in each scope before config.toml's (A96).
 - A secret is asked for by its parts, a repository, an environment and a name, in every link of the chain. A link that holds one flat name for it answers only when that name can be read as those parts and no others; one that can be read in two ways is given to no job, which is refused with the command that renames it (A131).
 - `latem secrets copy --to HOST [--repo R] [--env E] NAME...` reads each value from secrets.env or the Keychain here, under exactly that scope, and hands it to `latem secrets set` on HOST over ssh, on its stdin (A73).
-- A name secrets.env defines twice has no value, and the error names its lines; every other name in the file still resolves. `secrets set --store file` keeps one line and `secrets rm --store file` removes them all (A73).
+- A name secrets.env defines twice has no value, and the error names its lines; every other name in the file still resolves. `secrets set --store file` keeps one line and `secrets rm --store file` removes them all (A73); the error gives both with the name's repository and environment as flags (A131).
 
 ---
 
@@ -6851,11 +6851,58 @@ A job in `.latem/jobs.yaml` declares names without a repository or an environmen
 **One environment.** Two spellings that are stored alike are the same environment for secrets: `prod-eu`, `prod_eu` and
 `prod.eu`. Capitals count here, as they are stored.
 
-**The commands.** `latem secrets rename --stored STORED [--repo R] [--env E] NAME` reads the value, writes it under the
-name for those parts, reads it back, and only then removes `STORED`, in each store of `secrets set` that has it. It
-prints names and never the value, and stops when the new name is taken. `latem secrets rm --stored NAME` removes one by
-its whole stored name. `latem secrets list` shows a name that is no secret of the machine or of a repository in its
-config with the scope `?`, `latem doctor` warns of it, and `latem workflows check` fails a job that a run would refuse.
+**The vault** keeps the parts and is asked by them, spelled as the workflow spells them. An entry `prod-eu/KEY` answers a
+job that writes `prod-eu` and none that writes `prod_eu`, and `latem secrets list` and `latem workflows check` say the same.
 
-**Upgrading.** `latem doctor` names what needs a rename. An earlier latem put back does not find a value in the exact
-form; `latem secrets set` there files it again.
+**One rule, asked by everybody.** What a job's name is looked up as is made in one place, from its repository, its
+environment, what its caller passes it and whether it was released. The run asks the stores with it. `latem workflows
+check`, `latem try` and what `latem setup` counts ask the same chain, in the same order, over the stores' listings. So a
+check says that a job is refused when its run would be. Within one scope the stores are asked in turn, and each for both
+forms: a store that is asked first and has only the old form stops the run, though a later one has the exact form. The
+check doesn't see a `LATEM_SECRET_*` variable, which is in the agent's environment, nor read a value: a command that
+prints nothing, or an item in the Keychain with an empty value, is there for it.
+
+`latem doctor` and `latem secrets list` have the stored names and no job. They name what is unclear by itself.
+`app__MY__KEY` is clear by itself, as `KEY` of the environment `MY`, and whether a workflow means `MY__KEY` by it only
+`latem workflows check` can tell.
+
+**The commands.** `latem secrets rename --stored STORED [--repo R] [--env E] NAME` has the value that is stored as
+`STORED` stored under the name for those parts, in each store of `secrets set` that has it. It is one step:
+
+- `secrets set`, `rm` and `rename` hold one lock across processes, `secrets.lock` in the config directory, while they
+  look at a store and change it.
+- In secrets.env the name changes on its line, and the file is replaced once. In the Keychain an item is added, which
+  fails if there is one, then read back, and only then the old one is deleted.
+- The new name has to be free in every store that was chosen, and in `[secrets.commands]`. Otherwise nothing changes.
+- No command writes a secrets.env over the 1 MiB that is read of one. The one that was there stays.
+
+It prints names and never the value. A name whose exact form is over 128 bytes has none, and every message says that it
+needs a shorter name, in the store and in the workflow. `latem secrets rm --stored NAME` removes one by its whole stored
+name. `latem secrets list` shows a name that is no secret of the machine or of a repository in its config with the scope
+`?`, `latem doctor` warns of it, and `latem workflows check` fails a job that a run would refuse.
+
+**Every place that reads a value**, and the test that a job gets none there that is another repository's or
+environment's. `run`, `secrets`, `agent`, `repovars` are packages under `internal/`.
+
+| Read by | From | Test |
+|---|---|---|
+| A workflow job, `${{ secrets.NAME }}` | every store, by A50's scopes | `run` `TestSecretsAreReadByTheirPartsAndNeverAsAnothers`, `TestEveryStoreGivesAJobItsOwn`, `TestTheCheckSaysWhatARunDoes` |
+| A job in `.latem/jobs.yaml`, `secrets:` | every flat store, the machine's own | `run` `TestAJobsYAMLJobReadsNoRepositorysOrEnvironmentsSecret`, `TestEveryStoreGivesAJobItsOwn` |
+| A called workflow's job, `secrets: inherit` or a list (A82) | as its caller, and its own environment | `run` `TestACalledWorkflowsJobReadsWhatItIsPassedAndNoOthers` |
+| A released job (A129) | its environment and nothing wider | `run` `TestRelease_AJobTheOwnerSignedRunsWithItsEnvironmentsSecretsAlone`, `secrets` `TestReaderLookups` |
+| A pull request's job (A85) | nothing before its approval, then as a workflow job | `run` `TestPullRequest_AForksJobGetsNoSecretsUntilItsCommitIsApproved` |
+| A step that reads a vault file (A88) | the vault, by the parts | `run` `TestEveryStoreGivesAJobItsOwn` |
+| `GITHUB_TOKEN` | minted for the job; without one, as any other name | `run` `TestATokenOfTheMachineIsTheRepositorysOwn` |
+| The fetch of a commit (A72) | the token that came with the job, and no store | `run` `TestExecute_FetchToken` |
+| `${{ vars.NAME }}` (A96) | config.toml by its tables, the vault by the parts | `run` `TestAVariableIsTheRepositorysAndTheEnvironmentsOwn` |
+| A native step's environment | the agent's own, without `LATEM_*` | `executor/native` `TestBuildEnviron_DropsTheAgentsLatemNamespace` |
+| `latem workflows check`, `latem try`, `latem setup` | the listings | `cmd/latem` `TestWorkflowsCheck_SaysWhatTheRunDoesForAnyStores` |
+| `latem store check`, by a repository and `--env` | every store, by A50's scopes | `cmd/latem` `TestStoreCheck_SecretsAreLookedUpAsARunLooksThemUp` |
+| `latem secrets copy` | secrets.env and the Keychain, exactly one scope | `cmd/latem` `TestSecretsCopy_StopsAtANameWithTwoReadings` |
+
+The pull of an image, the install of a tool and an identity token read no value from a store.
+
+**Upgrading.** `latem doctor` and then `latem workflows check` for each repository name what needs a rename, and can be
+asked of the new latem before it is the one that runs. The renames come after the update: an earlier latem does not find a
+value in the exact form, and would give a workflow an empty one. Put back, it needs the value again, from its own
+`latem secrets set`.

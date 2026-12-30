@@ -53,7 +53,7 @@ func setupPlanIn(t *testing.T, dir string) readiness.Plan {
 // and the next plan has no secrets or variables item.
 func TestSetupOpenVault_AVaultNotReadYetIsTurnedOnByApply(t *testing.T) {
 	ov := &fakeOpenVault{device: "Mini",
-		names: map[string][]string{"app": {secrets.ScopedName("TOKEN", "app", "staging")}},
+		names: map[string][]string{"app": {"staging/TOKEN"}},
 		vars:  map[string]secrets.Variables{"app": {"staging": {"BASE_URL": "https://staging.example.invalid"}}}}
 	dir, _ := vaultMachine(t, ov)
 
@@ -131,7 +131,7 @@ func TestSetupOpenVault_ACollectionThisDeviceLacksIsScopedByThePerson(t *testing
 // answers, what it holds closes the rest.
 func TestSetupOpenVault_AServiceThatDoesNotAnswerIsInstalledByApply(t *testing.T) {
 	ov := &fakeOpenVault{device: "Mini", err: stoppedOpenVault,
-		names: map[string][]string{"app": {secrets.ScopedName("TOKEN", "app", "staging")}},
+		names: map[string][]string{"app": {"staging/TOKEN"}},
 		vars:  map[string]secrets.Variables{"app": {"staging": {"BASE_URL": "https://staging.example.invalid"}}}}
 	dir, rec := vaultMachine(t, ov)
 	writeConfig(t, dir, readConfigFile(t, dir)+"\n[secrets]\nopenvault = true\n")
@@ -197,7 +197,7 @@ func TestSetupOpenVault_WithoutItTheFixIsThisMachines(t *testing.T) {
 // release. A key known to open alone is not told what a passphrase needs.
 func TestSetupOpenVault_ApplyTakesTheOldIDAndRunsTheInstallItself(t *testing.T) {
 	ov := &fakeOpenVault{device: "Mini", err: stoppedOpenVault, keyKnown: true,
-		names: map[string][]string{"app": {secrets.ScopedName("TOKEN", "app", "staging")}},
+		names: map[string][]string{"app": {"staging/TOKEN"}},
 		vars:  map[string]secrets.Variables{"app": {"staging": {"BASE_URL": "https://staging.example.invalid"}}}}
 	dir, rec := vaultMachine(t, ov)
 	writeConfig(t, dir, readConfigFile(t, dir)+"\n[secrets]\nvault = true\n")

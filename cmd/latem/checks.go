@@ -68,7 +68,7 @@ type dockerProbe interface {
 
 // secretResolver is the slice of the secrets chain `doctor` needs.
 type secretResolver interface {
-	Resolve(ctx context.Context, name string) (secrets.Value, error)
+	secrets.ScopedProvider
 	// ResolveStored takes a name as a store has it, whichever scope it is of.
 	ResolveStored(ctx context.Context, stored string) (secrets.Value, error)
 	Providers() []string
@@ -1170,7 +1170,7 @@ func (d *doctor) checkStoredNames(ctx context.Context) []check {
 		return []check{warn("secrets.names", "stored names", "could not be listed: "+err.Error())}
 	}
 	var out []check
-	for _, e := range inv.entries(d.cfg) {
+	for _, e := range inv.entries(d.cfg, secretScope{}) {
 		if !e.unclear {
 			continue
 		}

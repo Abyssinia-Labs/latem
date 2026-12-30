@@ -3,13 +3,18 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/Abyssinia-Labs/latem/internal/config"
-	"github.com/Abyssinia-Labs/latem/internal/registry"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
 )
 
@@ -74,53 +79,169 @@ func TestSecretsRename_MakesTheRefusedLookupAnswer(t *testing.T) {
 	}
 }
 
-// brokenKeychain fails in one place, so that a rename is seen to keep the old
-// name until the new one reads back.
-type brokenKeychain struct {
-	*memoryKeychain
-	set      error
-	readBack string
+// lockedKeychain lists its names and changes nothing, as the Keychain does
+// while it is locked.
+type lockedKeychain struct{ *memoryKeychain }
+
+func (lockedKeychain) Rename(context.Context, string, string) error {
+	return errors.New("the keychain is locked")
 }
 
-func (b *brokenKeychain) Set(ctx context.Context, name string, v secrets.Value) error {
-	if b.set != nil {
-		return b.set
+// What fails says so, and is asked before secrets.env, so that nothing has
+// changed yet.
+func TestSecretsRename_AFailureLeavesBothStores(t *testing.T) {
+	dir := configDirWith(t, secretsConfig)
+	kc := lockedKeychain{&memoryKeychain{items: map[string]string{"ODD__NAME": oldValue}}}
+	env := writeSecretsEnv(t, dir, "ODD__NAME="+oldValue+"\n")
+	prev := newSecretStores
+	newSecretStores = func(p config.Paths) (secretStores, error) {
+		return secretStores{file: secrets.NewFileStore(p.SecretsEnv), keychain: kc}, nil
 	}
-	return b.memoryKeychain.Set(ctx, name, v)
-}
+	t.Cleanup(func() { newSecretStores = prev })
 
-func (b *brokenKeychain) Resolve(ctx context.Context, name string) (secrets.Value, error) {
-	if b.readBack != "" && name != "ODD__NAME" {
-		return secrets.Value(b.readBack), nil
+	out, err := latemIn(t, dir, "", "secrets", "rename", "--stored", "ODD__NAME", "ODD__NAME")
+	if err == nil || !strings.Contains(err.Error(), "the keychain is locked") || strings.Contains(out+err.Error(), oldValue) {
+		t.Errorf("got %v\n%s", err, out)
 	}
-	return b.memoryKeychain.Resolve(ctx, name)
+	if body, _ := os.ReadFile(env); string(body) != "ODD__NAME="+oldValue+"\n" || kc.items["ODD__NAME"] != oldValue {
+		t.Errorf("something changed: %q, %v", body, kc.items)
+	}
 }
 
-func TestSecretsRename_KeepsTheOldNameUntilTheNewOneReadsBack(t *testing.T) {
-	for what, broken := range map[string]*brokenKeychain{
-		"the write fails":        {set: errors.New("the keychain is locked")},
-		"it reads back as other": {readBack: "cut short"},
-	} {
-		t.Run(what, func(t *testing.T) {
-			dir := configDirWith(t, secretsConfig)
-			broken.memoryKeychain = &memoryKeychain{items: map[string]string{"ODD__NAME": oldValue}}
-			prev := newSecretStores
-			newSecretStores = func(p config.Paths) (secretStores, error) {
-				return secretStores{file: secrets.NewFileStore(p.SecretsEnv), keychain: broken, keychainReader: broken}, nil
-			}
-			t.Cleanup(func() { newSecretStores = prev })
+// Two values renamed to one name at once: one is, and the other one stays
+// where it was.
+func TestSecretsRename_TwoAtOnceToOneName(t *testing.T) {
+	dir := configDirWith(t, secretsConfig)
+	cfg := loadConfigIn(t, dir)
+	for i := range 40 {
+		env := writeSecretsEnv(t, dir, "FIRST=1\nSECOND=2\n")
+		cmd := &cobra.Command{}
+		cmd.SetContext(context.Background())
+		cmd.SetOut(io.Discard)
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for n, from := range []string{"FIRST", "SECOND"} {
+			wg.Go(func() {
+				errs[n] = renameStored(cmd, cfg, []secrets.Store{secrets.NewFileStore(env)}, from, "DEST")
+			})
+		}
+		wg.Wait()
+		body, _ := os.ReadFile(env)
+		got := string(body)
+		switch {
+		case errs[0] == nil && errs[1] != nil && got == "DEST=1\nSECOND=2\n":
+		case errs[1] == nil && errs[0] != nil && got == "FIRST=1\nDEST=2\n":
+		default:
+			t.Fatalf("round %d: %v, and the file has %q", i, errs, got)
+		}
+	}
+}
 
-			out, err := latemIn(t, dir, "", "secrets", "rename", "--stored", "ODD__NAME", "ODD__NAME")
-			if err == nil || !strings.Contains(err.Error(), "ODD__NAME is as it was") {
-				t.Errorf("got %v", err)
-			}
-			if strings.Contains(out, oldValue) || err != nil && strings.Contains(err.Error(), oldValue) {
-				t.Errorf("the value was shown: %s %v", out, err)
-			}
-			if broken.items["ODD__NAME"] != oldValue {
-				t.Errorf("the old name is gone: %v", broken.items)
+// And of values stored at once none is lost.
+func TestSecretsSet_ManyAtOnceAreAllStored(t *testing.T) {
+	dir := configDirWith(t, secretsConfig)
+	path := writeSecretsEnv(t, dir, "")
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Go(func() {
+			if err := secrets.Change(context.Background(), dir, func() error {
+				return secrets.NewFileStore(path).Set(context.Background(), fmt.Sprintf("S%d", i), secrets.Value("v"))
+			}); err != nil {
+				t.Error(err)
 			}
 		})
+	}
+	wg.Wait()
+	if names, err := secrets.NewFileProvider(path).Names(); err != nil || len(names) != 20 {
+		t.Errorf("%d are there: %v, %v", len(names), names, err)
+	}
+}
+
+// set, rm and rename wait for one another.
+func TestSecretsCommands_WaitForTheOneThatIsChanging(t *testing.T) {
+	dir := configDirWith(t, secretsConfig)
+	fakeStores(t, false)
+	const initial = "GONE=x\nODD__NAME=y\n"
+	for _, argv := range [][]string{
+		{"secrets", "set", "NEW"}, {"secrets", "rm", "GONE"}, {"secrets", "rename", "--stored", "ODD__NAME", "ODD__NAME"},
+	} {
+		env := writeSecretsEnv(t, dir, initial)
+		held, during := make(chan struct{}), make(chan string)
+		go func() {
+			var body []byte
+			_ = secrets.Change(context.Background(), dir, func() error {
+				close(held)
+				time.Sleep(100 * time.Millisecond)
+				body, _ = os.ReadFile(env)
+				return nil
+			})
+			during <- string(body)
+		}()
+		<-held
+		if _, err := latemIn(t, dir, "a-new-value\n", argv...); err != nil {
+			t.Errorf("%v: %v", argv, err)
+		}
+		if got := <-during; got != initial {
+			t.Errorf("%v didn't wait: %q", argv, got)
+		}
+		if after, _ := os.ReadFile(env); string(after) == initial {
+			t.Errorf("%v changed nothing", argv)
+		}
+	}
+}
+
+// The new name has to be free in every store that is asked: the first of them
+// would answer for both.
+func TestSecretsRename_ANameTakenInTheOtherStore(t *testing.T) {
+	const from, to = "ODD__NAME", "latem___ODD_0_0NAME"
+	for _, tc := range []struct{ what, file, keychain, says, fix string }{
+		{"in the Keychain", from, to, "the Keychain has a value as " + to, "latem secrets rm --store file --stored " + from},
+		{"in the file", to, from, "the secrets.env has a value as " + to, "latem secrets rm --store keychain --stored " + from},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			dir := configDirWith(t, secretsConfig)
+			kc := fakeStores(t, true)
+			kc.items[tc.keychain] = oldValue
+			env := writeSecretsEnv(t, dir, tc.file+"=another\n")
+			_, err := latemIn(t, dir, "", "secrets", "rename", "--stored", from, from)
+			if err == nil || !strings.Contains(err.Error(), tc.says) || !strings.Contains(err.Error(), tc.fix) {
+				t.Errorf("got %v", err)
+			}
+			if body, _ := os.ReadFile(env); string(body) != tc.file+"=another\n" || len(kc.items) != 1 || kc.items[tc.keychain] != oldValue {
+				t.Errorf("something changed: %q, %v", body, kc.items)
+			}
+			// What it says to type settles it.
+			if _, err := latemIn(t, dir, "", strings.Fields(strings.TrimPrefix(tc.fix, "latem "))...); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	dir := configDirWith(t, secretsConfig+"\n[secrets.commands]\n"+to+" = \"op read op://ci/x\"\n")
+	kc := fakeStores(t, true)
+	kc.items[from] = oldValue
+	if _, err := latemIn(t, dir, "", "secrets", "rename", "--stored", from, from); err == nil ||
+		!strings.Contains(err.Error(), "has a command for "+to) || kc.items[from] != oldValue {
+		t.Errorf("a command has the name: %v", err)
+	}
+}
+
+func TestSecrets_ANameTooLongIsSaidToBe(t *testing.T) {
+	dir := configDirWith(t, secretsConfig)
+	kc := fakeStores(t, true)
+	long := "MY__" + strings.Repeat("A", 116)
+	kc.items[long] = oldValue
+	for _, argv := range [][]string{
+		{"secrets", "set", long}, {"secrets", "rename", "--stored", long, long},
+		{"secrets", "set", "--repo", "app", "--env", "production", strings.Repeat("A", 120)},
+	} {
+		_, err := latemIn(t, dir, "a-value\n", argv...)
+		if err == nil || exitCode(err) != ExitUsage || !strings.Contains(err.Error(), "a shorter name, here and in the workflow") ||
+			strings.Contains(err.Error(), "--key") {
+			t.Errorf("%v: %v", argv, err)
+		}
+	}
+	if _, err := latemIn(t, dir, "", "secrets", "rename", "--stored", long, "MY__SHORT"); err != nil || kc.items["latem___MY_0_0SHORT"] != oldValue {
+		t.Errorf("a shorter one: %v, %v", err, kc.items)
 	}
 }
 
@@ -221,38 +342,5 @@ func TestDoctorNamesTheStoredSecretsNoJobIsGiven(t *testing.T) {
 	}
 	if len(got) != 2 {
 		t.Errorf("got %v, want those two and no more", got)
-	}
-}
-
-// `latem workflows check` says beforehand what the run would say.
-func TestWorkflowsCheck_NamesTheStoredNameARunWouldRefuse(t *testing.T) {
-	inv := inventory{byName: map[string][]string{
-		"app__production__MY__KEY": {"keychain"}, "app__staging__KEY": {"file"}, "KEY": {"file"},
-	}}
-	for _, tc := range []struct{ env, name, fix string }{
-		{"production", "MY__KEY", "latem secrets rename --stored app__production__MY__KEY --repo app --env production MY__KEY"},
-		{"", "staging__KEY", "latem secrets rename --stored app__staging__KEY --repo app staging__KEY"},
-		{"", "app__staging__KEY", "latem secrets rename --stored app__staging__KEY app__staging__KEY"},
-		{"staging", "KEY", ""},
-		{"production", "KEY", ""},
-	} {
-		for _, called := range []bool{false, true} {
-			job := &registry.Job{Environment: tc.env, Secrets: []string{tc.name}}
-			if called {
-				job.SecretsFrom = map[string]string{strings.ToUpper(tc.name): tc.name}
-			}
-			var jr jobReport
-			checkSecrets(checkTarget{repoKey: "app"}, inv, job, &jr)
-			got := ""
-			for _, f := range jr.findings {
-				got += strings.Join(f.fixes, "\n")
-				if f.level != levelFail {
-					t.Errorf("%+v: %+v is no failure", tc, f)
-				}
-			}
-			if got != tc.fix {
-				t.Errorf("%+v (called %v): fixes %q", tc, called, got)
-			}
-		}
 	}
 }

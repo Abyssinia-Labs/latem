@@ -110,7 +110,7 @@ func (x *execution) resolveWorkflowSecrets(ctx context.Context, names []string) 
 				"sent — so GITHUB_TOKEN is this machine's secret of that name, if it has one")
 		}
 	}
-	lookup := x.secretLookup()
+	lookup := x.secretReader().Lookups
 	set, missing, err := secrets.ResolveAs(ctx, x.o.secrets, x.red, names, lookup)
 	if err != nil {
 		return secretOutcome(err), false
@@ -205,35 +205,14 @@ func (x *execution) putSecretFiles(ctx context.Context) error {
 	return nil
 }
 
-// secretLookup is the names a workflow job's secret is looked up as, most
-// specific first (A50): under its environment and repository, its repository,
-// then the machine's. A called workflow's job (A82) reads its own
-// environment's secrets as its own, as on GitHub, and every other one as the
-// name its callers passed it as, without the environment, which a caller never
-// has; one no caller passed is looked up as nothing.
-//
-// A released job reads its environment's and nothing wider (A129): that is the
-// one place whose secrets its owner agreed to.
-//
-// The scope is kept as its parts, not flattened, so that OpenVault can read
-// the repository's own collection (A86).
-func (x *execution) secretLookup() func(name string) []secrets.Lookup {
-	repo, env, from := x.req.Repo, x.resolved.Job.Environment, x.resolved.Job.SecretsFrom
-	return func(name string) []secrets.Lookup {
-		var out []secrets.Lookup
-		if env != "" {
-			out = append(out, secrets.Lookup{Scope: []string{repo, env}, Name: name})
-		}
-		if x.release != nil {
-			return out
-		}
-		if from != nil {
-			if name = from[strings.ToUpper(name)]; name == "" {
-				return out
-			}
-		}
-		return append(out, secrets.Lookup{Scope: []string{repo}, Name: name}, secrets.Lookup{Name: name})
+// secretReader is the job as its secrets are looked up. `latem workflows check`
+// makes the same one of the same job, so that it says what a run will do (A131).
+func (x *execution) secretReader() secrets.Reader {
+	if x.workflow == nil {
+		return secrets.Reader{} // a job of .latem/jobs.yaml
 	}
+	job := x.resolved.Job
+	return secrets.Reader{Repo: x.req.Repo, Env: job.Environment, From: job.SecretsFrom, Released: x.release != nil}
 }
 
 // checkDisk is gate 17: the selected runner's own floor.

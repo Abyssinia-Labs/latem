@@ -131,6 +131,16 @@ func TestBuild_ASecretInAnEnvironment(t *testing.T) {
 	if s.Secrets[0] != "ANDROID_KEYSTORE_B64 (staging)" {
 		t.Errorf("secrets = %q", s.Secrets)
 	}
+
+	// One that its caller passes it is the repository's, and one that a job of
+	// .latem/jobs.yaml declares is the machine's (A131).
+	in.Jobs[0].SecretScopes = map[string][]string{"ANDROID_KEYSTORE_B64": {"tsedal"}, "PLAY_SERVICE_ACCOUNT_JSON": nil}
+	s = item(t, kind(t, Build(in), needs.KindAndroid), "secrets-tsedal")
+	for i, want := range []string{"latem secrets set --repo tsedal ANDROID_KEYSTORE_B64", "latem secrets set PLAY_SERVICE_ACCOUNT_JSON"} {
+		if got := needs.CommandLine(s.Yours[i]); got != want {
+			t.Errorf("command = %q, want %q", got, want)
+		}
+	}
 }
 
 // JDK 17 is there and a step's java is 27: a build would get the wrong one,

@@ -167,6 +167,12 @@ func (f *fakeSecrets) ResolveStored(ctx context.Context, stored string) (secrets
 	return f.Resolve(ctx, stored)
 }
 
+func (f *fakeSecrets) Name() string { return "chain" }
+
+func (f *fakeSecrets) ResolveIn(ctx context.Context, scope []string, name string) (secrets.Value, error) {
+	return f.Resolve(ctx, secrets.StoredName(name, scope...))
+}
+
 func (f *fakeSecrets) Providers() []string { return []string{"env", "file"} }
 
 func (f *fakeSecrets) factory() func(secrets.Options) (secretResolver, error) {

@@ -35,7 +35,10 @@ the machine.
 **One environment is one whatever stands between its words** (A131). latem
 reads every character of an environment's name that is not a letter, a digit
 or `_` as `_`: `prod-eu` and `prod_eu` are the same environment here, and share
-their secrets. Capitals count, so write a name as the workflow does.
+their secrets. Capitals count, so write a name as the workflow does. The vault
+is the exception: it keeps the name as it is typed there, so an entry in
+`prod-eu` is found by a job that writes `prod-eu`, and not by one that writes
+`prod_eu`.
 
 **A job gets a secret only by its repository, its environment and its name**,
 never by the name a store has for it. A job in `.latem/jobs.yaml`, which has
@@ -57,11 +60,49 @@ renamed in the Keychain: app__MY__KEY
 The value is moved without being shown or typed again, and the workflow stays
 as it is. `set` files such a secret under the new form by itself: `latem___`,
 then the parts with each `_` in them written `_0`. For a value that comes from
-`LATEM_SECRET_<NAME>`, `pass` or `[secrets.commands]`, use that name there.
-`latem secrets list` shows a name that it can't place with the scope `?`, and
-so does `latem doctor`. That includes the names of a repository that this
-machine no longer builds: `latem secrets rm --stored <name>` removes one. Kist
-is asked by the parts and has no such names.
+`LATEM_SECRET_<NAME>` or `[secrets.commands]`, use that name there. Kist is
+asked by the parts and has no such names.
+
+`rename` is one step. The new name has to be free in secrets.env and in the
+Keychain, and in `[secrets.commands]`; otherwise nothing changes, and the
+message says how to keep either value. Commands that change secrets wait for
+each other. A name that is too long to store that way, about 120 characters
+with `__` in it, needs a shorter one, in the store and in the workflow.
+
+**Two commands find such names, and each sees what the other can't:**
+
+- `latem doctor` reads the stored names by themselves. It names each that is
+  unclear whoever asks for it, and `latem secrets list` shows it with the scope
+  `?`. That includes the names of a repository that this machine no longer
+  builds: `latem secrets rm --stored <name>` removes one.
+- `latem workflows check`, in a checkout of the repository, looks up what its
+  jobs ask for, the way a run does. `app__MY__KEY` is in order by itself: it is
+  `KEY` of the environment `MY`, and `list` shows it as that. Only a workflow
+  that reads `MY__KEY` tells that it was meant as something else.
+
+Neither sees a `LATEM_SECRET_*` variable, which is in the agent's environment.
+The refused run names one of those.
+
+**Updating a machine from a latem that has no `secrets rename`:**
+
+1. Look first. Install the new one in a folder of its own, which changes
+   nothing for the one that runs, and ask it: `latem doctor`, and then
+   `latem workflows check` in a checkout of each repository.
+
+   ```console
+   $ curl -fsSL https://raw.githubusercontent.com/Abyssinia-Labs/latem/main/install.sh | LATEM_INSTALL_DIR=~/latem-next sh
+   $ ~/latem-next/latem doctor
+   $ cd ~/code/app && ~/latem-next/latem workflows check
+   ```
+
+2. Update, and only then type the `rename` commands that they named. The latem
+   from before doesn't read the new form, and would give a workflow an empty
+   secret. Until the rename a job that needs one is refused, and does nothing.
+3. If a job is refused later all the same, type the command in its error, and
+   run the job again.
+
+To go back to the latem from before, type each renamed secret again with that
+one's `latem secrets set`, before it takes a job that reads it.
 
 **`latem secrets copy` moves a value to another machine** that builds the
 same repository, over ssh, on its stdin — never in an argument there either:

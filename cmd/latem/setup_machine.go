@@ -140,7 +140,7 @@ func (m *machineView) planFor(ctx context.Context, cfg *config.Config) (readines
 				in.Jobs = append(in.Jobs, readiness.Job{
 					Ref: fmt.Sprintf("%s %s %s", key, path.Base(wr.file), j.name), Repo: key,
 					Labels: j.labels, Report: *j.needs, Runner: j.carrier, Unisolated: j.unisolated,
-					Moving: j.moving, NotAllowed: j.notAllowed, Secrets: j.secrets, Env: j.environment,
+					Moving: j.moving, NotAllowed: j.notAllowed, Secrets: j.secrets, SecretScopes: j.secretAt, Env: j.environment,
 					Vars: j.vars, FromVault: j.fromVault, Aliases: j.aliases,
 					Copied: j.copied(), Versions: jobtools.Gaps(nil, j.tools),
 				})
@@ -184,13 +184,13 @@ func vaultView(ctx context.Context, cfg *config.Config, stores secretStores, dep
 	}
 	repos := sortedStrings(cfg.Repos)
 	// The inventory's own listing: onceOpenVault answers it once.
-	_, absent, err := stores.openvault.Names(ctx, repos)
+	index, err := stores.openvault.Index(ctx, repos)
 	if err != nil {
 		return v
 	}
 	v.Answers, v.Installed = true, true
 	for _, r := range repos {
-		if !slices.Contains(absent, r) {
+		if !slices.Contains(index.Absent, r) {
 			v.Held = append(v.Held, r)
 		}
 	}

@@ -512,7 +512,7 @@ func TestOpenVaultEntry(t *testing.T) {
 	}
 }
 
-func TestOpenVault_NamesAreTheScopedNamesARunLooksUpAndOnlyForTheRepositoriesAsked(t *testing.T) {
+func TestOpenVault_AnIndexListsWhatARunLooksUpAndOnlyForTheRepositoriesAsked(t *testing.T) {
 	v := newFakeVault(t, func(r ovRequest) []byte {
 		switch {
 		case r.typ == ovCollections:
@@ -529,17 +529,17 @@ func TestOpenVault_NamesAreTheScopedNamesARunLooksUpAndOnlyForTheRepositoriesAsk
 		}
 		return ovRefusal("unexpected")
 	})
-	names, absent, err := NewOpenVaultProvider(v.socket, 0).Names(context.Background(), []string{"wake", "app"})
+	index, err := NewOpenVaultProvider(v.socket, 0).Index(context.Background(), []string{"wake", "app"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The file is listed by the name its path is read as (A88).
 	want := []string{"app__NPM_TOKEN", "app__production__DEPLOY", "app__release__UPLOAD_JKS", "app__staging__SITE_URL"}
-	if !slices.Equal(names, want) {
+	if names := LookupNames(index.Listed()); !slices.Equal(names, want) {
 		t.Errorf("names = %v, want %v", names, want)
 	}
-	if !slices.Equal(absent, []string{"wake"}) {
-		t.Errorf("absent = %v, want [wake]", absent)
+	if !slices.Equal(index.Absent, []string{"wake"}) {
+		t.Errorf("absent = %v, want [wake]", index.Absent)
 	}
 	for _, r := range v.got() {
 		if r.typ == ovList && r.fields[0] != "app" {

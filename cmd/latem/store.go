@@ -403,40 +403,18 @@ func (s *storeChecker) resolver() (secretResolver, error) {
 	if err != nil {
 		return nil, err
 	}
-	scopes := [][]string{nil}
-	if s.repoKey != "" {
-		scopes = [][]string{{s.repoKey}, nil}
-		if s.env != "" {
-			scopes = append([][]string{{s.repoKey, s.env}}, scopes...)
-		}
-	}
-	return scopedResolver{secretResolver: chain, scopes: scopes}, nil
+	return scopedResolver{secretResolver: chain, job: secrets.Reader{Repo: s.repoKey, Env: s.env}}, nil
 }
 
-// scopedResolver answers a bare name from the most specific scope that has it.
+// scopedResolver answers a bare name as a job of the repository gets it.
 type scopedResolver struct {
 	secretResolver
-	scopes [][]string
+	job secrets.Reader
 }
 
 func (r scopedResolver) Resolve(ctx context.Context, name string) (secrets.Value, error) {
-	scoped, _ := r.secretResolver.(secrets.ScopedProvider)
-	for _, scope := range r.scopes {
-		var (
-			value secrets.Value
-			err   error
-		)
-		if scoped != nil {
-			// The chain flattens the name for the stores that want it, and
-			// gives OpenVault the repository's own collection (A86).
-			value, err = scoped.ResolveIn(ctx, scope, name)
-		} else {
-			candidate := secrets.StoredName(name, scope...)
-			if secrets.ValidName(candidate) != nil {
-				continue // a repository key no store can scope a name with
-			}
-			value, err = r.secretResolver.Resolve(ctx, candidate)
-		}
+	for _, l := range r.job.Lookups(name) {
+		value, err := r.ResolveIn(ctx, l.Scope, l.Name)
 		switch {
 		case errors.Is(err, secrets.ErrNotFound):
 			continue
