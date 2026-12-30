@@ -145,7 +145,8 @@ latem/
 │   ├── config/                 # config.toml
 │   ├── store/                  # sqlite; migrations embedded
 │   ├── metrics/                # loopback-only expvar handler (§20)
-│   └── system/                 # platform detection, service install
+│   ├── system/                 # platform detection, service install
+│   └── tools/                  # the tools latem installs by name (A125)
 ├── pkg/protocol/               # wire types shared with the control plane
 ├── docs/
 ├── examples/
@@ -5646,3 +5647,40 @@ on the repository's list), STS refusing it (the provider's issuer or attribute c
 refusing to let the federated identity act as the service account (no
 `roles/iam.workloadIdentityUser` binding). The check reports which, with the fix for that one.
 `docs/oidc.md` has the setup.
+
+### Amendment from naming the tools latem installs
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A125 | §4, A60, A74 | **One list, `internal/tools`, names every tool latem installs, says which versions each takes, and says for each system which command latem runs and which step is a person's. The gaps of A60 read their commands from it. The names are a contract: `test/conformance/testdata/tools.json` is the list as latem.dev tests against it, and a name on it is never renamed or reused** | LAT-53: latem.dev is to write one command that sets a machine up with the tools its owner ticked, and to say in a build's failure which tool closes it. Both sides have to mean the same tool by the same word, and until now the tools were rows of a map inside the gap planner, named by whatever a job lacked: `python3`, `JDK 17`, `an Android SDK` |
+
+**The names.** `node`, `bun`, `python`, `go`, `rust`, `ruby`, `jdk-17`, `android-sdk`,
+`android-emulator`, `cocoapods`, `fastlane`, `xcodegen`, `ios-simulator`, `docker`. The order is
+the order of installing: what one needs comes before it. CocoaPods, XcodeGen and the iOS simulator
+are for a Mac only.
+
+**A version follows the name after a hyphen, in one of two forms.**
+
+- *One number*, for what lives side by side on a machine: `jdk-17`, which has no name without its
+  number, and `android-sdk-36`, which is the SDK and that platform. It is the machine's, for every
+  job.
+- *Three numbers*, for the exact version a project pins: `node-24.9.0`, `bun-1.4.2`, `go-1.27.5`,
+  `rust-1.100.1`. It is only for the jobs of the repositories that pin it, comes from its maker and
+  not from Homebrew, and leaves the machine's own version as it is. The list says which files at a
+  repository's root are its pin.
+
+No leading zero, no `v`, no range, no `latest`: one version has one name. `node-24` is refused
+rather than guessed at, because Homebrew's answer to it changes by the day and a project that means
+Node 24 takes `node`. The other tools go by their name alone.
+
+**What stays a person's.** A60's rules, now data: every step of the list says whose it is, and a
+test holds that no step latem runs is sudo, a licence or Xcode, for any tool on any system. So on
+Linux nearly every tool is a line for a person to type, in their distribution's own words. On a Mac
+Docker is a person's, since every way to have it is an app with terms of its own to accept. The
+Android SDK's tools are latem's to install, and the first package is a person's, because
+`sdkmanager` asks them to accept the licence there. Homebrew and Xcode are not tools of the list
+but what some of them need first, and both are a person's.
+
+**What changed in the gaps.** `bun` comes from Homebrew's own formula, since Homebrew refuses a tap
+nobody trusted. Debian's and Arch's `nodejs` has no `npm`, so the line now names both packages.
+Docker's gap says all three steps a Linux package leaves, not only the first.
