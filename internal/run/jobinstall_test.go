@@ -415,6 +415,9 @@ func TestJobInstall_NeverForWhatNobodyPushed(t *testing.T) {
 			t.Fatal(err)
 		}
 		m.nothingInstalled(r.ID)
+		if got := m.toldOne(r.ID); got.Name != "xcodegen" || got.Reason != protocol.InstallLocal {
+			t.Errorf("told %+v", got)
+		}
 	})
 }
 
@@ -471,6 +474,8 @@ func TestJobInstall_TwoJobsShareOneInstall(t *testing.T) {
 	m := newInstallMachine(t)
 	m.source.files = fstest.MapFS{goWorkflowPath: {Data: []byte(needsGo)}}
 	begun, both := make(chan struct{}), make(chan struct{})
+	goOn := sync.OnceFunc(func() { close(both) })
+	t.Cleanup(goOn)
 	m.during = func(context.Context, string) { close(begun); <-both }
 	o := m.build()
 	results := make(chan Result, 2)
@@ -486,10 +491,16 @@ func TestJobInstall_TwoJobsShareOneInstall(t *testing.T) {
 		}()
 	}
 	start("run1")
-	<-begun
+	select {
+	case <-begun:
+	case res := <-results:
+		t.Fatalf("the first job ended without an install: %s/%s (%s)\n%s", res.State, res.ErrorCode, res.ErrorMsg, m.logContents("run1"))
+	case <-time.After(time.Minute):
+		t.Fatal("the first job started no install")
+	}
 	start("run2")
 	waitFor(t, "the second job to want it too", func() bool { return m.requests() == 2 })
-	close(both)
+	goOn()
 	for range 2 {
 		m.is(<-results, protocol.StateSucceeded)
 	}
@@ -769,5 +780,34 @@ func TestJobInstall_AJDKIsGivenToTheJob(t *testing.T) {
 	}
 	if got := m.installs(); !slices.Equal(got, []string{"jdk-17"}) {
 		t.Errorf("started %q", got)
+	}
+}
+
+// The computer that runs the tests has no say in what a step finds, whichever
+// shell it runs in: every test above that expects a tool to be missing, or to
+// be the one it made, rests on it.
+func TestInstallMachine_HasNothingOfTheComputers(t *testing.T) {
+	m := newInstallMachine(t)
+	asker, ok := m.runners[0].Executor.(executor.ToolAsker)
+	if !ok {
+		t.Fatal("the runner cannot be asked")
+	}
+	var queries []executor.ToolQuery
+	for _, name := range []string{"go", "gofmt", "node", "npm", "npx", "corepack", "pnpm", "yarn", "bun", "bunx", "java", "javac", "python3", "pip3",
+		"ruby", "gem", "bundle", "cargo", "rustc", "rustup", "docker", "xcodegen", "pod", "fastlane", "xcrun", "adb", "sdkmanager", "brew", "git", "ls"} {
+		queries = append(queries, executor.ToolQuery{Program: name, Args: []string{"--version"}})
+	}
+	for _, login := range []bool{false, true} {
+		for i, a := range asker.AskTools(t.Context(), login, queries) {
+			if a.Path != "" || a.Unsure {
+				t.Errorf("login %v: %s: %+v", login, queries[i].Program, a)
+			}
+		}
+	}
+	fakeProgram(t, m.brew, "go", "1.27.5")
+	for _, login := range []bool{false, true} {
+		if a := asker.AskTools(t.Context(), login, queries[:1]); a[0].Path != filepath.Join(m.brew, "go") || a[0].Said != "1.27.5" {
+			t.Errorf("login %v: %+v", login, a)
+		}
 	}
 }
