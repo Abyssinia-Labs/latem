@@ -5654,6 +5654,363 @@ refusing to let the federated identity act as the service account (no
 `roles/iam.workloadIdentityUser` binding). The check reports which, with the fix for that one.
 `docs/oidc.md` has the setup.
 
+### Amendment from letting latem.dev ask for a tool by name
+
+> **A design, not yet built.** Merging this accepts the design. LAT-54 and LAT-55 build it, and until
+> they do the body of this document says what ships. "What it changes in the body" has the text they
+> put there. Everything said here of Homebrew was read or run on 2026-12-29; "Sources" has the version.
+> A125 was merged first, and what is said of it here is A125 as merged.
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A124 | §5 INV-2 and INV-5, §7.1, §8, §10, §19, §21, A60, A70, A85, A89, A94, A102, PROTOCOL.md §2.2, §2.4, §3.2, §4.2, §4.5 | **An inbound command, `setup {id, tools, repo, origin}`, asks a machine to install tools by name. The agent looks each name up in the list compiled into it (A125) and runs that list's own argv, or refuses the whole command. It obeys only while `[agent] install_tools = true`, which is off unless written, is written only by a person at the machine's terminal, and is read from config.toml again before every install. The same setting lets a job on an allowed branch or tag install a listed tool that its own commit needs, before its first step. A run whose ref is not under `refs/heads/` or `refs/tags/` never installs anything, approved or not. An install never changes the version of a tool the owner has, never writes config.toml, never gets a secret, and never runs sudo, accepts a licence or installs Xcode. At most one setup job runs at a time, and at most 20 installs start in 24 hours** | A70 lets latem.dev show what is in the way of a build "with no way to act on it", so a person who reads there that a Mac lacks Go has to find a terminal on that Mac. On 2026-12-29 Michael approved a design in which the machine's owner presses a button instead. That is a new inbound command, and INV-2 asks for a written threat model first. This is it, for LAT-52 |
+
+**The answer in short.** It is safe enough to build with the conditions below. The command is worth
+little to a thief, because it can only choose from a short list and cannot say how anything is
+installed. Four things in the design as it stood were not safe enough, and are narrower here:
+
+1. A60 says that installing one tool "cannot upgrade the JDK or Ruby a working build relies on". That
+   is wrong. With the settings latem uses today, `brew install fastlane` on the MacBook would move Ruby
+   from 4.0.10 to 4.1.0. An install that would do this is now refused.
+2. `allowed_refs` does not keep a pull request out. `latem repo add` writes `refs/pull/*/merge` into it
+   (A54). The machine has to look at the ref itself.
+3. Today's `runInstall` hands an installer everything in latem's own environment. In the agent that can
+   include `LATEM_SECRET_*` values. An install now gets an environment made for it.
+4. The question in the first setup took Enter for yes. A setting that lets something off the machine
+   start work on it has to be typed: `[y/N]`, as for every other setting of that kind.
+
+**What the command carries.**
+
+```go
+// SetupRequest asks for tools by the names in the agent's own list (A124).
+type SetupRequest struct {
+    ID     string   `json:"id"`             // ValidateID: it becomes a run id
+    Tools  []string `json:"tools"`          // 1 to 16, no name twice
+    Repo   string   `json:"repo,omitempty"` // display only
+    Origin Origin   `json:"origin"`         // display only
+}
+```
+
+A name matches `^[a-z][a-z0-9]*(-[a-z][a-z0-9]*)*(-[0-9]{1,4}(\.[0-9]{1,4}){0,2})?$` and is at most 40
+bytes. The class has no `/`, `@`, `:`, `+`, `=`, space or capital, and no name starts with `-`, so no
+name can be an option, a path, a URL, a tap or a package specifier. The decoder refuses a name
+outside it, an empty list, a 17th name and a repeated one. `repo` is `owner/name`, at most 140 bytes
+of GitHub's own characters. It may name a repository this machine does not have, because the button
+is there before `latem repo add` is. **It decides nothing**, and neither does `origin.actor`: both are
+written in the job's log as "latem.dev says", and no check reads them. There is no field for a
+command, a package, a version apart from the name, an option, or a runner.
+
+**What the machine checks, in order.** The first that fails is the answer, and until the last has
+passed nothing has been started, and nothing written but the refused run's row:
+
+1. **Shape.** The decoder, as above. The local broker refuses `setup`, as it refuses `fetch`: at the
+   machine there is `latem setup apply <tool>`.
+2. **Seen before.** An `id` this machine has a run for is answered as a repeated `run` is
+   (PROTOCOL.md §3.2). It never installs twice.
+3. **Allowed.** `install_tools`, read from config.toml now and not from the config in memory. Off, not
+   written, or a file that does not load: `E_SETUP_OFF`.
+4. **Every name is on the list.** One that is not refuses the whole command with
+   `E_SETUP_UNKNOWN_TOOL`, naming it. No part of it runs. This is a refusal and not a decoding error,
+   because an older agent has a shorter list.
+5. **A native runner.** The tools are for steps that run on the machine itself, so a machine without
+   one refuses with `E_NO_RUNNER`.
+6. **One at a time.** A setup job that is waiting or running: `E_SETUP_BUSY`. It is not queued.
+7. **The limit.** 20 installs started in the last 24 hours: `E_SETUP_LIMIT`, saying when the next may
+   start.
+
+Then the run is written as `queued`, acknowledged, and takes its turn on the first native runner in
+config.toml. For each tool, in the list's own order (A125), just before it starts, the agent checks
+again: `install_tools` still on, the runner's `min_free_gb`, and the limit. Turning the setting off therefore
+stops a setup job after the tool it is on. A tool that a step already finds is `present`, and nothing
+is run for it. A tool whose next step is a person's is `yours`, with that step, and is not a failure of
+the rest. After each install the machine is probed again as a step would see it, and a tool that is
+not found then has failed, whatever its installer's exit code was. One failure stops only the tools
+that need the one that failed (A125), unless the disk is full or the limit is reached.
+
+**What is reported back.** The setup job is a run, with `update` and `logs` frames under its `id` and
+the log through the redactor (INV-4). Its last `update` carries `tools`, one entry for each name asked
+for: `{name, result, version}`, with `result` one of `installed`, `present`, `yours`, `failed` or
+`not_tried`. Nothing else is structured, and no entry has a path or a command. The run is `succeeded`
+when none has failed, else `failed` with `E_INSTALL`. A refusal is `rejected` with its code. The
+heartbeat carries `install_tools`, true or false. There is no frame with which latem.dev can change it.
+
+**The setting.** `[agent] install_tools`, a boolean, `false` by default. A machine that is already set
+up stays off.
+
+- **On** is a person's, at a terminal, as `allow_unisolated` is (A89, A94): stdin and stdout both, what
+  was typed before the question thrown away, `[y/N]` with no as the default. Two places ask:
+  `latem setup apply install-tools`, and the `latem setup` that first writes this machine's
+  config.toml. Off a terminal the first exits 4 and prints the line for the person, and the second
+  says the line and goes on. No flag answers the question.
+- **Off** is `latem setup apply install-tools --off`. It needs no terminal, because taking a permission
+  away is never what an agent has to be kept from.
+- **Nothing else writes it.** Not `latem setup --like` (A102), which names it as left out when the
+  other machine has it on. Not `--kind K`, `latem mcp`, a setup job or any frame.
+- **It is about installs nobody at the machine asked for.** `latem setup apply go`, typed at the
+  machine or by an agent with a shell there, works as A94 and A125 have it, whatever the setting says.
+
+An agent from before this amendment refuses a config.toml with a key it does not know. Going back to
+an older latem means turning the setting off first, and the release notes have to say so.
+
+**The six questions.**
+
+**1. What is it worth to someone who has taken latem.dev, or an owner's session?** The rule that only
+the owner starts a setup job is latem.dev's to keep. The machine cannot check it: `origin` is what the
+control plane says. So whoever controls latem.dev or the owner's session is, to the machine, the
+owner. On a machine with the setting on they can:
+
+- have tools from the list installed that the owner did not ask for, up to the limit, and read which
+  tools the machine has, which the heartbeat already said;
+- choose *when* a listed tool is installed. That is the most it is worth. If one of those packages has
+  been compromised upstream, they can have it installed that day, and it then runs as the owner's user
+  in the next job that uses it;
+- use disk, bandwidth and a runner's slot.
+
+They cannot name a package, a version outside the list's own grammar, a source or an option. They
+cannot replace a version the owner has, make a job use what they installed (question 3), turn the
+setting on, or add a repository, an action or a label. They can already do more with `run`: build any
+job of any repository here at any ref it allows, a deploy included. A setup job differs in one way: it
+leaves something behind on the machine.
+
+A limit is needed, and on the machine, because a stolen control plane does not keep its own. Three
+bounds do it: one setup job at a time, 16 names, and 20 installs started in 24 hours, counted in
+`state.db` over setup jobs and jobs' own installs together. A name that is already there counts for
+nothing. Exact versions are the only part of the list without an end, so a tool has at most 5 of them
+on disk, a sixth is refused, and the daily pass removes one that no run has used for 30 days. One that
+a `[repos.<key>] tools` line names (A125) was a person's choice, and the pass leaves it.
+
+The way to make "only the owner" something the machine checks is a signature. A123, if it is adopted,
+enrols the owner's phone at the machine's terminal, and the same key could sign a setup request. It
+is not in this amendment, because the button is in the browser and what it protects is small. If the
+list ever grows to something that is worth more, this is the change to make first.
+
+**2. What stops an install from breaking or replacing the owner's own versions?** Too little, also
+after A125. Its `HOMEBREW_NO_INSTALL_UPGRADE` stops `brew install X` from upgrading X itself. Homebrew
+still upgrades a dependency that is installed and older than the one X's bottle was built with, and
+has no setting against that.
+`HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK`, which A60 relies on, is about the packages that depend on X
+and not those X depends on. Dry runs on the MacBook, which install nothing, with the settings latem
+had before A125:
+
+| Asked for | Homebrew would also |
+|---|---|
+| `fastlane` | upgrade `ruby` 4.0.10 → 4.1.0 |
+| `rust`, already there | upgrade it, 1.100.1 → 1.101.0, with `llvm` and `lz4`. A125's settings leave it alone |
+| `openjdk@21` | upgrade `fontconfig`, `pcre2`, `glib`, `jpeg-turbo` and `lz4` |
+
+With A125's settings the first row is the same. Before them, one install in 30 days also ran `brew
+cleanup` over everything, which removes old versions and unused packages. So an install started by
+latem.dev or by a job follows these rules:
+
+- **A protected package is never moved.** Protected are the installed packages of every tool on the
+  list, at any version, and every formula the owner installed by name (`installed_on_request` in
+  Homebrew's own receipt). They are given to Homebrew as `HOMEBREW_FORBIDDEN_FORMULAE`, which it checks
+  against the dependencies it is about to install or upgrade, and it then installs nothing. The tool
+  is `failed`, and the log names the package, both versions and the line that a person can type to
+  accept it. On the MacBook, `fastlane` is refused until somebody types `brew upgrade ruby`.
+- **A library may move**, as in the third row, which is what happens when the owner types the same
+  command. The log names each with both versions. The old version stays on disk, because cleanup is
+  off. The strict rule, nothing moves at all, would have refused JDK 21 on this Mac, where 23 of 100
+  packages are outdated.
+- **It is looked at afterwards.** Each listed tool that a step found before has to be found at the same
+  path and version, and still answer its version command. One that does not fails the setup job, and
+  the log says which. latem does not try to put it back.
+- **Its environment is built, not inherited:** `HOME`, `USER`, `PATH`, `LANG`, `TMPDIR`, the proxy
+  variables, and what latem sets. No `LATEM_SECRET_*`, and no other variable of the agent's. For
+  Homebrew it sets `NONINTERACTIVE`, `HOMEBREW_NO_AUTO_UPDATE`, `HOMEBREW_NO_INSTALL_UPGRADE`,
+  `HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK`, `HOMEBREW_NO_INSTALL_CLEANUP`, `HOMEBREW_NO_AUTOREMOVE`,
+  `HOMEBREW_NO_ENV_HINTS`, `HOMEBREW_NO_SUDO` and the protected list. `HOMEBREW_NO_SUDO` matters
+  because a session with no terminal stops only a sudo that asks for a password, and some build
+  machines have one that does not.
+- **Homebrew's own files come after the environment.** `brew` reads `/etc/homebrew/brew.env`,
+  `<prefix>/etc/homebrew/brew.env` and the user's `brew.env` and exports each line over what it was
+  given. If one of them sets a variable from the list above to something else, latem does not install
+  with Homebrew and says which file and line.
+- **No tap but Homebrew's own.** Every formula or cask on the list is from `homebrew/core` or
+  `homebrew/cask`, as they are since A125, which took Bun from `oven-sh/bun/bun` to Homebrew's own. A
+  tap is Ruby that Homebrew runs, and off a terminal `brew install` of a full name trusts it for good
+  without asking.
+
+Homebrew checks a bottle's sha256 and, by default, an attestation that its own workflow built it (on an
+Intel Mac it installs one that has none), and
+runs a formula's post-install step in a sandbox that cannot read the home directory. That helps
+against a swapped download. It does nothing against a bad release that Homebrew packaged in good
+faith, and the sandbox ends when the install does: the tool itself runs in a job as the owner's user.
+
+**3. Which exact versions, and who sees them?** One shape, A125's: three numbers after the tool's name,
+`rust-1.100.1`. Not `latest`, `stable`, `nightly`, a range, a date, a pre-release or a host. `jdk-17` and
+`android-sdk-36` take one number, since those live side by side on a machine. The list says for each
+tool which form it takes, and a name in another form is not on the list: `node-24` is refused.
+Homebrew publishes only the current release of a formula, so an exact version never comes from it. It
+comes from its maker, as A125 has it: downloaded over HTTPS, checked against the SHA-256 that the maker
+publishes, unpacked as this user without running anything of it, and renamed into place at
+`~/.latem/tools/rust-1.100.1` once it is whole. `~/.latem/tools` is 0700 and on nobody's PATH. Rust comes
+the same way and not through rustup, so the owner's `~/.rustup` is never opened.
+
+**Installing puts a version on disk. Only a commit selects it.** When a job starts, the agent reads
+what the job's pinned commit needs (A59), and puts the `bin` of exactly that version first on that run's
+PATH. A job whose commit does not pin 1.100.1 gets what it got before. So `repo` in the command has
+nothing to decide, and a thief who has an old version installed has given it to nobody.
+
+**A setup job never writes config.toml.** A person's `latem setup apply` does (A125): `[repos.<key>] tools`
+for an exact version, and `path_prepend`, `JAVA_HOME` or `ANDROID_HOME` for a tool that no step would find
+otherwise, such as a keg-only JDK or Ruby. Those lines go on working. From a setup job they would have
+reached every other project too, so for a tool that one installed the agent gives the same values to
+the runs whose commit needs it and to no other: a run that asks for JDK 17 gets its `bin` and
+`JAVA_HOME`, unless the runner's `env` already sets one. The look after an install uses them as well.
+
+The checksum comes from the same maker as the archive, and no signature is checked. Whoever controls
+the maker's server controls the tool, as for anyone who downloads it from there.
+
+**4. Can an agent with a shell turn it on?** Not in the course of its work: it gets exit 4, and the line
+for the person. An agent that makes itself a terminal can answer the question, and so can anything
+that runs as this user, a native job included, by editing config.toml. As in A89 and A94 this is a
+guard and not a wall. Whoever can do that can also run `brew install` themselves.
+
+**5. How is a pull request kept out, on the machine itself?** Two ways in, and both are closed there.
+
+A `setup` command comes from no event and no commit, and carries no ref. A pull request can change what
+latem.dev *reads* about a repository, so LC-110 offers only what the default branch needs. If that
+failed, the pull request would have added a listed name to a page that its owner reads before pressing.
+
+A job is the real way in, since its workflow file is the input. The agent installs for a job only when
+all of these hold, decided in one function that nothing else overrides:
+
+1. `install_tools` is on, read as above.
+2. The run is on a native runner. A docker job's tools are its image's.
+3. The ref this machine normalized (INV-5) starts with `refs/heads/` or `refs/tags/`. This is a list of
+   what is let in, and not `refs/pull/` kept out, so every other namespace is out, and so is a run
+   whose ref could not be resolved.
+4. That ref matches `allowed_refs` itself. A run that was let in by `latem approve` does not count:
+   the approval is for building one commit, and says nothing about the machine.
+5. The commit is on that ref, which `pin` has already checked against the mirror (A52). A control
+   plane that sends `refs/heads/main` with a pull request's commit is refused there.
+6. The run is not local: not `latem try` (A76) and not a changes run (A91). Both build files that
+   nobody pushed.
+7. The event's name does not start with `pull_request`. The name is the control plane's word, so it can
+   only take the permission away. Rule 3 stands without it.
+
+What is installed is read from the pinned commit's tree before the first step, never from the
+workspace, so a job that checks out a pull request later adds nothing. The need has to be `invoked` or
+`declared` (A59), not `inferred`. A version has to be written in the commit, as itself or in a static
+matrix. One from an input, the event or another job's output is not used, and the tool is not
+installed. The install comes after gate 17 and before the first step, with question 2's environment, so
+it never sees the job's secrets. If a rule says no, nothing is installed, and the run says which tool
+is missing and what a person can type. A pull request's job that is held (A85) is held as before.
+
+Anyone who can push to an allowed branch can therefore have a listed tool installed. On a native
+runner they can already run anything as this user. `latem repo add` allows the default branch, so
+unless the owner has added more, that is the only branch.
+
+**6. Cancelled, out of disk, or two at once.**
+
+- **Cancelled.** Between two tools it stops there. During one, the installer's whole process group gets
+  SIGTERM, then SIGKILL after 30 seconds, as a step does (§11). Today's `runInstall` would kill `brew`
+  alone and at once, and leave its children running. An exact version is latem's own download, which
+  stops and removes what it had. Homebrew undoes a step when it is interrupted. After a SIGKILL it may
+  not, so the machine is always probed again before the result is sent: `failed` for the tool that was stopped, `not_tried` for the rest. An agent that dies is the
+  same: the run is `interrupted` at the next start, what was being unpacked under `~/.latem/tools` is
+  removed, and the next beat says what is there. One tool has 60 minutes.
+- **A full disk.** Below the runner's `min_free_gb` (60 GB unless set) the next tool does not start and
+  the job fails with `E_DISK`. An install that fills the disk fails, and what follows is `not_tried`.
+  latem never makes room by removing something of Homebrew's.
+- **Two at once.** One lock for the machine, `~/.latem/install.lock`, held for each install by a setup
+  job, a job's own install and `latem setup apply` in a shell. A second `setup` is refused. A job
+  waits up to 30 minutes, looks again when it has the lock, and installs only if the tool is still
+  missing, so two jobs that need Go install it once. A tool that failed is not tried again for a job
+  for 24 hours. A person or a setup job may try it at once. `brew` typed by the owner at the same
+  moment is Homebrew's own lock to settle, and the loser fails and says so.
+
+**What risk is left.**
+
+- latem.dev, or whoever has taken it, can pose as the owner on every machine with the setting on.
+- An installed tool is other people's code, and on a native runner it runs beside `secrets.env` and
+  the Keychain. The machine trusts Homebrew, Google, Apple and the makers of the exact versions for it,
+  as it does when the owner installs it. What is new is that nobody at the machine chose the moment.
+- A library can move under the owner's other programs. The look afterwards covers the listed tools
+  and nothing else.
+- Homebrew's metadata is as old as the owner's last `brew update`, so an install can be of a version
+  with a known hole. Updating first would move more, and is not done.
+- That Homebrew refuses a protected dependency was read in its source, and not seen in a real install,
+  because this review installed nothing. LAT-54 proves it before anything relies on it.
+
+**If this is more than the owner wants,** the narrower version is the command alone, without question
+5's installs for jobs: LAT-54 and LC-110 without LAT-55. It removes the only way in for a file in a
+repository, and keeps the button.
+
+**What it does not do.** INV-5 is unchanged. A setup job adds no repository, action, label or alias and
+approves nothing, and which jobs come to a machine is decided as before. That a tool is missing never
+makes `needs` a gate: A59's reading explains, and an `inferred` need stops no job.
+
+**Tests it needs.** Without these it does not hold:
+
+| Ticket | Test |
+|---|---|
+| LAT-54 | INV-2's fuzz covers every field of `setup`: names that are options, paths, URLs, taps, `$(id)`, homoglyphs, a trailing newline, 17 names, one name twice, an unknown field. No installer is started. A control first shows that the recorder sees a good one |
+| LAT-54 | The decoder takes the kinds §5 names and no other. The local socket refuses `setup` |
+| LAT-54 | Setting off, absent, or a config.toml that does not load: `E_SETUP_OFF`, and nothing runs. On in memory and off on disk is off. Turned off during a job, the next tool does not start |
+| LAT-54 | One unknown name among good ones: none is installed |
+| LAT-54 | No frame, and none of `--like`, `--kind`, `latem mcp` or a setup job, changes `install_tools` or any byte of config.toml |
+| LAT-54 | `install-tools` with stdin or stdout not a terminal exits 4 and writes nothing. At one, Enter and what was typed ahead both leave it off. `--off` works with no terminal |
+| LAT-54 | The installer's environment, from an agent that has `LATEM_SECRET_X` and another variable of its own, has neither, and has every variable question 2 lists |
+| LAT-54 | A `brew.env` that sets one of them otherwise stops the install, for each of the three files |
+| LAT-54 | Against a real Homebrew in a prefix made for the test: a protected dependency that is outdated makes the install fail and is unchanged after it; a library moves and is named. The first Homebrew that stops honouring the list fails this test |
+| LAT-54 | Every entry of the list: a formula or cask with no `/`, no `sudo`, `curl`, shell or licence in an argv, and nothing from a request in one but a version that the entry's own rule took |
+| LAT-54 | Cancelled in mid-install, no process of its group is left, and the result says `failed` and `not_tried`. The same `id` twice installs once. A second `setup` is `E_SETUP_BUSY`. The 21st install is `E_SETUP_LIMIT`, also after a restart |
+| LAT-54 | A job whose commit pins 1.100.1 runs 1.100.1. The same machine's next job, which pins nothing, runs the owner's version. `~/.rustup` is not touched |
+| LAT-55 | One commit that needs a missing tool, sent under `refs/heads/main`, installs it. Under `refs/pull/7/merge` and `refs/pull/7/head` it installs nothing: with `refs/pull/*/merge` in `allowed_refs`, with the event named `push`, and after `latem approve` |
+| LAT-55 | A pull request's commit sent as `refs/heads/main` is refused before anything is installed |
+| LAT-55 | Nothing is installed for a docker job, `latem try`, a changes run, a branch outside `allowed_refs`, an `inferred` need, or a version from an input, the event or another job's output |
+| LAT-55 | Two jobs that need one tool start one installer. After a failure the next job starts none |
+| LC-110 | The server refuses, each on its own: a teammate, an agent's token, a machine that is not the viewer's, one with the setting off, an offline one, an agent too old, a name not on the list. `/api/v1` and the MCP server have no route to it |
+| LC-110 | One constructor names every field, with no spread. The schema test fails when a field is added. No mutation writes `install_tools` except from a heartbeat |
+| LC-110 | What a pull request's branch asks for never reaches the page's names |
+
+**What it changes in the body.** LAT-54 makes these edits with the code, and LAT-55 the one to §10.
+
+- §5 INV-2, its first paragraph and a new one:
+
+  > The inbound command set is **closed at five kinds**: `run`, `cancel`, `plan` (A52), `fetch` (A120)
+  > and `setup` (A124) (§7). A sixth kind is a §5 change requiring a written threat model, not a
+  > feature.
+  >
+  > A `setup` carries `{id, tools, repo, origin}` and asks for tools by the names in a list compiled
+  > into the agent (A124). It MUST NOT carry a command, a package, a source, an option or a path. The
+  > agent refuses the whole command if a name is not on its list, and refuses every one unless a person
+  > at this machine's terminal has set `[agent] install_tools`, which no inbound command can change or
+  > ask to change. `repo` and `origin` are display-only. What runs is the list's own argv.
+
+  Its test fuzzes `setup`'s names as well. A123, not adopted as this is written, also calls its
+  `approve` the fifth kind. Whichever is built second makes the set six, and its author rewrites both
+  sentences.
+- A70's row, "so the app can show what each machine can build and what is in the way, with no way to
+  act on it", becomes: "so the app can show what each machine can build and what is in the way. It can
+  act on one part of it: where the machine's owner has set `install_tools`, it can send the names of
+  tools on latem's own list (A124)." And under "What is not, and why each": "Commands and config edits,
+  so the far side holds nothing it could ask for but a listed tool's name (A124): everything else that
+  closes an item is `latem setup` on the machine (A69)."
+- A60's "so installing one tool cannot upgrade the JDK or Ruby a working build relies on" becomes: "so
+  installing one tool does not upgrade what depends on it. It can still upgrade what it depends on
+  (A124)." What a person starts with `latem setup` keeps A125's rules, because they typed it. Question
+  2's are for an install that nobody at the machine asked for.
+- §7.1: `CommandSetup` and `SetupRequest`. §8: `install_tools`. §10: gate 17a, a job's own install.
+  §19: `install-tools`, `--off`.
+- §21: `E_SETUP_OFF`, `E_SETUP_UNKNOWN_TOOL`, `E_SETUP_BUSY` and `E_SETUP_LIMIT`, all rejected and only
+  the last two retryable, and `E_INSTALL`, failed and retryable.
+- PROTOCOL.md: the command, `update.tools` and the heartbeat's `install_tools`, in the protocol version
+  after the one `main` has when LAT-54 merges. A control plane sends `setup` only to an agent whose
+  frames say that version and whose heartbeat says true. The control plane is upgraded first, because
+  it decodes a heartbeat strictly.
+
+**Sources.** Homebrew 7.0.23 (`c2f1faf317`), read in its source: `install.rb` (upgrading what is
+named), `formula_installer.rb` (`expand_dependencies_for_formula_once`, `forbidden_formula_check`,
+`post_install`), `cleanup/installation.rb`, `trust/taps.rb`, `sandbox/write_access.rb` and `bin/brew`
+(the order of the `brew.env` files); its [manual](https://docs.brew.sh/Manpage),
+[security page](https://docs.brew.sh/Homebrew-Security-and-Supply-Chain) and
+[tap trust](https://docs.brew.sh/Tap-Trust). Here:
+`cmd/latem/toolchains.go` (`runInstall`), `cmd/latem/repo.go` (`pullRequestRefs`),
+`internal/needs/gaps.go`, `internal/run/pullrequest.go` and `internal/run/workflowrun.go` (`pin`).
+
 ### Amendment from naming the tools latem installs
 
 | # | Section | Change | Why |
