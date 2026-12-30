@@ -74,17 +74,38 @@ type Found struct {
 // a store that does not answer. The value is zeroed here, and over a
 // [NewChain] of [Index]es there is none.
 func (r Reader) Find(ctx context.Context, p Provider, name string) (Found, error) {
-	set, _, err := ResolveAs(ctx, p, unregistered{}, []string{name}, r.Lookups)
+	value, found, err := read(ctx, p, name, r.Lookups)
+	value.Zero()
+	return found, err
+}
+
+// Read is [Reader.Find] with the value, which the caller zeroes: a file's
+// bytes, for one that a run would give the path of. There is none unless it is
+// held.
+func (r Reader) Read(ctx context.Context, p Provider, name string) (Value, Found, error) {
+	return read(ctx, p, name, r.Lookups)
+}
+
+// FindAt is what p answers for one lookup, whatever a wider scope has: which
+// of the stores that hold it a run reads it from.
+func FindAt(ctx context.Context, p Provider, l Lookup) (Found, error) {
+	value, found, err := read(ctx, p, l.Name, func(string) []Lookup { return []Lookup{l} })
+	value.Zero()
+	return found, err
+}
+
+func read(ctx context.Context, p Provider, name string, lookups func(string) []Lookup) (Value, Found, error) {
+	set, _, err := ResolveAs(ctx, p, unregistered{}, []string{name}, lookups)
 	if err != nil {
-		return Found{}, err
+		return nil, Found{}, err
 	}
-	defer set.Zero()
-	if set.Len() == 0 {
-		return Found{}, nil
+	value, held := set.Value(name)
+	if !held {
+		return nil, Found{}, nil
 	}
 	_, file := set.FileName(name)
 	store, _, _ := strings.Cut(set.Source(name), " ")
-	return Found{Held: true, Store: store, File: file}, nil
+	return value, Found{Held: true, Store: store, File: file}, nil
 }
 
 // unregistered is for a value that is zeroed before anything could print it.

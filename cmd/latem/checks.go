@@ -1225,6 +1225,10 @@ func (d *doctor) checkSecrets(ctx context.Context) []check {
 
 	for _, name := range names {
 		id, title := "secret."+name, "secret / "+name
+		if _, _, ok := secrets.ParseStored(name); !ok {
+			out = append(out, skip(id, title, "no job is given it: its name can be read in more than one way, see \"Stored secrets\""))
+			continue
+		}
 		value, err := chain.ResolveStored(ctx, name)
 		switch {
 		case errors.Is(err, secrets.ErrNotFound):
@@ -1241,7 +1245,7 @@ func (d *doctor) checkSecrets(ctx context.Context) []check {
 			}
 			out = append(out, c)
 		case len(value) == 0:
-			out = append(out, fail(id, title, "resolved to an empty value, which is E_MISSING_SECRET at admission"))
+			out = append(out, fail(id, title, "resolved to an empty value, which a run takes for none"))
 		case logstream.TooShort(value):
 			out = append(out, warn(id, title,
 				fmt.Sprintf("resolves, but is shorter than %d characters", logstream.MinRedactableLength)).

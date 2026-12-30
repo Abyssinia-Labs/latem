@@ -40,19 +40,25 @@ func TestWorkflowsCheck_NamesTheStoredNameARunWouldRefuse(t *testing.T) {
 		name, fix string
 	}{
 		{stored, app("production"), "MY__KEY", "latem secrets rename --stored app__production__MY__KEY --repo app --env production MY__KEY"},
-		{stored, app(""), "staging__KEY", "latem secrets rename --stored app__staging__KEY --repo app staging__KEY"},
-		{stored, app(""), "app__staging__KEY", "latem secrets rename --stored app__staging__KEY app__staging__KEY"},
+		// It is staging's KEY, as it is stored: that is said first.
+		{stored, app(""), "staging__KEY", "# only if it is meant as staging__KEY of repository app, and no job reads it as the other: " +
+			"latem secrets rename --stored app__staging__KEY --repo app staging__KEY"},
+		{stored, app(""), "app__staging__KEY", "# only if it is meant as app__staging__KEY of the whole machine, and no job reads it as the other: " +
+			"latem secrets rename --stored app__staging__KEY app__staging__KEY"},
 		{stored, app("staging"), "KEY", ""},
 		{stored, app("production"), "KEY", ""},
-		{stored, app(""), "MY__CMD", "# [secrets.commands] has MY__CMD: whoever runs this machine renames it there to latem___MY_0_0CMD"},
+		{stored, app(""), "MY__CMD", "# only if it is meant as MY__CMD of the whole machine, and no job reads it as the other: " +
+			"whoever runs this machine renames it there to latem___MY_0_0CMD"},
 		// Both forms are stored, and the store that is asked first has the old
 		// one: that is where a run stops.
-		{bothForms, app(""), "MY__KEY", "latem secrets rename --stored MY__KEY MY__KEY"},
+		{bothForms, app(""), "MY__KEY", "# only if it is meant as MY__KEY of the whole machine, and no job reads it as the other: " +
+			"latem secrets rename --stored MY__KEY MY__KEY"},
 		{indexes(bothForms.flat[1], bothForms.flat[0]), app(""), "MY__KEY", ""},
 		// A job of .latem/jobs.yaml reads the machine's, whatever a repository has.
 		{indexes(secrets.NewIndex("file", "latem___MY_0_0KEY", "app__MY__KEY")), secrets.Reader{}, "MY__KEY", ""},
 		{indexes(secrets.NewIndex("file", "app__MY__KEY")), secrets.Reader{}, "MY__KEY", "latem secrets set MY__KEY"},
-		{indexes(secrets.NewIndex("file", "app__MY__KEY")), secrets.Reader{}, "app__MY__KEY", "latem secrets rename --stored app__MY__KEY app__MY__KEY"},
+		{indexes(secrets.NewIndex("file", "app__MY__KEY")), secrets.Reader{}, "app__MY__KEY", "# only if it is meant as app__MY__KEY of the whole machine, and no job reads it as the other: " +
+			"latem secrets rename --stored app__MY__KEY app__MY__KEY"},
 		// It has no token minted for it either.
 		{indexes(), secrets.Reader{}, "GITHUB_TOKEN", "latem secrets set GITHUB_TOKEN"},
 		{indexes(), app(""), "GITHUB_TOKEN", ""},
@@ -64,7 +70,12 @@ func TestWorkflowsCheck_NamesTheStoredNameARunWouldRefuse(t *testing.T) {
 			}
 			got := ""
 			for _, f := range checkedSecrets(cfg, tc.inv, who, tc.name).findings {
-				got += strings.Join(f.fixes, "\n")
+				if last := len(f.fixes) - 1; last >= 0 {
+					got += f.fixes[last]
+				}
+				if len(f.fixes) == 1 && strings.Contains(tc.fix, "only if") {
+					t.Errorf("%+v: the other reading isn't said: %q", tc, f.fixes)
+				}
 				if f.level != levelFail {
 					t.Errorf("%+v: %+v is no failure", tc, f)
 				}

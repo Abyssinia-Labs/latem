@@ -78,6 +78,11 @@ func TestRelease_AnythingElseThanWasSignedIsRefused(t *testing.T) {
 		{"no name on GitHub", `github = "owner/name" under [repos.app]`, func(h *releaseHarness, _ *releasetest.Intent, _ *protocol.RunRequest) {
 			h.cfg.Repos["app"].GitHub = ""
 		}},
+		// Production and production have secrets of their own (A131).
+		{"another spelling of its environment", `it was signed for the environment "Production", and its file names "production"`,
+			func(h *releaseHarness, i *releasetest.Intent, _ *protocol.RunRequest) {
+				*i = i.With("environment", "Production")
+			}},
 		{"no isolated runner", "it needs a docker runner", func(h *releaseHarness, _ *releasetest.Intent, _ *protocol.RunRequest) {
 			h.exec.name = "native"
 		}},

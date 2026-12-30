@@ -413,37 +413,33 @@ type scopedResolver struct {
 }
 
 func (r scopedResolver) Resolve(ctx context.Context, name string) (secrets.Value, error) {
-	for _, l := range r.job.Lookups(name) {
-		value, err := r.ResolveIn(ctx, l.Scope, l.Name)
-		switch {
-		case errors.Is(err, secrets.ErrNotFound):
-			continue
-		case err != nil:
-			return nil, err
-		case len(value) == 0:
-			continue
-		}
-		return value, nil
+	value, found, err := r.job.Read(ctx, r.secretResolver, name)
+	if err == nil && !found.Held {
+		return nil, secrets.ErrNotFound
 	}
-	return nil, secrets.ErrNotFound
+	return value, err
 }
 
 // checkNames says which of names this machine can answer, and nothing else: a
 // value is resolved, measured and zeroed here.
 func (s *storeChecker) checkNames(ctx context.Context, chain secretResolver, id string, names []string) check {
 	const title = "secrets"
-	var missing, unreadable []string
+	var missing, unreadable, refused, fixes []string
 	for _, name := range names {
 		value, err := chain.Resolve(ctx, name)
 		value.Zero()
+		var unclear *secrets.UnclearNameError
 		switch {
+		case errors.As(err, &unclear):
+			refused = append(refused, fmt.Sprintf("%s (stored as %s)", name, unclear.Stored))
+			fixes = append(fixes, unclear.Fixes()...)
 		case errors.Is(err, secrets.ErrNotFound):
 			missing = append(missing, name)
 		case err != nil:
 			unreadable = append(unreadable, name)
 		}
 	}
-	if len(missing) == 0 && len(unreadable) == 0 {
+	if len(missing)+len(unreadable)+len(refused) == 0 {
 		return pass(id, title, fmt.Sprintf("%d of %d resolve here", len(names), len(names)))
 	}
 	var parts []string
@@ -453,7 +449,10 @@ func (s *storeChecker) checkNames(ctx context.Context, chain secretResolver, id 
 	if len(unreadable) > 0 {
 		parts = append(parts, "could not read "+strings.Join(unreadable, ", "))
 	}
-	c := fail(id, title, strings.Join(parts, "; "))
+	if len(refused) > 0 {
+		parts = append(parts, "a name that can be read as another secret too, which no job is given: "+strings.Join(refused, ", "))
+	}
+	c := fail(id, title, strings.Join(parts, "; "), fixes...)
 	for _, name := range missing {
 		c.Fix = append(c.Fix, s.setCommand(name))
 	}

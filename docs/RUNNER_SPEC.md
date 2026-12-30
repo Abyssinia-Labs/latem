@@ -6849,7 +6849,8 @@ it. Nothing of the value is kept. The vault is asked by the parts, as before, an
 A job in `.latem/jobs.yaml` declares names without a repository or an environment, so it reads the machine's own.
 
 **One environment.** Two spellings that are stored alike are the same environment for secrets: `prod-eu`, `prod_eu` and
-`prod.eu`. Capitals count here, as they are stored.
+`prod.eu`. Capitals count here, as they are stored. A release (A129) is for the environment as it was signed, character
+for character: a job whose file writes it in another way is refused, `E_RELEASE`.
 
 **The vault** keeps the parts and is asked by them, spelled as the workflow spells them. An entry `prod-eu/KEY` answers a
 job that writes `prod-eu` and none that writes `prod_eu`, and `latem secrets list` and `latem workflows check` say the same.
@@ -6863,8 +6864,14 @@ check doesn't see a `LATEM_SECRET_*` variable, which is in the agent's environme
 prints nothing, or an item in the Keychain with an empty value, is there for it.
 
 `latem doctor` and `latem secrets list` have the stored names and no job. They name what is unclear by itself.
-`app__MY__KEY` is clear by itself, as `KEY` of the environment `MY`, and whether a workflow means `MY__KEY` by it only
-`latem workflows check` can tell.
+`app__MY__KEY` is clear by itself, as `KEY` of the environment `MY`. When a workflow reads `MY__KEY`, `latem workflows
+check` says both readings, and gives the `rename` only with its condition: it would take the value from the jobs of `MY`.
+
+**Advice is what the lookup says.** `secrets set` and `secrets list` ask it which store a job reads a name from, a
+vault's file after every value, and a warning names a store to clear only when a run reads that one. `latem setup` has
+an item for a secret that a run is refused at, so the kind isn't ready, and asks for what `.latem/jobs.yaml` reads in the
+machine's own stores, whatever the vault holds. Where the vault is read and doesn't answer, a job that reads any secret
+of its repository isn't ready either.
 
 **The commands.** `latem secrets rename --stored STORED [--repo R] [--env E] NAME` has the value that is stored as
 `STORED` stored under the name for those parts, in each store of `secrets set` that has it. It is one step:
@@ -6896,8 +6903,15 @@ environment's. `run`, `secrets`, `agent`, `repovars` are packages under `interna
 | The fetch of a commit (A72) | the token that came with the job, and no store | `run` `TestExecute_FetchToken` |
 | `${{ vars.NAME }}` (A96) | config.toml by its tables, the vault by the parts | `run` `TestAVariableIsTheRepositorysAndTheEnvironmentsOwn` |
 | A native step's environment | the agent's own, without `LATEM_*` | `executor/native` `TestBuildEnviron_DropsTheAgentsLatemNamespace` |
-| `latem workflows check`, `latem try`, `latem setup` | the listings | `cmd/latem` `TestWorkflowsCheck_SaysWhatTheRunDoesForAnyStores` |
-| `latem store check`, by a repository and `--env` | every store, by A50's scopes | `cmd/latem` `TestStoreCheck_SecretsAreLookedUpAsARunLooksThemUp` |
+| `latem workflows check`, `latem try` | the listings | `cmd/latem` `TestWorkflowsCheck_SaysWhatTheRunDoesForAnyStores` |
+| `latem setup` and the heartbeat's readiness (A70) | the same, and what a run is refused at | `cmd/latem` `TestSetup_AJobThatARunRefusesIsNotReady`, `TestSetup_ARegistryJobsSecretIsSetOnTheMachine` |
+| `latem secrets set` and `list`, on who answers | the listings, one scope | `cmd/latem` `TestSecretsSet_AVaultFileIsNotInTheWay` |
+| `latem run NAME`, and the control plane's run of a job by its name | as the job of `.latem/jobs.yaml` that it is | `run` `TestAJobsYAMLJobReadsNoRepositorysOrEnvironmentsSecret` |
+| `latem store check`, by a repository and `--env` | every store, by A50's scopes, files too | `cmd/latem` `TestStoreCheck_SecretsAreLookedUpAsARunLooksThemUp`, `TestStoreCheck_FindsAFileAndNamesARefusal` |
+| `latem doctor --secrets` | each stored name as it is stored, to say whether it answers; no job gets one that way | `cmd/latem` `TestDoctorSecrets_AnUnclearNameIsNotSaidToResolve` |
+| `latem doctor --secrets`, the App Store Connect key | every flat store, the machine's own | `cmd/latem` `TestDoctorCredentials_ASetThatARepositoryCompletes` |
+| A plan's `vars` (A52, A96) | as `${{ vars.NAME }}` | `agent` `TestAgent_PlansWithTheVaultsVariablesAndRefusesWhenItIsDown` |
+| The heartbeat's `vars` (A68) | as `${{ vars.NAME }}`, sent as digests | `agent` `TestHeartbeatVars_AreTheVaultsOverConfigs` |
 | `latem secrets copy` | secrets.env and the Keychain, exactly one scope | `cmd/latem` `TestSecretsCopy_StopsAtANameWithTwoReadings` |
 
 The pull of an image, the install of a tool and an identity token read no value from a store.
@@ -6905,4 +6919,6 @@ The pull of an image, the install of a tool and an identity token read no value 
 **Upgrading.** `latem doctor` and then `latem workflows check` for each repository name what needs a rename, and can be
 asked of the new latem before it is the one that runs. The renames come after the update: an earlier latem does not find a
 value in the exact form, and would give a workflow an empty one. Put back, it needs the value again, from its own
-`latem secrets set`.
+`latem secrets set`. The exact one stays beside it and is read first after the next update, so it is removed before that
+when the value has changed. `[secrets.commands]` and `LATEM_SECRET_*` are read as the agent starts: a rename there needs
+a restart.

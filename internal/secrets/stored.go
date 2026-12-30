@@ -156,18 +156,41 @@ func RenameAdvice(store, stored string, l Lookup) string {
 	return first + renameThere(store, l)
 }
 
-// Fix is the refusal's remedy on a line of its own: the command, or for a store
-// that latem doesn't write, what to change there.
-func (e *UnclearNameError) Fix() string {
-	l := e.Asked
-	if l.TooLong() != "" {
-		l.Name = shorter
+// Fixes are the refusal's remedies, a line each: the command, or for a store
+// that latem doesn't write, what to change there. A name that is properly
+// another secret's comes with both readings: moving that value would take it
+// from the jobs that read it, so the command is there only with its condition,
+// after what else mends this job.
+func (e *UnclearNameError) Fixes() []string {
+	l, set := e.Asked, SetCommand(e.Asked)
+	switch {
+	case l.TooLong() != "":
+		l.Name, set = shorter, ""
+	case e.Store == "env":
+		// Asked before every other store, so only another variable is found.
+		set = fmt.Sprintf("# set %s%s where the agent gets its environment", EnvPrefix, l)
+	case e.Store == "file":
+		// Asked before the Keychain, which is where the command would put it.
+		set = command([]string{"latem", "secrets", "set", "--store", "file"}, l)
 	}
-	switch e.Store {
-	case "file", "keychain":
-		return RenameCommand(e.Stored, l)
+	move := RenameCommand(e.Stored, l)
+	if e.Store != "file" && e.Store != "keychain" {
+		move = fmt.Sprintf("whoever runs this machine %s", renameThere(e.Store, l))
 	}
-	return fmt.Sprintf("# %s has %s: whoever runs this machine %s", storeTitle(e.Store), e.Stored, renameThere(e.Store, l))
+	scope, name, ok := ParseStored(e.Stored)
+	if !ok || len(scope) == 0 {
+		if strings.HasPrefix(move, "latem ") {
+			return []string{move}
+		}
+		return []string{fmt.Sprintf("# %s has %s: %s", storeTitle(e.Store), e.Stored, move)}
+	}
+	out := []string{fmt.Sprintf("# find out first which of the two the value in %s is. If it is %s, leave it",
+		storeTitle(e.Store), Lookup{scope, name}.describe())}
+	if set != "" {
+		out[0] += ", and store this one beside it:"
+		out = append(out, set)
+	}
+	return append(out, fmt.Sprintf("# only if it is meant as %s, and no job reads it as the other: %s", e.Asked.describe(), move))
 }
 
 func renameThere(store string, l Lookup) string {
@@ -184,6 +207,24 @@ func RenameCommand(stored string, l Lookup) string {
 
 // SetCommand is the command that stores a value for l.
 func SetCommand(l Lookup) string { return command([]string{"latem", "secrets", "set"}, l) }
+
+// SetFix is a line that says how to store a value for l: [SetCommand], or for
+// a name that no store can hold, what to do first.
+func SetFix(l Lookup) string {
+	if advice := l.ShorterName(); advice != "" {
+		return "# " + advice
+	}
+	return SetCommand(l)
+}
+
+// ShorterName is what to do about a name that is [Lookup.TooLong], or "".
+func (l Lookup) ShorterName() string {
+	long := l.TooLong()
+	if long == "" {
+		return ""
+	}
+	return "give it a shorter name in the workflow, because " + long
+}
 
 func command(words []string, l Lookup) string {
 	for i, flag := range []string{"--repo", "--env"} {

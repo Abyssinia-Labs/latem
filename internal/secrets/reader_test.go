@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -108,16 +109,46 @@ func TestANameTooLongToStore(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 	want := "latem secrets rename --stored " + long.Name + " SHORTER_NAME"
-	if !strings.Contains(err.Error(), "gives it a shorter name in the workflow") || !strings.HasSuffix(err.Error(), want) || unclear.Fix() != want {
-		t.Errorf("%v\nfix: %s", err, unclear.Fix())
+	if !strings.Contains(err.Error(), "gives it a shorter name in the workflow") || !strings.HasSuffix(err.Error(), want) {
+		t.Error(err)
 	}
-	for store, want := range map[string]string{
-		"command": "# [secrets.commands] has app__MY__KEY: whoever runs this machine renames it there to latem___app__MY_0_0KEY",
-		"env":     "# the agent's environment has app__MY__KEY: whoever runs this machine renames the variable to LATEM_SECRET_latem___app__MY_0_0KEY",
+	fixes := unclear.Fixes()
+	if len(fixes) != 2 || !strings.HasSuffix(fixes[1], want) || strings.Contains(fixes[0], "beside it") {
+		t.Errorf("fixes: %q", fixes)
+	}
+	if fix := SetFix(long); !strings.HasPrefix(fix, "# give it a shorter name in the workflow") {
+		t.Errorf("where nothing is stored: %s", fix)
+	}
+}
+
+// app__MY__KEY may be the environment MY's own KEY, which moving it would take
+// from the jobs that read it. So nothing is moved before a person has looked,
+// and there is a way to mend the job without moving anything.
+func TestUnclearName_FixesMoveNothingUnlooked(t *testing.T) {
+	const (
+		look = " is. If it is KEY of repository app in its environment MY, leave it, and store this one beside it:"
+		only = "# only if it is meant as MY__KEY of repository app, and no job reads it as the other: "
+	)
+	for store, want := range map[string][]string{
+		"file": {"# find out first which of the two the value in secrets.env" + look,
+			"latem secrets set --store file --repo app MY__KEY", only + "latem secrets rename --stored app__MY__KEY --repo app MY__KEY"},
+		"keychain": {"# find out first which of the two the value in the Keychain" + look,
+			"latem secrets set --repo app MY__KEY", only + "latem secrets rename --stored app__MY__KEY --repo app MY__KEY"},
+		"command": {"# find out first which of the two the value in [secrets.commands]" + look,
+			"latem secrets set --repo app MY__KEY", only + "whoever runs this machine renames it there to latem___app__MY_0_0KEY"},
+		"env": {"# find out first which of the two the value in the agent's environment" + look,
+			"# set LATEM_SECRET_latem___app__MY_0_0KEY where the agent gets its environment",
+			only + "whoever runs this machine renames the variable to LATEM_SECRET_latem___app__MY_0_0KEY"},
 	} {
 		e := &UnclearNameError{Stored: "app__MY__KEY", Store: store, Asked: Lookup{[]string{"app"}, "MY__KEY"}}
-		if e.Fix() != want {
-			t.Errorf("%s: %s", store, e.Fix())
+		if got := e.Fixes(); !slices.Equal(got, want) {
+			t.Errorf("%s: %q", store, got)
 		}
+	}
+
+	// app__pro__duction__KEY is no secret's proper name.
+	e := &UnclearNameError{Stored: "app__pro__duction__KEY", Store: "file", Asked: Lookup{[]string{"app", "pro--duction"}, "KEY"}}
+	if got := e.Fixes(); !slices.Equal(got, []string{"latem secrets rename --stored app__pro__duction__KEY --repo app --env pro--duction KEY"}) {
+		t.Errorf("%q", got)
 	}
 }

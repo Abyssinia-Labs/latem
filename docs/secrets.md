@@ -77,8 +77,10 @@ with `__` in it, needs a shorter one, in the store and in the workflow.
   builds: `latem secrets rm --stored <name>` removes one.
 - `latem workflows check`, in a checkout of the repository, looks up what its
   jobs ask for, the way a run does. `app__MY__KEY` is in order by itself: it is
-  `KEY` of the environment `MY`, and `list` shows it as that. Only a workflow
-  that reads `MY__KEY` tells that it was meant as something else.
+  `KEY` of the environment `MY`, and `list` shows it as that. A workflow that
+  reads `MY__KEY` may have meant it, or another value that nobody has stored
+  yet. The check says both, and which command goes with which: look before you
+  move it, because moving it takes it from the jobs of `MY`.
 
 Neither sees a `LATEM_SECRET_*` variable, which is in the agent's environment.
 The refused run names one of those.
@@ -95,14 +97,26 @@ The refused run names one of those.
    $ cd ~/code/app && ~/latem-next/latem workflows check
    ```
 
-2. Update, and only then type the `rename` commands that they named. The latem
-   from before doesn't read the new form, and would give a workflow an empty
-   secret. Until the rename a job that needs one is refused, and does nothing.
-3. If a job is refused later all the same, type the command in its error, and
-   run the job again.
+2. Update. The renames come after it: the latem from before doesn't read the
+   new form, and would give a workflow an empty secret. Until its rename a job
+   that needs one is refused, and does nothing.
+3. For each name, make sure which secret it is, and then type its command.
+4. Did you change `[secrets.commands]`, or a `LATEM_SECRET_*` variable? Restart
+   the agent: `latem service restart`. It reads both only as it starts, and
+   needs the variable where the service gets its environment.
+5. Check each one: `latem secrets list` shows it with its repository and
+   environment, and `latem workflows check` finds nothing more to say.
+6. If a job is refused later all the same, go by its error, and run it again.
 
-To go back to the latem from before, type each renamed secret again with that
-one's `latem secrets set`, before it takes a job that reads it.
+**Going back to the latem from before, and forward again**, in this order:
+
+1. Let the jobs that read a renamed secret finish, and put the old latem back.
+2. Type each renamed secret again with its `latem secrets set`, before it takes
+   a job that reads one. The value in the new form stays beside it, unread.
+3. Before you update again, take that one away wherever the value has changed
+   since, because the new latem reads it first. The one from step 1 above does
+   it: `~/latem-next/latem secrets rm --stored latem___…`. Then go on from
+   step 2 above.
 
 **`latem secrets copy` moves a value to another machine** that builds the
 same repository, over ssh, on its stdin — never in an argument there either:

@@ -141,7 +141,7 @@ func (m *machineView) planFor(ctx context.Context, cfg *config.Config) (readines
 					Ref: fmt.Sprintf("%s %s %s", key, path.Base(wr.file), j.name), Repo: key,
 					Labels: j.labels, Report: *j.needs, Runner: j.carrier, Unisolated: j.unisolated,
 					Moving: j.moving, NotAllowed: j.notAllowed, Secrets: j.secrets, SecretScopes: j.secretAt, Env: j.environment,
-					Vars: j.vars, FromVault: j.fromVault, Aliases: j.aliases,
+					Vars: j.vars, FromVault: j.fromVault, AsksVault: j.asksVault, Refused: j.refused, Aliases: j.aliases,
 					Copied: j.copied(), Versions: jobtools.Gaps(nil, j.tools),
 				})
 			}

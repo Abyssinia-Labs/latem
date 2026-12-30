@@ -159,8 +159,8 @@ func (x *execution) checkCompiled(job *registry.Job, src workflow.Source) regist
 	case why != "":
 	case src.JobFile != "":
 		why = "it is a job of a workflow that this one calls"
-	// GitHub's environments are the same in any capitals.
-	case job != nil && !strings.EqualFold(job.Environment, x.release.Environment):
+	// Exactly: Production and production have secrets of their own (A131).
+	case job != nil && job.Environment != x.release.Environment:
 		why = fmt.Sprintf("it was signed for the environment %q, and its file names %q", x.release.Environment, job.Environment)
 	default:
 		why = x.unsignedNeed(src.Needs)

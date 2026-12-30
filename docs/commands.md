@@ -369,6 +369,8 @@ Kist yet (A104, A113, A115):
 | `vault-collection-R` | this device holds no collection `R` | the person's, on an admin device: `kist scope <this device> R read` |
 | `secrets-R`, `vars-R` | the collection lacks a name a job reads | the person's, on a device that may write `R`: `kist set R/E/NAME --secret`, or `--var` |
 | `secrets-R`, `vars-R` | no vault on this machine | the person's: `latem secrets set`, or `latem vars set` |
+| `machine-secrets` | a job of `.latem/jobs.yaml` reads a name that is not stored for the whole machine, vault or not | the person's: `latem secrets set NAME`, here (A131) |
+| `secret-refused-R-NAME` | a run of the job is refused at that secret, for example because its stored name can be read in two ways | the person's: what the item says, after a look at which secret it is (A131) |
 
 These were `openvault-on`, `openvault-service`, `openvault-join` and
 `openvault-collection-R` until A104, and `setup apply` takes those ids for one

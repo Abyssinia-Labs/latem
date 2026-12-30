@@ -135,11 +135,73 @@ func TestBuild_ASecretInAnEnvironment(t *testing.T) {
 	// One that its caller passes it is the repository's, and one that a job of
 	// .latem/jobs.yaml declares is the machine's (A131).
 	in.Jobs[0].SecretScopes = map[string][]string{"ANDROID_KEYSTORE_B64": {"tsedal"}, "PLAY_SERVICE_ACCOUNT_JSON": nil}
-	s = item(t, kind(t, Build(in), needs.KindAndroid), "secrets-tsedal")
-	for i, want := range []string{"latem secrets set --repo tsedal ANDROID_KEYSTORE_B64", "latem secrets set PLAY_SERVICE_ACCOUNT_JSON"} {
-		if got := needs.CommandLine(s.Yours[i]); got != want {
-			t.Errorf("command = %q, want %q", got, want)
+	k := kind(t, Build(in), needs.KindAndroid)
+	for id, want := range map[string]string{
+		"secrets-tsedal":  "latem secrets set --repo tsedal ANDROID_KEYSTORE_B64",
+		"machine-secrets": "latem secrets set PLAY_SERVICE_ACCOUNT_JSON",
+	} {
+		if s = item(t, k, id); len(s.Yours) != 1 || needs.CommandLine(s.Yours[0]) != want {
+			t.Errorf("%s: %+v, want %q", id, s, want)
 		}
+	}
+}
+
+// What the jobs of .latem/jobs.yaml read is the machine's, which no vault
+// holds: it is set here, whatever state the vault is in.
+func TestBuild_AMachinesOwnSecretIsNeverTheVaults(t *testing.T) {
+	for what, v := range map[string]Vault{
+		"none":            {},
+		"installed":       {Installed: true},
+		"on, and silent":  {On: true, Installed: true, Here: true},
+		"on, not here":    {On: true, Installed: true},
+		"on, not granted": {On: true, Installed: true, Here: true, Answers: true},
+		"on":              {On: true, Installed: true, Here: true, Answers: true, Held: []string{"tsedal"}},
+		"not turned on":   {Installed: true, Here: true, Answers: true, Held: []string{"tsedal"}},
+	} {
+		in := desktop()
+		in.Vault = v
+		in.Jobs = in.Jobs[:1]
+		in.Jobs[0].Secrets, in.Jobs[0].Vars = []string{"TOKEN"}, nil
+		in.Jobs[0].SecretScopes = map[string][]string{"TOKEN": nil}
+		var got []Item
+		for _, it := range kind(t, Build(in), needs.KindAndroid).Items {
+			if strings.Contains(it.ID, "secret") || strings.Contains(it.ID, "vault") {
+				got = append(got, it)
+			}
+		}
+		if len(got) != 1 || got[0].ID != "machine-secrets" || got[0].Soft || len(got[0].Manual) > 0 ||
+			len(got[0].Yours) != 1 || needs.CommandLine(got[0].Yours[0]) != "latem secrets set TOKEN" {
+			t.Errorf("vault %s: %+v", what, got)
+		}
+	}
+}
+
+// A job that its run would refuse is not ready, though every name has a value.
+func TestBuild_ARefusedSecretIsInTheWay(t *testing.T) {
+	in := desktop()
+	in.Vault = Vault{On: true, Installed: true, Here: true}
+	in.Jobs[0].Secrets, in.Jobs[0].Env = nil, "staging"
+	in.Jobs[0].Refused = []Refusal{{Name: "MY__KEY", Why: "this job is refused: why", Fixes: []string{"do this"}}, {Name: "TWICE", Why: "it is there twice"}}
+	k := kind(t, Build(in), needs.KindAndroid)
+	one, two := item(t, k, "secret-refused-tsedal-MY__KEY (staging)"), item(t, k, "secret-refused-tsedal-TWICE (staging)")
+	if k.Blocking() < 2 || one.Soft || one.Have != "this job is refused: why" || !slices.Equal(one.Manual, []string{"do this"}) ||
+		!slices.Equal(two.Manual, []string{"it is there twice"}) || two.Soft || !slices.Equal(one.Jobs, []string{in.Jobs[0].Ref}) {
+		t.Errorf("%s: %+v\n%+v", k.State, one, two)
+	}
+
+	// Nor is one that asks a vault which does not answer.
+	in.Jobs[0].Refused, in.Jobs[0].AsksVault = nil, true
+	if it := item(t, kind(t, Build(in), needs.KindAndroid), "vault-service"); it.Soft {
+		t.Errorf("%+v", it)
+	}
+}
+
+func TestBuild_ANameTooLongToStoreHasNoCommand(t *testing.T) {
+	in := desktop()
+	in.Jobs[0].Secrets = []string{"MY__" + strings.Repeat("A", 116)}
+	it := item(t, kind(t, Build(in), needs.KindAndroid), "secrets-tsedal")
+	if len(it.Yours) != 0 || it.Have != "1 not set" || !strings.Contains(strings.Join(it.Manual, "\n"), "give it a shorter name in the workflow") {
+		t.Errorf("%+v", it)
 	}
 }
 

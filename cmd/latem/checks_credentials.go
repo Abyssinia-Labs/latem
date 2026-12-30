@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,7 +37,9 @@ func (d *doctor) checkCredentials(ctx context.Context) []check {
 		return nil // checkSecrets has already reported the chain itself
 	}
 
-	creds, resolved, missing, unreadable := resolveAppStore(ctx, chain)
+	// As a job of the whole machine: a repository's own are `latem store
+	// check`'s to look at.
+	creds, resolved, missing, unreadable := resolveAppStore(ctx, scopedResolver{secretResolver: chain})
 	defer creds.zero()
 
 	switch {
@@ -44,6 +47,10 @@ func (d *doctor) checkCredentials(ctx context.Context) []check {
 		// No iOS signing credentials on this machine. Not a fault: a Linux
 		// runner, or a Mac that only builds simulator smoke jobs.
 		return nil
+	case len(unreadable) == 0 && len(missing) > 0 && d.heldForARepository(ctx, missing):
+		return []check{warn("secret.asc.set", "App Store Connect set",
+			appStoreSetDetail(resolved, missing, nil)+" for the whole machine, and a repository here has its own",
+			"latem store check --repo <the repository>")}
 	case len(missing) > 0 || len(unreadable) > 0:
 		return []check{fail("secret.asc.set", "App Store Connect set",
 			appStoreSetDetail(resolved, missing, unreadable),
@@ -230,6 +237,26 @@ type appStoreSecrets struct {
 	p8       []byte
 
 	held []secrets.Value
+}
+
+// heldForARepository reports whether every one of names is stored for some
+// repository here, so that its jobs have what the machine's have not.
+func (d *doctor) heldForARepository(ctx context.Context, names []string) bool {
+	if d.stores == nil {
+		return false
+	}
+	stores, err := d.stores(d.cfg.Paths)
+	if err != nil {
+		return false
+	}
+	inv, err := secretInventory(ctx, d.cfg, stores)
+	if err != nil {
+		return false
+	}
+	entries := inv.entries(d.cfg, secretScope{})
+	return !slices.ContainsFunc(names, func(name string) bool {
+		return !slices.ContainsFunc(entries, func(e inventoryEntry) bool { return e.scope.repo != "" && e.name == name })
+	})
 }
 
 func (a *appStoreSecrets) credentials() appstore.Credentials {

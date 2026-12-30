@@ -350,27 +350,8 @@ Setting a name that already has a value replaces it.`,
 				printf(out, "\nwarning: values shorter than %d bytes are not redacted from build logs (§16)\n",
 					logstream.MinRedactableLength)
 			}
-			// secrets.env is read before the Keychain, so a stale entry there
-			// would answer instead of the value just stored.
-			if dst == stores.keychain {
-				names, err := stores.file.Names(cmd.Context())
-				plain := secrets.ScopedName(name, sc.parts()...)
-				switch {
-				case err != nil:
-				case slices.Contains(names, stored):
-					printf(out, "\nwarning: %s also defines %s, and is read first — remove it so this value is used:\n"+
-						"  latem secrets rm --store file %s\n", paths.SecretsEnv, stored, scopeArgs(sc, name))
-				case slices.Contains(names, plain):
-					// Not read as this one, and in its way all the same (A131).
-					printf(out, "\nwarning: %s defines %s, which can be read as this secret and as another one, so a job "+
-						"that reads this one is refused — remove it if this value replaces it:\n"+
-						"  latem secrets rm --store file --stored %s\n", paths.SecretsEnv, plain, plain)
-				}
-			}
-			// And the vault, when it is read, before both (A86).
-			if where := openVaultShadow(cmd.Context(), stores, sc, name); where != "" {
-				printf(out, "\nwarning: the vault holds %s, and is read first — this value is used only once it is "+
-					"gone from there:\n  %s delete %s\n", where, vaultCommand(), where)
+			if warning := setShadow(cmd.Context(), stores, dst, sc, name); warning != "" {
+				printf(out, "\nwarning: %s\n", warning)
 			}
 			return nil
 		},
@@ -380,22 +361,49 @@ Setting a name that already has a value replaces it.`,
 	return cmd
 }
 
-// openVaultShadow is the OpenVault entry that answers for name in sc before
-// any store `secrets set` writes, or "". It is a listing, names only, and
-// says nothing when OpenVault is not read here or cannot be asked.
-func openVaultShadow(ctx context.Context, stores secretStores, sc secretScope, name string) string {
-	if stores.openvault == nil || sc.repo == "" {
-		return ""
-	}
+// setShadow is what keeps a job from the value that `secrets set` just put in
+// dst, or "": it asks the stores' listings as a run asks the stores (A131), so
+// what it says to remove is what a run reads instead. Nothing is said of a
+// store that cannot be listed.
+func setShadow(ctx context.Context, stores secretStores, dst secrets.Store, sc secretScope, name string) string {
 	cfg, err := loadConfig()
-	if err != nil || !cfg.Secrets.Vault {
-		return ""
+	if err != nil {
+		// A machine with no config yet has its stores all the same.
+		cfg = &config.Config{Paths: config.DerivePaths(configDir())}
 	}
-	index, err := stores.openvault.Index(ctx, []string{sc.repo})
+	inv, err := secretInventory(ctx, cfg, stores)
 	if err != nil {
 		return ""
 	}
-	return index.Entry(sc.parts(), name)
+	l := secrets.Lookup{Scope: sc.parts(), Name: name}
+	found, err := secrets.FindAt(ctx, inv.chain(true), l)
+	var unclear *secrets.UnclearNameError
+	switch {
+	case errors.As(err, &unclear):
+		return fmt.Sprintf("a job that reads this value is refused all the same: %s has %s, which can be read as this secret "+
+			"and as another one. Store this value there too, and the job gets it:\n  latem secrets set --store %s %s\n"+
+			"Only if %s is an old value of this one, and no job reads it as the other, remove it instead:\n"+
+			"  latem secrets rm --store %s --stored %s",
+			storeIn(unclear.Store), unclear.Stored, unclear.Store, scopeArgs(sc, name), unclear.Stored, unclear.Store, unclear.Stored)
+	case err != nil:
+		return fmt.Sprintf("a job that reads this value is refused: %v", err)
+	case !found.Held || found.Store == dst.Name():
+		return ""
+	case found.Store == secrets.VaultStore:
+		where := inv.vault.Entry(l.Scope, name)
+		return fmt.Sprintf("the vault holds %s, and is read first — this value is used only once it is "+
+			"gone from there:\n  %s delete %s", where, vaultCommand(), where)
+	}
+	return fmt.Sprintf("%s also defines %s, and is read first — remove it so this value is used:\n"+
+		"  latem secrets rm --store %s %s", storeIn(found.Store), l, found.Store, scopeArgs(sc, name))
+}
+
+// storeIn is storeWord for a store's name.
+func storeIn(name string) string {
+	if name == "keychain" {
+		return "the Keychain"
+	}
+	return "secrets.env"
 }
 
 // storeWord names a store in a sentence.
@@ -413,7 +421,7 @@ func scopeArgs(sc secretScope, name string) string {
 		b.WriteString("--repo " + sc.repo + " ")
 	}
 	if sc.env != "" {
-		b.WriteString("--env " + sc.env + " ")
+		b.WriteString("--env " + shellWord(sc.env) + " ")
 	}
 	return b.String() + name
 }
@@ -631,8 +639,8 @@ is the service manager's, not this shell's.`,
 					unclear++
 				}
 				where := strings.Join(e.stores, ", ")
-				if len(e.stores) > 1 {
-					where += " (" + e.stores[0] + " answers)"
+				if !e.unclear {
+					where += inv.answers(cmd.Context(), e)
 				}
 				rows = append(rows, []string{e.scopeLabel(), e.name, where})
 			}
@@ -799,8 +807,9 @@ func (inv inventory) onlyInVault(ctx context.Context, job secrets.Reader, name s
 	if err != nil || !with.Held {
 		return false
 	}
+	// Refused is as good as unset: the vault is what gives it to the job.
 	without, err := job.Find(ctx, inv.chain(false), name)
-	return err == nil && !without.Held
+	return err != nil || !without.Held
 }
 
 // printOpenVault says what the vault could not list for sc, by name: a
@@ -908,6 +917,21 @@ func (inv inventory) entries(cfg *config.Config, sc secretScope) []inventoryEntr
 		return cmp.Or(strings.Compare(a.sortKey(), b.sortKey()), strings.Compare(a.scope.env, b.scope.env))
 	})
 	return out
+}
+
+// answers says which of an entry's stores a run reads, asked as a run asks
+// them, when that is not plain from the row.
+func (inv inventory) answers(ctx context.Context, e inventoryEntry) string {
+	found, err := secrets.FindAt(ctx, inv.chain(true), secrets.Lookup{Scope: e.scope.parts(), Name: e.name})
+	switch {
+	case err != nil:
+		return " (a job that reads it is refused)"
+	case !found.Held:
+		return " (empty)"
+	case len(e.stores) > 1:
+		return " (" + found.Store + " answers)"
+	}
+	return ""
 }
 
 // sortKey is the entry's name in a store of flat ones.

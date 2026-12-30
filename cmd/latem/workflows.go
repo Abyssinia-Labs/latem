@@ -503,6 +503,10 @@ type jobReport struct {
 	environment   string
 	// secretAt is where a value for each of secrets would be stored.
 	secretAt map[string][]string
+	// refused are the secrets that a run of it stops at, and asksVault says
+	// that one of the secrets it reads is asked of the vault first (A131).
+	refused   []readiness.Refusal
+	asksVault bool
 	// stopped: this machine's variables keep the job from running here, on
 	// every event it was checked against, so nothing it needs is in the way.
 	stopped bool
@@ -1273,19 +1277,24 @@ func checkSecrets(
 	// for each would be stored.
 	var missing []string
 	at := map[string][]string{}
+	refuse := func(name string, f finding) {
+		jr.findings = append(jr.findings, f)
+		jr.refused = append(jr.refused, readiness.Refusal{Name: name, Why: f.text, Fixes: f.fixes})
+	}
 	for _, name := range job.Secrets {
 		// GITHUB_TOKEN is minted for a workflow's job by the control plane (A52).
 		if name == workflow.TokenSecret && who.Repo != "" {
 			continue
 		}
+		jr.asksVault = jr.asksVault || who.Repo != ""
 		got, err := inv.find(ctx, who, name)
 		switch {
 		case err != nil:
-			jr.findings = append(jr.findings, refusedSecret(name, err))
+			refuse(name, refusedSecret(name, err))
 		case got.File && jr.runner != "" && !isNative(cfg, jr.runner):
-			jr.findings = append(jr.findings, finding{level: levelFail, text: fmt.Sprintf(
+			refuse(name, finding{level: levelFail, text: fmt.Sprintf(
 				"this job is refused: %s is a vault file, which reaches a step only on a native runner, and %s is none",
-				name, jr.runner)})
+				name, jr.runner), fixes: []string{"# give the job the labels of a native runner in its runs-on"}})
 		case got.Held:
 			jr.fromVault = jr.fromVault || inv.onlyInVault(ctx, who, name)
 		case who.Passed(name) == "":
@@ -1301,6 +1310,11 @@ func checkSecrets(
 			}
 		}
 	}
+	if jr.asksVault && inv.openvaultErr != nil {
+		jr.findings = append(jr.findings, finding{level: levelWarn,
+			text:  fmt.Sprintf("%v; until it answers, this job fails at its secrets, and only the other stores' are counted", inv.openvaultErr),
+			fixes: []string{vaultServiceFix(inv.openvaultErr)}})
+	}
 	if len(notPassed) > 0 {
 		jr.findings = append(jr.findings, finding{level: levelWarn, text: "secrets the workflow calling this job " +
 			"does not pass, which read as empty: " + strings.Join(notPassed, ", ")})
@@ -1315,7 +1329,7 @@ func checkSecrets(
 	}
 	f := finding{level: levelFail, text: fmt.Sprintf("secrets with no value %s: %s", where, strings.Join(missing, ", "))}
 	for _, n := range missing {
-		f.fixes = append(f.fixes, secrets.SetCommand(secrets.Lookup{Scope: at[n], Name: n}))
+		f.fixes = append(f.fixes, secrets.SetFix(secrets.Lookup{Scope: at[n], Name: n}))
 	}
 	jr.findings = append(jr.findings, f)
 }
@@ -1342,7 +1356,7 @@ func refusedSecret(name string, err error) finding {
 		if long := unclear.Asked.TooLong(); long != "" {
 			f.text += ". Give it a shorter name in the workflow, because " + long
 		}
-		f.fixes = []string{unclear.Fix()}
+		f.fixes = unclear.Fixes()
 	}
 	return f
 }

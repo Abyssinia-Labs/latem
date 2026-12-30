@@ -294,12 +294,15 @@ func TestSecretsSet_FilesAnUnclearNameUnderOneWithOneReading(t *testing.T) {
 	if kc.items["latem___app__MY_0_0KEY"] != "a-new-value" {
 		t.Errorf("stored %v", kc.items)
 	}
-	if !strings.Contains(out, "latem secrets rm --store file --stored app__MY__KEY") {
+	if !strings.Contains(out, "latem secrets set --store file --repo app MY__KEY\nOnly if app__MY__KEY is an old value of this one") ||
+		!strings.Contains(out, "latem secrets rm --store file --stored app__MY__KEY") {
 		t.Errorf("nothing said of the old one:\n%s", out)
 	}
-	out, err = latemIn(t, dir, "", "secrets", "list", "--no-color")
-	if err != nil || !strings.Contains(out, "app\tMY__KEY\tkeychain\n") {
-		t.Errorf("list: %v\n%s", err, out)
+	for _, want := range []string{"app\tMY__KEY\tkeychain (a job that reads it is refused)\n", "app\tMY__KEY\tkeychain\n"} {
+		if out, err = latemIn(t, dir, "", "secrets", "list", "--no-color"); err != nil || !strings.Contains(out, want) {
+			t.Errorf("list: %v\n%s\nwant %s", err, out, want)
+		}
+		_, _ = latemIn(t, dir, "", "secrets", "rm", "--store", "file", "--stored", "app__MY__KEY")
 	}
 	if _, err = latemIn(t, dir, "", "secrets", "rm", "--repo", "app", "MY__KEY"); err != nil || len(kc.items) != 0 {
 		t.Errorf("rm: %v, left %v", err, kc.items)
