@@ -238,13 +238,13 @@ func (m *module) place(file string, picked map[string]map[string]bool, code map[
 		}
 	}
 
-	if dir, inTests := m.embeddedBy(file); dir != "" {
-		if inTests {
-			picked[dir] = m.tests[dir]
-		} else {
-			code[dir] = true
+	for dir, p := range m.pkgs {
+		if embeds(dir, p.EmbedPatterns, file) {
+			code[dir], known = true, true
 		}
-		return nil
+		if embeds(dir, p.TestEmbedPatterns, file) || embeds(dir, p.XTestEmbedPatterns, file) {
+			picked[dir], known = m.tests[dir], true
+		}
 	}
 	if dir, ok := aboveTestdata(file); ok {
 		picked[dir] = m.tests[dir]
@@ -281,24 +281,9 @@ func (m *module) hasPackage(file, dir string) error {
 	return fmt.Errorf("%s changed, and %s is not a package now", file, dir)
 }
 
-// embeddedBy returns the package whose go:embed patterns take the file, and
-// whether only its tests do.
-func (m *module) embeddedBy(file string) (dir string, inTests bool) {
-	for dir, p := range m.pkgs {
-		if embeds(dir, p.EmbedPatterns, file) {
-			return dir, false
-		}
-	}
-	for dir, p := range m.pkgs {
-		if embeds(dir, p.TestEmbedPatterns, file) || embeds(dir, p.XTestEmbedPatterns, file) {
-			return dir, true
-		}
-	}
-	return "", false
-}
-
-// embeds matches the patterns rather than asking for the files they found,
-// which do not include one that was deleted.
+// embeds reports whether go:embed patterns take the file. It matches the
+// patterns rather than asking for the files they found, which do not include
+// one that was deleted.
 func embeds(dir string, patterns []string, file string) bool {
 	for _, pattern := range patterns {
 		pattern = path.Join(dir, strings.TrimPrefix(pattern, "all:"))

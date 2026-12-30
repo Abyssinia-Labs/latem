@@ -123,6 +123,10 @@ func TestAChangePicksTheTestsThatCanSeeIt(t *testing.T) {
 		"and so is one that was deleted": {
 			change: map[string]string{"mid/sql/one.sql": "", "mid/sql/two.sql": "select 2\n"},
 			want:   "./app ./mid"},
+		"an embedded Go file is its own package's too": {
+			change: map[string]string{"mid/sql/gen/gen.go": "package gen\n", "mid/sql/gen/gen_test.go": "package gen\n",
+				"mid/mid_test.go": "package mid\n\nimport _ \"embed\"\n\n//go:embed sql/gen/gen.go\nvar G string\n"},
+			want: "./mid ./mid/sql/gen ./test/invariants"},
 		"what a script builds counts as imported": {
 			change: map[string]string{"cmd/latem/main.go": "package main\n\nfunc main() {}\n"},
 			want:   "./test/invariants ./test/scripts"},
