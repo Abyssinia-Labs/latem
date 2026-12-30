@@ -271,6 +271,16 @@ func (d *DB) apply(
 		args = append(args, d.red.Redact(u.CancelReason))
 	}
 
+	if len(u.Tools) > 0 {
+		results, err := d.redactJSON("setup results", u.Tools)
+		if err != nil {
+			return false, fmt.Errorf("store: Transition %s: %w", runID, err)
+		}
+		// Only a setup's row has a setup_json to put them in.
+		set = append(set, "setup_json = json_set(setup_json, '$.results', json(?))")
+		args = append(args, results.String)
+	}
+
 	switch {
 	case !to.IsWaiting():
 		// Leaving a waiting state always clears the deadline, whatever the

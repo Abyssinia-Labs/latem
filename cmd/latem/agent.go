@@ -113,6 +113,8 @@ to do it.`,
 				ProbeToolchains: func(ctx context.Context, stepPath string) system.Toolchains {
 					return system.New(system.Options{}).Toolchains(ctx, stepPath)
 				},
+				// Tools latem.dev asks for by name (A124).
+				InstallTools: unaskedInstaller(realToolchainDeps()),
 				// What the heartbeat's capacity is worked out from (A63).
 				MeasureMachine: func(ctx context.Context) capacity.Machine {
 					return measureMachine(ctx, system.New(system.Options{}), cfg.Docker.Host)

@@ -51,6 +51,23 @@ const (
 	// (amendment A16).
 	ErrSecretBackend ErrorCode = "E_SECRET_BACKEND"
 
+	// Refusals of a setup (2.13, A124): nothing was installed. The last two
+	// clear by themselves, so only they are retryable.
+
+	// ErrSetupOff is a machine whose [agent] install_tools is off, not
+	// written, or in a config.toml that does not load.
+	ErrSetupOff ErrorCode = "E_SETUP_OFF"
+	// ErrSetupUnknownTool is a name that is not on this agent's list, or not
+	// for this machine's system. No part of the setup runs.
+	ErrSetupUnknownTool ErrorCode = "E_SETUP_UNKNOWN_TOOL"
+	// ErrSetupBusy is another setup waiting or running here.
+	ErrSetupBusy ErrorCode = "E_SETUP_BUSY"
+	// ErrSetupLimit is a machine that has started as many installs in 24 hours
+	// as it will. The message says when the next may start.
+	ErrSetupLimit ErrorCode = "E_SETUP_LIMIT"
+	// ErrInstall is a setup of which at least one tool failed (A124).
+	ErrInstall ErrorCode = "E_INSTALL"
+
 	// ErrAgentDown is a CLI condition, not a run outcome, and never appears in
 	// [Update.ErrorCode]. `latem run --wait` exits 3 with this when no agent is
 	// listening (RUNNER_SPEC §7.3). It is declared here so the CLI and any
@@ -153,6 +170,11 @@ var errorTable = map[ErrorCode]errorInfo{
 	ErrApprovalExpired: {StateRejected, false},
 	ErrQueueExpired:    {StateRejected, false},
 
+	ErrSetupOff:         {StateRejected, false},
+	ErrSetupUnknownTool: {StateRejected, false},
+	ErrSetupBusy:        {StateRejected, true},
+	ErrSetupLimit:       {StateRejected, true},
+
 	ErrNoRegistry:  {StateFailed, false},
 	ErrBadRegistry: {StateFailed, false},
 	ErrStep:        {StateFailed, false},
@@ -164,6 +186,7 @@ var errorTable = map[ErrorCode]errorInfo{
 	ErrDisk:          {StateFailed, true},
 	ErrSecretBackend: {StateFailed, true},
 	ErrOOM:           {StateFailed, true},
+	ErrInstall:       {StateFailed, true},
 
 	ErrTimeout:     {StateTimedOut, false},
 	ErrStepTimeout: {StateTimedOut, false},

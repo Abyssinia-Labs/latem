@@ -74,6 +74,7 @@ func TestConformance_ServerFrames(t *testing.T) {
 		Store:          db,
 		RequestTimeout: 20 * time.Second,
 		Logger:         slog.New(logs),
+		Setup:          answerSetup,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -229,6 +230,19 @@ func TestConformance_ServerCorpusCoversTheDocumentedCases(t *testing.T) {
 
 // ---------------------------------------------------------------------------
 
+// answerSetup is the agent's part of a setup (A124), which internal/agent's
+// tests are about: here an id says which of its answers it is.
+func answerSetup(_ context.Context, req protocol.SetupRequest) error {
+	code, refused := map[string]protocol.ErrorCode{
+		"s-off": protocol.ErrSetupOff, "s-unknown": protocol.ErrSetupUnknownTool, "s-busy": protocol.ErrSetupBusy,
+		"s-limit": protocol.ErrSetupLimit, "s-docker": protocol.ErrNoRunner,
+	}[req.ID]
+	if refused {
+		return &remote.Refusal{Code: code, Msg: "why, for a person"}
+	}
+	return nil
+}
+
 func loadServerFixtures(t *testing.T) []serverFixture {
 	t.Helper()
 	var out []serverFixture
@@ -294,6 +308,8 @@ func commandID(cmd protocol.Command) string {
 		return cmd.Cancel.ID
 	case cmd.Plan != nil:
 		return cmd.Plan.ID
+	case cmd.Setup != nil:
+		return cmd.Setup.ID
 	default:
 		return ""
 	}

@@ -425,7 +425,7 @@ func (b *Broker) replayReports(ctx context.Context) {
 // It is what a replay sends when this transport holds no copy of its own,
 // which is every replay after a restart.
 func updateFromRow(run store.Run) protocol.Update {
-	return protocol.Update{
+	u := protocol.Update{
 		State:         run.State,
 		ExitCode:      run.ExitCode,
 		ErrorCode:     run.ErrorCode,
@@ -437,6 +437,10 @@ func updateFromRow(run store.Run) protocol.Update {
 		RefNormalized: run.RefNormalized,
 		SHA:           run.SHA,
 	}
+	if run.Setup != nil && run.State.IsTerminal() {
+		u.Tools = run.Setup.Results
+	}
+	return u
 }
 
 // redeliverEnds keeps sending, for as long as this connection lasts, every
@@ -505,7 +509,7 @@ func (b *Broker) redeliverEnds(ctx context.Context) {
 // refusal is an answer (A119) and comes back wrapping [errRefused]; anything
 // else that fails is no answer, and the transition is still owed.
 func (b *Broker) reportOnce(ctx context.Context, runID string, u protocol.Update) error {
-	ack, err := b.request(ctx, frame{Kind: kindUpdate, Update: &updateFrame{RunID: runID, Update: u}})
+	ack, err := b.request(ctx, frame{Kind: kindUpdate, Update: &updateFrame{RunID: runID, Update: b.updateForPeer(u)}})
 	if err != nil {
 		return err
 	}
@@ -656,6 +660,9 @@ func (b *Broker) handleCommand(ctx context.Context, id string, cmd protocol.Comm
 			return
 		}
 		b.reply(ctx, id, protocol.Ack{OK: true, RunID: cmd.Plan.ID})
+
+	case protocol.CommandSetup:
+		b.handleSetup(ctx, id, cmd)
 
 	case protocol.CommandFetch:
 		// A fetch is the broker's own to answer (A120): the agent's command

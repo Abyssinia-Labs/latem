@@ -176,6 +176,9 @@ type Options struct {
 	// agent last probed it, or nil before it has (A59). A run notes in its
 	// log what its job needs that the machine lacks. Nil writes no note.
 	Toolchains func() *system.Toolchains
+
+	// Setups carries out runs that install tools (A124). Nil fails them.
+	Setups *SetupRuns
 }
 
 // Runner is one execution slot: an executor plus the configuration that
@@ -233,6 +236,7 @@ type Orchestrator struct {
 	secrets      secrets.Provider
 	vault        repovars.Vault
 	caches       cache.Manager
+	setups       *SetupRuns
 	artifacts    Collector
 	runners      []Runner
 	idtokens     *idtoken.Server
@@ -290,6 +294,7 @@ func New(opts Options) (*Orchestrator, error) {
 		secrets:         opts.Secrets,
 		vault:           opts.Vault,
 		caches:          opts.Caches,
+		setups:          opts.Setups,
 		artifacts:       opts.Artifacts,
 		runners:         append([]Runner(nil), opts.Runners...),
 		idtokens:        opts.IDTokens,

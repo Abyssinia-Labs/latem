@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/Abyssinia-Labs/latem/internal/tools"
 )
@@ -321,4 +322,44 @@ func TestPins(t *testing.T) {
 	if len(pins) != 1 || !slices.Equal(pins[0].Extra.Targets, []string{"wasm32-unknown-unknown"}) {
 		t.Errorf("pins = %+v", pins)
 	}
+}
+
+// What nobody used for a while goes, but for what a repository was given; and
+// what is somebody else's stays (A124).
+func TestPrune(t *testing.T) {
+	s := Store{Dir: filepath.Join(t.TempDir(), "tools")}
+	old := time.Now().Add(-31 * 24 * time.Hour)
+	for _, name := range []string{"go-1.26.3", "go-1.27.1", "node-24.9.0", "rust-1.100.1", "mine", "go", ".install-half"} {
+		if err := os.MkdirAll(filepath.Join(s.Dir, name, "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(filepath.Join(s.Dir, name), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := s.Versions(choice(t, "go-1.26.3").Tool); !slices.Equal(got, []string{"go-1.26.3", "go-1.27.1"}) {
+		t.Errorf("versions of Go: %v", got)
+	}
+	s.Used(choice(t, "go-1.27.1"))
+	got := s.Prune(time.Now().Add(-30*24*time.Hour), []string{"node-24.9.0"})
+	if !slices.Equal(got, []string{"go-1.26.3", "rust-1.100.1"}) {
+		t.Errorf("removed %v", got)
+	}
+	alone(t, s, ".install-half", "go", "go-1.27.1", "mine", "node-24.9.0")
+	if got := s.Prune(time.Now().Add(-30*24*time.Hour), nil); !slices.Equal(got, []string{"node-24.9.0"}) {
+		t.Errorf("then removed %v", got)
+	}
+}
+
+// An install that is stopped leaves nothing under the version's name, and
+// what an agent that died left goes at the next start.
+func TestSweepAll(t *testing.T) {
+	s := Store{Dir: t.TempDir()}
+	if err := os.MkdirAll(filepath.Join(s.Dir, workPrefix+"1", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.sweep()
+	alone(t, s, workPrefix+"1") // another install may be at it
+	s.SweepAll()
+	alone(t, s)
 }

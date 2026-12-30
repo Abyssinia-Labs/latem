@@ -258,6 +258,21 @@ func Names() []string {
 	return out
 }
 
+// Formulae are the Homebrew formulae the list installs, each by its name
+// without a version: openjdk for openjdk@17.
+func Formulae() []string {
+	var out []string
+	for _, t := range list {
+		for _, s := range t.mac.steps {
+			if len(s.Argv) == 3 && s.Argv[0] == "brew" { // not --cask
+				name, _, _ := strings.Cut(s.Argv[2], "@")
+				out = append(out, name)
+			}
+		}
+	}
+	return out
+}
+
 // ForNeed is the tool that meets a requirement of internal/needs.
 func ForNeed(key string) (Tool, bool) {
 	i := slices.IndexFunc(list, func(t Tool) bool { return t.Need == key })
@@ -321,6 +336,31 @@ func (c Choice) Steps(host system.Host) ([]Step, bool) {
 		steps[i].Words = strings.ReplaceAll(s.Words, "{version}", c.Version)
 	}
 	return steps, true
+}
+
+// ParseAll reads names of tools, each once, in the order the list installs
+// them, and refuses one that is for another system. A name that is no tool is
+// a *NameError.
+func ParseAll(names []string, host system.Host) ([]Choice, error) {
+	var out []Choice
+	for _, name := range names {
+		c, err := Parse(name)
+		if err != nil {
+			return nil, err
+		}
+		if _, here := c.Steps(host); !here {
+			return nil, &NameError{Name: name, Why: c.Tool.Title + " is for a Mac"}
+		}
+		if !slices.ContainsFunc(out, func(o Choice) bool { return o.Name() == c.Name() }) {
+			out = append(out, c)
+		}
+	}
+	order := map[string]int{}
+	for i, t := range list {
+		order[t.Name] = i
+	}
+	slices.SortStableFunc(out, func(a, b Choice) int { return order[a.Tool.Name] - order[b.Tool.Name] })
+	return out, nil
 }
 
 // StandIn reports a program that macOS keeps in a tool's place: its own Ruby

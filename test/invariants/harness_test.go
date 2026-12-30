@@ -275,6 +275,10 @@ type machineOptions struct {
 	// approvalTTL and queueTTL are the §11 deadlines.
 	approvalTTL string
 	queueTTL    string
+	// remoteURL turns [broker.remote] on, and installTools writes [agent]
+	// install_tools (A124).
+	remoteURL    string
+	installTools bool
 	// mutate adjusts the agent options after the defaults are applied.
 	mutate func(*agent.Options)
 }
@@ -311,6 +315,13 @@ func newMachine(t *testing.T, opts machineOptions) *machine {
 		t.Fatal(err)
 	}
 
+	remote := ""
+	if opts.remoteURL != "" {
+		remote = fmt.Sprintf("\n[broker.remote]\nenabled = true\nurl = %q\n", opts.remoteURL)
+		if err := os.WriteFile(filepath.Join(dir, "agent.key"), []byte("tok-test\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	body := fmt.Sprintf(`schema_version = 1
 
 [machine]
@@ -319,10 +330,12 @@ id   = "mch_invariants"
 
 [agent]
 shutdown_grace = "5s"
+install_tools  = %v
 queue_ttl      = %q
 
 [broker.local]
 enabled = true
+%s
 
 [repos.app]
 url                        = %q
@@ -338,7 +351,7 @@ concurrency = 1
 
   [runner.native]
   min_free_gb = 0.001
-`, opts.queueTTL, repo, opts.allowedRefs, opts.approvalTTL)
+`, opts.installTools, opts.queueTTL, remote, repo, opts.allowedRefs, opts.approvalTTL)
 
 	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)

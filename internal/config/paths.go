@@ -57,6 +57,9 @@ type Paths struct {
 	// Tools holds one folder per exact version of a tool a repository pins
 	// (A125), each read only by that repository's jobs.
 	Tools string
+	// InstallLock is held for as long as latem installs a tool (A124): by a
+	// setup a control plane asked for, and by `latem setup apply` in a shell.
+	InstallLock string
 	// ReloadStatus is the running agent's account of its config: written when
 	// it starts and after every SIGHUP, read by `latem service reload` to say
 	// what a reload applied and to know that the agent holding the lock is one
@@ -85,6 +88,7 @@ const (
 	artifactsName  = "artifacts"
 	actionsName    = "actions"
 	toolsName      = "tools"
+	installLock    = "install.lock"
 	secretsEnvName = "secrets.env"
 	tokenName      = "agent.key"
 	reloadName     = "agent.reload"
@@ -130,21 +134,22 @@ func DerivePaths(dir string) Paths { return derivePaths(dir) }
 
 func derivePaths(dir string) Paths {
 	return Paths{
-		Dir:        dir,
-		File:       filepath.Join(dir, FileName),
-		Lock:       filepath.Join(dir, lockName),
-		Socket:     filepath.Join(dir, socketName),
-		DB:         filepath.Join(dir, dbName),
-		Work:       filepath.Join(dir, workName),
-		Caches:     filepath.Join(dir, cachesName),
-		Mirrors:    filepath.Join(dir, mirrorsName),
-		Warm:       filepath.Join(dir, warmName),
-		Logs:       filepath.Join(dir, logsName),
-		Artifacts:  filepath.Join(dir, artifactsName),
-		Actions:    filepath.Join(dir, actionsName),
-		Tools:      filepath.Join(dir, toolsName),
-		SecretsEnv: filepath.Join(dir, secretsEnvName),
-		TokenFile:  filepath.Join(dir, tokenName),
+		Dir:         dir,
+		File:        filepath.Join(dir, FileName),
+		Lock:        filepath.Join(dir, lockName),
+		Socket:      filepath.Join(dir, socketName),
+		DB:          filepath.Join(dir, dbName),
+		Work:        filepath.Join(dir, workName),
+		Caches:      filepath.Join(dir, cachesName),
+		Mirrors:     filepath.Join(dir, mirrorsName),
+		Warm:        filepath.Join(dir, warmName),
+		Logs:        filepath.Join(dir, logsName),
+		Artifacts:   filepath.Join(dir, artifactsName),
+		Actions:     filepath.Join(dir, actionsName),
+		Tools:       filepath.Join(dir, toolsName),
+		InstallLock: filepath.Join(dir, installLock),
+		SecretsEnv:  filepath.Join(dir, secretsEnvName),
+		TokenFile:   filepath.Join(dir, tokenName),
 
 		ReloadStatus:  filepath.Join(dir, reloadName),
 		VarDigests:    filepath.Join(dir, varDigestsName),

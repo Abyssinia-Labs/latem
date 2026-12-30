@@ -58,6 +58,11 @@ type Update struct {
 	// dropped and named in the run's log, as GitHub drops an output carrying
 	// a secret.
 	Outputs map[string]string `json:"outputs,omitempty"`
+
+	// Tools are what came of each tool a setup asked for, in the order it was
+	// asked, on its terminal update only (2.13, A124). Sent only to a control
+	// plane that says 2.13.
+	Tools []ToolResult `json:"tools,omitempty"`
 }
 
 // Ack is a transport's reply to an inbound [Command].

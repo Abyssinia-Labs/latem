@@ -29,6 +29,7 @@ type likeMachine struct {
 	aliases         map[string][]string
 	allowUnisolated bool
 	requirePinned   bool
+	installTools    bool
 }
 
 // likeSSHTimeout bounds the connection to the other machine, so that a host
@@ -96,6 +97,9 @@ func parseLikeMachine(body []byte) (likeMachine, error) {
 	var file struct {
 		Actions      config.Actions      `toml:"actions"`
 		LabelAliases map[string][]string `toml:"label_aliases"`
+		Agent        struct {
+			InstallTools bool `toml:"install_tools"`
+		} `toml:"agent"`
 	}
 	if _, err := toml.Decode(string(body), &file); err != nil {
 		return likeMachine{}, err
@@ -105,6 +109,7 @@ func parseLikeMachine(body []byte) (likeMachine, error) {
 		aliases:         file.LabelAliases,
 		allowUnisolated: file.Actions.AllowUnisolated,
 		requirePinned:   file.Actions.PinningRequired(),
+		installTools:    file.Agent.InstallTools,
 	}, nil
 }
 
@@ -149,6 +154,12 @@ func setupLike(cmd *cobra.Command, p *prompter, m likeMachine, cfg *config.Confi
 			names[i] = c.Value
 		}
 		printf(out, "  [actions] allowed: added %s\n", strings.Join(names, ", "))
+	}
+
+	// Never copied, and never asked here: which machines latem.dev may install
+	// on is decided one by one (A124).
+	if m.installTools && !cfg.Agent.InstallTools {
+		printf(out, "  [agent] install_tools: left out. %s lets latem.dev install tools; to let it here too: %s\n", m.name, installToolsCommand())
 	}
 
 	// The aliases: new labels only. A label this machine already aliases

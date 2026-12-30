@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Abyssinia-Labs/latem/internal/config"
+	"github.com/Abyssinia-Labs/latem/internal/install"
 	"github.com/Abyssinia-Labs/latem/internal/needs"
 	"github.com/Abyssinia-Labs/latem/internal/readiness"
 	"github.com/Abyssinia-Labs/latem/internal/system"
@@ -37,6 +39,7 @@ const (
 	toolReady  toolState = iota // a job's step has it
 	toolPerson                  // the rest is a person's to do
 	toolFailed
+	toolSkipped // not tried: only an unasked install says so (A124)
 )
 
 // toolOutcome is what came of one tool.
@@ -48,11 +51,15 @@ type toolOutcome struct {
 	ran, wrote []string
 	version    string // as the tool says it, "1.27.5"
 	where      string // the program a step finds
-	why        string // of a failure, or what a person's step waits for
-	todo       []tools.Step
-	after      string // the tool a person's step is for, when it is another's
-	notes      []string
-	took       time.Duration
+	// prepend and env are what a step needs to find it that no runner says,
+	// where nothing may be written (A124).
+	prepend []string
+	env     map[string]string
+	why     string // of a failure, or what a person's step waits for
+	todo    []tools.Step
+	after   string // the tool a person's step is for, when it is another's
+	notes   []string
+	took    time.Duration
 }
 
 func (r *toolOutcome) note(format string, args ...any) {
@@ -61,6 +68,11 @@ func (r *toolOutcome) note(format string, args ...any) {
 
 func (r toolOutcome) failed(format string, args ...any) toolOutcome {
 	r.state, r.why = toolFailed, fmt.Sprintf(format, args...)
+	return r
+}
+
+func (r toolOutcome) skipped(format string, args ...any) toolOutcome {
+	r.state, r.why = toolSkipped, fmt.Sprintf(format, args...)
 	return r
 }
 
@@ -83,6 +95,8 @@ type toolSetup struct {
 	// starting is told of each tool before it, and finished after.
 	starting func(tools.Choice)
 	finished func(toolOutcome)
+	// unasked is set when nobody at this machine asked (A124).
+	unasked *unasked
 
 	done []toolOutcome
 }
@@ -112,25 +126,7 @@ func (t *toolSetup) close() {
 // them, and refuses one that is for another system. A name that is no tool
 // is a *tools.NameError.
 func parseTools(names []string, host system.Host) ([]tools.Choice, error) {
-	var out []tools.Choice
-	for _, name := range names {
-		c, err := tools.Parse(name)
-		if err != nil {
-			return nil, err
-		}
-		if _, here := c.Steps(host); !here {
-			return nil, &tools.NameError{Name: name, Why: c.Tool.Title + " is for a Mac"}
-		}
-		if !slices.ContainsFunc(out, func(o tools.Choice) bool { return o.Name() == c.Name() }) {
-			out = append(out, c)
-		}
-	}
-	order := map[string]int{}
-	for i, t := range tools.List() {
-		order[t.Name] = i
-	}
-	slices.SortStableFunc(out, func(a, b tools.Choice) int { return order[a.Tool.Name] - order[b.Tool.Name] })
-	return out, nil
+	return tools.ParseAll(names, host)
 }
 
 // all sets up each of choices. One that fails does not stop those that do
@@ -146,6 +142,9 @@ func (t *toolSetup) all(choices []tools.Choice) []toolOutcome {
 			r = t.project(c)
 		} else {
 			r = t.machine(c)
+		}
+		if t.unasked != nil {
+			r = t.unasked.after(t, r)
 		}
 		r.took = time.Since(start)
 		t.done = append(t.done, r)
@@ -209,7 +208,7 @@ const rounds = 5
 // machine installs a tool for every job of this machine.
 func (t *toolSetup) machine(c tools.Choice) toolOutcome {
 	r := toolOutcome{choice: c}
-	for range rounds {
+	for round := 0; round < rounds; round++ {
 		p, err := t.place()
 		if err != nil {
 			return r.failed("%v", err)
@@ -218,6 +217,10 @@ func (t *toolSetup) machine(c tools.Choice) toolOutcome {
 			r.note("this machine has no native runner, so no job here uses it: a docker runner's jobs have what their image has")
 		}
 		l := t.look(c, p)
+		if t.unasked != nil && len(l.change) > 0 {
+			return r.persons("it needs a line in config.toml, which only a person here writes",
+				tools.Step{Person: true, Argv: []string{"latem", "setup", "apply", c.Name()}})
+		}
 		if l.here || len(l.prepend)+len(l.env) > 0 {
 			if err := t.wire(&r, p, l); err != nil {
 				return r.failed("config.toml was left as it was: %v", err)
@@ -235,6 +238,16 @@ func (t *toolSetup) machine(c tools.Choice) toolOutcome {
 			return t.blocked(r, l.blockedBy)
 		case len(l.fix) == 0:
 			return r.persons(l.why, l.todo...)
+		}
+		if t.unasked != nil {
+			waited, err := t.unasked.hold(t.ctx, p.cfg.Paths)
+			if err != nil {
+				return r.skipped("%v", err)
+			}
+			if waited { // it may be here now
+				round--
+				continue
+			}
 		}
 		for _, argv := range l.fix {
 			line := needs.CommandLine(argv)
@@ -266,8 +279,11 @@ func (t *toolSetup) run(r *toolOutcome, argv []string, line string) (toolOutcome
 				tools.Step{Person: true, Argv: argv, Words: "as " + owner}), true
 		}
 	}
+	if t.unasked != nil {
+		return t.unasked.runLine(t, r, bin, argv, line)
+	}
 	printf(t.out, "\n$ %s\n", line)
-	if err := t.deps.install(t.ctx, append([]string{bin}, argv[1:]...), t.out); err != nil {
+	if err := t.deps.install(t.ctx, append([]string{bin}, argv[1:]...), nil, t.out); err != nil {
 		return r.failed("`%s` failed: %v", line, err), true
 	}
 	return toolOutcome{}, false
@@ -282,6 +298,9 @@ func (t *toolSetup) blocked(r toolOutcome, need string) toolOutcome {
 			if d.state == toolPerson {
 				r.after = d.choice.Name()
 				return r.persons("needs " + c.Title() + " first")
+			}
+			if t.unasked != nil {
+				return r.skipped("needs %s, which was not installed", c.Title())
 			}
 			return r.failed("needs %s, which failed", c.Title())
 		}
@@ -475,6 +494,13 @@ func (t *toolSetup) wire(r *toolOutcome, p place, l toolLook) error {
 	if p.runner == nil {
 		return nil // machine said there is none
 	}
+	if t.unasked != nil {
+		// Only a person's `latem setup apply` writes it, for every job (A124).
+		r.prepend, r.env = l.prepend, l.env
+		r.note("no job's PATH or environment says where it is yet: %s puts it there for every job here",
+			applyLine(applyTarget{id: r.choice.Name()}))
+		return nil
+	}
 	lines, _, err := wireRunner(p.cfg, p.runner, l.prepend, l.env)
 	r.wrote = append(r.wrote, lines...)
 	return err
@@ -509,6 +535,7 @@ func (t *toolSetup) check(r toolOutcome) toolOutcome {
 		return r // the probe that found it is all there is to ask
 	}
 	env := map[string]string{}
+	maps.Copy(env, r.env)
 	switch r.choice.Tool.Name {
 	case tools.JDK:
 		major, _ := strconv.Atoi(r.choice.Version)
@@ -516,7 +543,7 @@ func (t *toolSetup) check(r toolOutcome) toolOutcome {
 	case tools.AndroidSDK:
 		env["ANDROID_HOME"] = t.deps.probe(t.ctx, p.path).AndroidSDK
 	}
-	return t.inStep(r, p, p.path, env, script)
+	return t.inStep(r, p, ghcmd.PrependPath(r.prepend, p.path), env, script)
 }
 
 var versionIn = regexp.MustCompile(`[0-9]+(\.[0-9]+)+`)
@@ -524,16 +551,7 @@ var versionIn = regexp.MustCompile(`[0-9]+(\.[0-9]+)+`)
 // inStep runs script in GitHub's shell with a step's environment, and reads
 // what it says into r.
 func (t *toolSetup) inStep(r toolOutcome, p place, path string, extra map[string]string, script string) toolOutcome {
-	env := map[string]string{"LANG": "en_US.UTF-8", "HOME": t.deps.homeDir(), "GOTOOLCHAIN": "local", "FASTLANE_SKIP_UPDATE_CHECK": "1"}
-	if p.runner != nil {
-		for k, v := range p.runner.NativeEnv() {
-			env[k] = v
-		}
-	}
-	for k, v := range extra {
-		env[k] = v
-	}
-	env["PATH"] = path
+	env := t.stepEnv(p, path, extra)
 	out, err := t.deps.step(t.ctx, false, env, script)
 	where, rest, _ := strings.Cut(strings.TrimSpace(out), "\n")
 	if err != nil {
@@ -562,6 +580,17 @@ func (t *toolSetup) inStep(r toolOutcome, p place, path string, extra map[string
 		}
 	}
 	return r
+}
+
+// stepEnv is a step's environment, with extra over the runner's.
+func (t *toolSetup) stepEnv(p place, path string, extra map[string]string) map[string]string {
+	env := map[string]string{"LANG": "en_US.UTF-8", "HOME": t.deps.homeDir(), "GOTOOLCHAIN": "local", "FASTLANE_SKIP_UPDATE_CHECK": "1"}
+	if p.runner != nil {
+		maps.Copy(env, p.runner.NativeEnv())
+	}
+	maps.Copy(env, extra)
+	env["PATH"] = path
+	return env
 }
 
 func firstOf(words ...string) string {
@@ -596,11 +625,19 @@ func (t *toolSetup) project(c tools.Choice) toolOutcome {
 	if p.runner == nil {
 		return r.failed("this machine has no native runner, and only its jobs use a tool of the machine's: a docker runner's have what their image has")
 	}
+	if t.unasked != nil {
+		return t.unasked.exact(t, r, p)
+	}
 	keys, extra, err := t.pinnedBy(c, p.cfg)
 	if err != nil {
 		return r.failed("%v", err)
 	}
 	store := t.deps.store(p.cfg.Paths)
+	lock, err := install.Acquire(t.ctx, p.cfg.Paths.InstallLock, sayWaiting(t.out))
+	if err != nil {
+		return r.failed("%v", err)
+	}
+	defer lock.Release()
 	fetched, err := store.Install(t.ctx, t.out, c, extra)
 	if err != nil {
 		return r.failed("%v", err)
@@ -608,12 +645,8 @@ func (t *toolSetup) project(c tools.Choice) toolOutcome {
 	if fetched {
 		r.ran = append(r.ran, "downloaded it from "+c.Tool.Version.From)
 	}
-	bin, _ := store.Bin(c)
-	if r = t.inStep(r, p, ghcmd.PrependPath([]string{bin}, p.path), nil, toolProbes[c.Tool.Name]); r.state != toolReady {
+	if r = t.exactInStep(r, p, store); r.state != toolReady {
 		return r
-	}
-	if !sameFile(r.where, filepath.Join(bin, c.Tool.Command)) {
-		return r.failed("a job's step finds %s before it", displayText(r.where))
 	}
 	for _, key := range keys {
 		line, err := giveRepoTool(p.cfg, key, c)
@@ -625,6 +658,19 @@ func (t *toolSetup) project(c tools.Choice) toolOutcome {
 		}
 	}
 	r.note("only the jobs of %s find it", strings.Join(keys, ", "))
+	return r
+}
+
+// exactInStep checks that a step with c's folder first runs c.
+func (t *toolSetup) exactInStep(r toolOutcome, p place, store toolstore.Store) toolOutcome {
+	c := r.choice
+	bin, _ := store.Bin(c)
+	if r = t.inStep(r, p, ghcmd.PrependPath([]string{bin}, p.path), nil, toolProbes[c.Tool.Name]); r.state != toolReady {
+		return r
+	}
+	if !sameFile(r.where, filepath.Join(bin, c.Tool.Command)) {
+		return r.failed("a job's step finds %s before it", displayText(r.where))
+	}
 	return r
 }
 

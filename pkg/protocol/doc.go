@@ -10,10 +10,10 @@
 // Types here fall into two groups, and the distinction is the whole point of
 // the package:
 //
-//   - Inbound — [Command], and its three payloads [RunRequest],
-//     [CancelRequest] and [PlanRequest]. This is data the agent receives from
+//   - Inbound — [Command], and its five payloads [RunRequest],
+//     [CancelRequest], [PlanRequest], [FetchRequest] and [SetupRequest]. This is data the agent receives from
 //     outside its trust boundary. It is not trusted. Adding a field to any
-//     payload, or a fourth [CommandKind], is a security review and a change
+//     payload, or a sixth [CommandKind], is a security review and a change
 //     to RUNNER_SPEC §5 (INV-2), not a feature.
 //
 //   - Outbound — [Update], [LogFrame], [MachineHealth], [Resume],
@@ -24,7 +24,7 @@
 //
 // # What validation lives here
 //
-// Only structural well-formedness: that a command's kind is one of the four
+// Only structural well-formedness: that a command's kind is one of the five
 // known values, that its payload matches its kind, and that identifiers are
 // present. Semantic validation — that a repo appears in local config, that a
 // ref survives the INV-3 regex, that an input is declared by the job — is
@@ -53,4 +53,4 @@ package protocol
 // older agents as a decode failure rather than as silence, which is the
 // trade this package makes deliberately: at a trust boundary, a loud refusal
 // beats a quiet misinterpretation.
-const Version = "2.12"
+const Version = "2.13"

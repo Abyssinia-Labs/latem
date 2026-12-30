@@ -192,8 +192,9 @@ func TestSetupLike_AtATerminalAsksForTheAliasesAndEachSetting(t *testing.T) {
 	like := writeLikeFile(t)
 	const asked = "Write this to config.toml? [y/N]"
 
-	// aliases yes, require_pinned yes, allow_unisolated no.
-	screen, stderr, err := atTerminal(t, terminalSession{prompt: asked, answer: "y", then: []string{"y", ""}},
+	// aliases yes, require_pinned yes, allow_unisolated no, and then the
+	// question of a first setup, install_tools (A124), no.
+	screen, stderr, err := atTerminal(t, terminalSession{prompt: asked, answer: "y", then: []string{"y", "", ""}},
 		"setup", "--plain", "--no-register", "--no-service", "--like", like, "--repo", "me/app", "--config-dir", dir)
 	if err != nil {
 		t.Fatalf("%v\n%s\n%s", err, screen, stderr)
@@ -207,8 +208,8 @@ func TestSetupLike_AtATerminalAsksForTheAliasesAndEachSetting(t *testing.T) {
 		t.Errorf("pinning required %v, allow_unisolated %v: want the yes written and the no left out",
 			cfg.Actions.PinningRequired(), cfg.Actions.AllowUnisolated)
 	}
-	if n := strings.Count(screen, asked); n != 3 {
-		t.Errorf("asked %d times, want 3", n)
+	if n := strings.Count(screen, asked); n != 4 {
+		t.Errorf("asked %d times, want 4", n)
 	}
 	for _, want := range []string{"An alias sends this machine every job", "A tag can be moved", "They run as you",
 		"added 2 label aliases", "wrote [actions] require_pinned = false", "left [actions] allow_unisolated = true out",

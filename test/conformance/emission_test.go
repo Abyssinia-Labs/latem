@@ -80,6 +80,7 @@ func TestConformance_AgentEmissions(t *testing.T) {
 		QueueTTL:       72 * time.Hour,
 		LogMode:        remote.LogsAlways,
 		RequestTimeout: 20 * time.Second,
+		Setup:          answerSetup,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +102,7 @@ func TestConformance_AgentEmissions(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
+	yes, no := true, false
 	// --- heartbeat (§4.5) ---------------------------------------------------
 	if err := b.Heartbeat(ctx, protocol.MachineHealth{
 		MachineID: "mac-mini-01", AgentVer: "0.4.1", OS: "darwin", Arch: "arm64",
@@ -156,6 +158,8 @@ func TestConformance_AgentEmissions(t *testing.T) {
 			{Name: "bun"}, {Name: "jdk-17"}, {Name: "jdk-21"}, {Name: "android-sdk"}, {Name: "android-sdk-36"}, {Name: "docker"},
 			{Name: "rust-1.100.1", Repos: []string{"myapp"}},
 		}},
+		// A124: a person here lets latem.dev install tools.
+		InstallTools: &yes,
 	}); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
@@ -169,6 +173,8 @@ func TestConformance_AgentEmissions(t *testing.T) {
 		DiskFreeGB: 0, Draining: true,
 		// It looked and has none of the tools: `[]`, never null or absent.
 		Tools: &protocol.Tools{Have: []protocol.Tool{}},
+		// And no is said: absent is an agent from before A124.
+		InstallTools: &no,
 	}); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
@@ -207,6 +213,26 @@ func TestConformance_AgentEmissions(t *testing.T) {
 		Outputs:       map[string]string{"version": "1.4.0", "changed-web": "true"},
 	}); err != nil {
 		t.Fatalf("report: %v", err)
+	}
+
+	// --- the end of a setup (A124): every result a tool can come to ---------
+	for id, u := range map[string]protocol.Update{
+		"s-done": {State: protocol.StateSucceeded, StartedAt: &at, FinishedAt: &fin, Runner: "mac", Tools: []protocol.ToolResult{
+			{Name: "go", Result: protocol.ToolInstalled, Version: "1.27.5"},
+			{Name: "jdk-17", Result: protocol.ToolPresent, Version: "17.0.15"},
+			{Name: "docker", Result: protocol.ToolYours},
+		}},
+		"s-failed": {State: protocol.StateFailed, StartedAt: &at, FinishedAt: &fin, Runner: "mac",
+			ErrorCode: protocol.ErrInstall, ErrorMsg: "not installed: go, bun. The log says why", Tools: []protocol.ToolResult{
+				{Name: "go", Result: protocol.ToolFailed},
+				{Name: "bun", Result: protocol.ToolNotTried},
+			}},
+		// One refused never ran, so it has no results.
+		"s-refused": {State: protocol.StateRejected, FinishedAt: &fin, ErrorCode: protocol.ErrSetupOff, ErrorMsg: "why, for a person"},
+	} {
+		if err := b.Report(ctx, id, u); err != nil {
+			t.Fatalf("report: %v", err)
+		}
 	}
 
 	// --- plan (A52), twice: a plan and a refusal to make one ----------------
@@ -329,6 +355,10 @@ func TestConformance_AgentEmissions(t *testing.T) {
 		t.Fatal("the agent never yielded the command it was sent")
 	}
 	rec.waitForKind(t, "ack", 20*time.Second)
+	// And one that is a refusal with its code (A124).
+	rec.push(t, []byte(`{"kind":"command","id":"s57abc","protocol_version":"2.13","command":{`+
+		`"kind":"setup","setup":{"id":"s-off","tools":["go"],"origin":{"kind":"manual","requested_at":"2026-12-29T10:15:00Z"}}}}`))
+	waitFor(t, "the refusal's ack", 20*time.Second, func() bool { return ackCode(rec, "s57abc") == string(protocol.ErrSetupOff) })
 
 	// --- the second resume shape: a machine with nothing in flight ----------
 	//

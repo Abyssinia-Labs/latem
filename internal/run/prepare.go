@@ -367,6 +367,7 @@ func (x *execution) projectTools() []string {
 			x.note("%s, which config.toml gives this repository, is not on this machine; `latem setup apply %s` puts it there", c.Title(), name)
 			continue
 		}
+		store.Used(c) // or the daily pass takes it for unused (A124)
 		dirs, names = append(dirs, bin), append(names, c.Title())
 	}
 	if len(names) > 0 {

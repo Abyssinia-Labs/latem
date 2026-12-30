@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Abyssinia-Labs/latem/internal/config"
+	"github.com/Abyssinia-Labs/latem/internal/install"
 	"github.com/Abyssinia-Labs/latem/internal/needs"
 	"github.com/Abyssinia-Labs/latem/internal/readiness"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
@@ -46,8 +47,9 @@ type toolchainDeps struct {
 	probe func(ctx context.Context, stepPath string) system.Toolchains
 	// image reports whether Docker has ref locally.
 	image func(ctx context.Context, ref string) bool
-	// install runs one fix, its output to w.
-	install  func(ctx context.Context, argv []string, w io.Writer) error
+	// install runs one fix, its output to w. env is all of its environment,
+	// and nil is this process's own, for what a person started.
+	install  func(ctx context.Context, argv, env []string, w io.Writer) error
 	lookPath func(name string) (string, error)
 	// brewOwner names who owns the Homebrew that brew, a path, belongs to,
 	// and whether this account can install into it.
@@ -74,6 +76,8 @@ type toolchainDeps struct {
 	lineTools func(ctx context.Context) bool
 	// store is where exact versions are kept.
 	store func(config.Paths) toolstore.Store
+	// etc is where Homebrew's machine-wide settings are, "" for /etc.
+	etc string
 }
 
 func realToolchainDeps() toolchainDeps {
@@ -155,20 +159,28 @@ func brewOwner(brew string) (string, bool) {
 	return owner, mine
 }
 
-// runInstall runs one install. Setsid takes it off the terminal: sudo,
-// asked for a password, fails instead of prompting.
-func runInstall(ctx context.Context, argv []string, w io.Writer) error {
-	// #nosec G204 -- argv, no shell; every argv is one of needs.Gaps' fixes
-	// or a docker pull of a configured image.
-	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	c.Env = append(os.Environ(), "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1",
+// runInstall runs one install, off the terminal: sudo, asked for a password,
+// fails instead of prompting. One that a person started waits for whatever
+// else is being installed here (A124); one with an environment of its own has
+// the lock already.
+func runInstall(ctx context.Context, argv, env []string, w io.Writer) error {
+	if env != nil {
+		home, _ := os.UserHomeDir()
+		return install.Run(ctx, home, argv, env, w)
+	}
+	lock, err := install.Acquire(ctx, config.DerivePaths(configDir()).InstallLock, sayWaiting(w))
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	return install.Run(ctx, "", argv, append(os.Environ(), "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1",
 		"HOMEBREW_NO_ENV_HINTS=1", "NONINTERACTIVE=1",
 		// What is here stays at its version, and its old one on disk (A125).
-		"HOMEBREW_NO_INSTALL_UPGRADE=1", "HOMEBREW_NO_INSTALL_CLEANUP=1")
-	c.Stdin = nil
-	c.Stdout, c.Stderr = w, w
-	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	return c.Run()
+		"HOMEBREW_NO_INSTALL_UPGRADE=1", "HOMEBREW_NO_INSTALL_CLEANUP=1"), w)
+}
+
+func sayWaiting(w io.Writer) func() {
+	return func() { printf(w, "waiting for another install on this machine to finish\n") }
 }
 
 // jobNeed is one job, the runner here that takes it, and what it needs.
@@ -484,7 +496,7 @@ func offerFix(ctx context.Context, out io.Writer, p *prompter, asking bool, deps
 	}
 	// The program as found, which may be on the agent's PATH and not this
 	// shell's.
-	if err := deps.install(ctx, append([]string{bin}, argv[1:]...), out); err != nil {
+	if err := deps.install(ctx, append([]string{bin}, argv[1:]...), nil, out); err != nil {
 		printf(out, "    %s failed: %v\n", line, err)
 		return false, nil
 	}

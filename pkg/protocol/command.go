@@ -10,14 +10,15 @@ import (
 	"unicode/utf8"
 )
 
-// CommandKind names an inbound verb. The set is closed at four values.
+// CommandKind names an inbound verb. The set is closed at five values.
 //
 // Closing it is the mechanical half of INV-2: a control plane can ask the
 // agent to start work it already knows how to do, to stop work it already
-// started, to say what an event would start (A52), or to send it a file the
-// agent itself reported collecting (A120), and there is nothing else it can
-// say. Adding a kind requires a written threat model and a change
-// to RUNNER_SPEC §5 — it is not a feature.
+// started, to say what an event would start (A52), to send it a file the
+// agent itself reported collecting (A120), or to install tools of the agent's
+// own list by name (A124), and there is nothing else it can say. Adding a kind
+// requires a written threat model and a change to RUNNER_SPEC §5 — it is not a
+// feature.
 type CommandKind string
 
 const (
@@ -32,6 +33,10 @@ const (
 	// and the path it reported it under (A120). It runs nothing and names no
 	// file the agent did not name first. See [FetchRequest].
 	CommandFetch CommandKind = "fetch"
+	// CommandSetup asks the agent to install tools by the names in its own
+	// list (A124), which it does only while a person at the machine has allowed
+	// it. See [SetupRequest].
+	CommandSetup CommandKind = "setup"
 )
 
 // MaxArtifactPathLength bounds [FetchRequest.Path]. A path the agent reported
@@ -87,6 +92,7 @@ type Command struct {
 	Cancel *CancelRequest `json:"cancel,omitempty"`
 	Plan   *PlanRequest   `json:"plan,omitempty"`
 	Fetch  *FetchRequest  `json:"fetch,omitempty"`
+	Setup  *SetupRequest  `json:"setup,omitempty"`
 }
 
 // FetchRequest asks for one artifact, by names the agent gave it (A120).
@@ -276,7 +282,7 @@ func (c Command) Validate() error {
 		for _, p := range []struct {
 			kind CommandKind
 			set  bool
-		}{{CommandRun, c.Run != nil}, {CommandCancel, c.Cancel != nil}, {CommandPlan, c.Plan != nil}, {CommandFetch, c.Fetch != nil}} {
+		}{{CommandRun, c.Run != nil}, {CommandCancel, c.Cancel != nil}, {CommandPlan, c.Plan != nil}, {CommandFetch, c.Fetch != nil}, {CommandSetup, c.Setup != nil}} {
 			if p.set && p.kind != kind {
 				return string(p.kind)
 			}
@@ -332,13 +338,22 @@ func (c Command) Validate() error {
 		}
 		return c.Fetch.validate()
 
+	case CommandSetup:
+		if c.Setup == nil {
+			return fmt.Errorf("protocol: command kind %q with no setup payload", c.Kind)
+		}
+		if o := other(c.Kind); o != "" {
+			return fmt.Errorf("protocol: command kind %q carries a %s payload", c.Kind, o)
+		}
+		return c.Setup.validate()
+
 	case "":
 		return fmt.Errorf("protocol: command has no kind")
 
 	default:
 		return fmt.Errorf(
-			"protocol: unknown command kind %q; the inbound set is closed to %q, %q, %q and %q (INV-2)",
-			c.Kind, CommandRun, CommandCancel, CommandPlan, CommandFetch)
+			"protocol: unknown command kind %q; the inbound set is closed to %q, %q, %q, %q and %q (INV-2)",
+			c.Kind, CommandRun, CommandCancel, CommandPlan, CommandFetch, CommandSetup)
 	}
 }
 

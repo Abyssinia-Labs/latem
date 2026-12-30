@@ -86,6 +86,8 @@ func (a *Agent) Reconcile(ctx context.Context) (Reconciliation, error) {
 		errs = append(errs, err)
 	}
 
+	a.sweepTools()
+
 	swept, err := a.sweepExpired(ctx)
 	rec.Swept = swept
 	if err != nil {

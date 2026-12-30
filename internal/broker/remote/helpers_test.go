@@ -920,6 +920,8 @@ type harnessOptions struct {
 	// hello is what the control plane says first, set before the broker
 	// dials it.
 	hello *helloFrame
+	// setup takes a setup (A124); nil is an agent that installs nothing.
+	setup func(ctx context.Context, req protocol.SetupRequest) error
 }
 
 func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
@@ -953,6 +955,7 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 		MachineID:      "mch_test",
 		Store:          db,
 		Artifacts:      ho.artifacts,
+		Setup:          ho.setup,
 		LogMode:        ho.logMode,
 		MaxBufferBytes: ho.maxBuf,
 		QueueTTL:       ho.queueTTL,

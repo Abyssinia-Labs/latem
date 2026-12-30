@@ -35,6 +35,7 @@ import (
 type setupApplyFlags struct {
 	kind  string
 	json  bool
+	off   bool
 	repos []string
 }
 
@@ -86,6 +87,14 @@ them: unisolated ([actions] allow_unisolated = true) and moving-refs
 ([actions] require_pinned = false). At a terminal it asks first, and the
 answer defaults to no. Anywhere else it refuses.
 
+install-tools is neither: it lets latem.dev install tools on this machine, by
+the names above ([agent] install_tools). It is off unless a person turns it
+on at a terminal, where it asks and the answer defaults to no; anywhere else
+it refuses. Installs here by name, as above, never needed it.
+
+  latem setup apply install-tools         asks, and turns it on
+  latem setup apply install-tools --off   turns it off, from anywhere
+
 Each item gets a line on stderr: what ran, what was written, what is left.
 --json prints the plan afterwards on stdout, as ` + "`latem setup --json`" + ` does.
 
@@ -106,6 +115,7 @@ Exit codes:
 	}
 	cmd.Flags().StringVar(&f.kind, "kind", "", "alone: every item of the kind `K`, then K itself, on with its label once its check passes; with ids: find them in K")
 	cmd.Flags().StringSliceVar(&f.repos, "repo", nil, "the repository an exact version is for, when its files do not pin it (repeatable)")
+	cmd.Flags().BoolVar(&f.off, "off", false, "with install-tools: take the permission away again")
 	cmd.Flags().BoolVar(&f.json, "json", false, "print the plan afterwards, as setup --json does")
 	return cmd
 }
@@ -136,6 +146,14 @@ type applier struct {
 }
 
 func runSetupApply(cmd *cobra.Command, names []string, f setupApplyFlags, deps setupDeps) error {
+	switch asked := slices.Contains(names, itemInstallTools); {
+	case asked && (len(names) > 1 || f.kind != "" || len(f.repos) > 0 || f.json):
+		return usageErrorf("%s goes alone: it is a permission, and not a tool or an item", itemInstallTools)
+	case asked:
+		return runInstallTools(cmd, f.off)
+	case f.off:
+		return usageErrorf("--off is for %s", itemInstallTools)
+	}
 	paths := config.DerivePaths(configDir())
 	if _, err := os.Stat(paths.File); err != nil {
 		return usageErrorf("this machine has no config yet; run `latem setup` first")

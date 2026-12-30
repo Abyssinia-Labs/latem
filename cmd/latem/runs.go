@@ -193,8 +193,8 @@ too when it asks for one of this machine's secrets or would run on a native
 runner (A85). Its job definition is the pull request's own, so read the commit
 before you give it secrets. Approval is a local action
 only: a broker cannot grant it, and no inbound command kind can express it —
-the command set is closed at run and cancel, and a third kind is a security
-review rather than a feature (INV-2).
+the command set is closed at run, cancel, plan, fetch and setup, and one more
+kind is a security review rather than a feature (INV-2).
 
 A person approves, at a terminal (A89). This command shows the run's commit
 and why it is held, which for a pull request's job is what it asks for, then
@@ -305,6 +305,15 @@ func listRuns(cmd *cobra.Command, f listFilter) error {
 	return nil
 }
 
+// jobOf is a run's job, and for one that installs tools, which has none, the
+// tools (A124).
+func jobOf(r store.Run) string {
+	if r.Setup != nil {
+		return store.SetupJob + ": " + displayText(strings.Join(r.Setup.Tools, " "))
+	}
+	return r.Job
+}
+
 // writeRuns renders runs for one destination: raw tabs when piped, aligned
 // columns on a terminal.
 //
@@ -319,7 +328,7 @@ func writeRuns(out io.Writer, sty styler, runs []store.Run) {
 			started = formatAge(*r.StartedAt)
 		}
 		rows = append(rows, []string{
-			r.ID, runNumber(r), string(r.State), r.Repo, r.Job, refOf(r), started, runDuration(r),
+			r.ID, runNumber(r), string(r.State), orDash(r.Repo), jobOf(r), refOf(r), started, runDuration(r),
 		})
 	}
 	header := []string{"RUN ID", "#", "STATE", "REPO", "JOB", "REF", "STARTED", "DURATION"}

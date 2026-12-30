@@ -30,12 +30,17 @@ type MachineHealth struct {
 	LabelAliases map[string][]string `json:"label_aliases,omitempty"`
 	// Readiness is what `latem setup` says of this machine (A70, 2.5), sent
 	// only to a control plane that says 2.5. Like Toolchains it explains:
-	// nothing routes on it, and nothing on the far side can act on it.
+	// nothing routes on it, and nothing on the far side can act on it
+	// but by naming a listed tool in a setup (A124).
 	Readiness *Readiness `json:"readiness,omitempty"`
 	// Tools are those of latem's own list this machine has (A125, 2.12), sent
-	// only to a control plane that says 2.12. It explains, as Toolchains does,
-	// and nothing on the far side can install one.
+	// only to a control plane that says 2.12. It explains, as Toolchains does.
 	Tools *Tools `json:"tools,omitempty"`
+	// InstallTools is [agent] install_tools as config.toml has it now (A124,
+	// 2.13), sent only to a control plane that says 2.13: whether a setup
+	// would be obeyed. False is said and absent is an older agent. No frame
+	// changes it; a person at the machine does.
+	InstallTools *bool `json:"install_tools,omitempty"`
 }
 
 // Tools are the tools of the list `latem setup --tools` installs from that

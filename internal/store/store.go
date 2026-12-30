@@ -95,6 +95,10 @@ type Run struct {
 
 	// Workflow is set for a workflow run's job (A52), nil otherwise.
 	Workflow *WorkflowRun
+
+	// Setup is set on a run that installs tools instead of building (A124),
+	// and nil on every other.
+	Setup *SetupRun
 }
 
 // WorkflowRunOf is the part of a run request [WorkflowRun] keeps, or nil for
@@ -293,6 +297,11 @@ type Store interface {
 	// build's whole log.
 	LastAckedSeq(ctx context.Context, brk, runID string) (uint64, error)
 
+	// RecordInstall and InstallsSince keep the installs nobody at the machine
+	// asked for, which are limited (A124).
+	RecordInstall(ctx context.Context, runID, tool string, at time.Time) error
+	InstallsSince(ctx context.Context, since time.Time) ([]time.Time, error)
+
 	RecordArtifacts(ctx context.Context, runID string, refs []protocol.ArtifactRef) error
 	Artifacts(ctx context.Context, runID string) ([]protocol.ArtifactRef, error)
 
@@ -321,6 +330,14 @@ func (NotImplemented) FetchToken(string) string      { return "" }
 
 func (NotImplemented) Migrate(context.Context) error     { return unsupported("Migrate") }
 func (NotImplemented) Create(context.Context, Run) error { return unsupported("Create") }
+
+func (NotImplemented) RecordInstall(context.Context, string, string, time.Time) error {
+	return unsupported("RecordInstall")
+}
+
+func (NotImplemented) InstallsSince(context.Context, time.Time) ([]time.Time, error) {
+	return nil, unsupported("InstallsSince")
+}
 
 func (NotImplemented) Get(context.Context, string) (Run, error) {
 	return Run{}, unsupported("Get")

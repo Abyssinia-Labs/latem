@@ -101,6 +101,7 @@ func (s Store) Install(ctx context.Context, w io.Writer, c tools.Choice, extra E
 		if err := s.place(ctx, w, archives, "", s.Path(c), finish); err != nil {
 			return false, err
 		}
+		s.Used(c)
 		fetched = true
 	}
 	if c.Tool.Name != tools.Rust {
@@ -159,6 +160,10 @@ func (s Store) place(ctx context.Context, w io.Writer, archives []archive, from,
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil { //nolint:gosec // see above
 		return err
 	}
+	// Cancelled while it unpacked, which nothing above looks at.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// What is at dest is not whole, or it would not have been asked for.
 	if _, err := os.Lstat(dest); err == nil {
 		if err := os.Rename(dest, filepath.Join(work, "incomplete")); err != nil {
@@ -172,13 +177,69 @@ const workPrefix = ".unpacking-"
 
 // sweep removes what an install that was killed left, once it is too old to
 // be another still going.
-func (s Store) sweep() {
+func (s Store) sweep() { s.sweepOlder(24 * time.Hour) }
+
+// SweepAll removes everything an install left half-done. Only for a caller
+// that knows none is running: the one that holds the install lock.
+func (s Store) SweepAll() { s.sweepOlder(0) }
+
+func (s Store) sweepOlder(than time.Duration) {
 	left, _ := filepath.Glob(filepath.Join(s.Dir, workPrefix+"*"))
 	for _, dir := range left {
-		if info, err := os.Lstat(dir); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
+		if info, err := os.Lstat(dir); err == nil && time.Since(info.ModTime()) >= than {
 			_ = os.RemoveAll(dir)
 		}
 	}
+}
+
+// Versions are the exact versions of t that are here, by name.
+func (s Store) Versions(t tools.Tool) []string {
+	var out []string
+	for _, c := range s.all() {
+		if c.Tool.Name == t.Name {
+			out = append(out, c.Name())
+		}
+	}
+	return out
+}
+
+// all are the versions here. A folder that is no version of the list is
+// somebody else's, and not looked at.
+func (s Store) all() []tools.Choice {
+	entries, _ := os.ReadDir(s.Dir)
+	var out []tools.Choice
+	for _, e := range entries {
+		if c, err := tools.Parse(e.Name()); err == nil && c.ForProject() && e.IsDir() {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// Used notes that c was used now, for [Store.Prune].
+func (s Store) Used(c tools.Choice) {
+	now := time.Now()
+	_ = os.Chtimes(s.Path(c), now, now)
+}
+
+// Prune removes the versions last used before then, but for those keep names,
+// and returns the names of those it removed. For a caller that holds the
+// install lock.
+func (s Store) Prune(before time.Time, keep []string) []string {
+	var out []string
+	for _, c := range s.all() {
+		info, err := os.Stat(s.Path(c))
+		if err != nil || !info.ModTime().Before(before) || slices.Contains(keep, c.Name()) {
+			continue
+		}
+		// Gone from its name at once: a job must not find half of it.
+		gone := filepath.Join(s.Dir, workPrefix+c.Name())
+		if os.Rename(s.Path(c), gone) == nil {
+			_ = os.RemoveAll(gone)
+			out = append(out, c.Name())
+		}
+	}
+	return out
 }
 
 // archives are what c is made of on this machine.

@@ -285,8 +285,16 @@ type Agent struct {
 	// **A build with no embedded signing key refuses the value at load**
 	// rather than accepting it and declining every release in a log nobody
 	// reads. See validateAgent.
-	AutoUpdate bool       `toml:"auto_update"`
-	RemoteLogs RemoteLogs `toml:"remote_logs"`
+	AutoUpdate bool `toml:"auto_update"`
+	// InstallTools lets something that is not a person at this machine have
+	// it install tools of latem's own list, by name: a control plane's
+	// `setup` (A124). Off unless a person said yes to it at this machine's
+	// terminal, with `latem setup apply install-tools` or in the first setup.
+	//
+	// The agent never acts on the value it holds in memory: it reads the file
+	// again, with [Config.InstallToolsNow], before every install.
+	InstallTools bool       `toml:"install_tools"`
+	RemoteLogs   RemoteLogs `toml:"remote_logs"`
 	// MetricsAddr must be a loopback address or empty (INV-1). Absent means
 	// [DefaultMetricsAddr]; an explicit "" disables metrics. The distinction
 	// is deliberate — deleting the line is how you get the documented default,

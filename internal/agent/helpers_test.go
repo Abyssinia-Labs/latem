@@ -37,6 +37,8 @@ type configOptions struct {
 	// remoteURL turns on [broker.remote] and writes an agent.key beside the
 	// config, which the loader requires at mode 0600 when the transport is on.
 	remoteURL string
+	// agent is one more line for the [agent] table.
+	agent string
 }
 
 // newConfigDir writes a valid config directory and loads it.
@@ -82,6 +84,7 @@ name = "test-machine"
 id   = "mch_test"
 
 [agent]
+%s
 shutdown_grace = %q
 queue_ttl      = %q
 metrics_addr   = %q
@@ -94,7 +97,7 @@ url          = %q
 allowed_refs = ["main"]
 require_approval_otherwise = true
 approval_ttl = "24h"
-%s`, opts.grace, opts.queueTTL, opts.metricsAddr, remoteBlock(t, dir, opts.remoteURL), opts.repoURL, opts.runners)
+%s`, opts.agent, opts.grace, opts.queueTTL, opts.metricsAddr, remoteBlock(t, dir, opts.remoteURL), opts.repoURL, opts.runners)
 
 	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
