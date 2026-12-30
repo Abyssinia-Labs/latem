@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -200,25 +202,124 @@ func TestABaseThatIsNotThereTestsEverything(t *testing.T) {
 }
 
 // The one mistake that would go unseen on a pull request: a test that starts
-// reading a file elsewhere in the repository, which no import shows. It has to
-// spell a path that climbs out of its package, or look for the module's root.
+// reading a file, or building a command, which no import shows and no rule
+// tells. To do that it has to spell the file or the package.
 func TestEveryTestThatReadsOutsideItsPackageHasARule(t *testing.T) {
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
+	outside, missed := unseen(t, root)
+	for _, dir := range []string{"internal/config", "test/invariants", "test/scripts"} {
+		if len(outside[dir]) == 0 {
+			t.Errorf("found nothing that %s reads outside itself, so this test finds nothing", dir)
+		}
+	}
+	for _, m := range missed {
+		t.Errorf("%s, and no rule in readers says so", m)
+	}
+	for _, r := range readers {
+		for _, dir := range append([]string{r.dir}, r.builds...) {
+			if files, _ := filepath.Glob(filepath.Join(root, dir, "*.go")); len(files) == 0 {
+				t.Errorf("readers names %s, which is not a package", dir)
+			}
+		}
+	}
+}
+
+// The test above passes when there is nothing to find, and also when it cannot
+// find it. These are the ways to name something that `go list` says nothing of.
+func TestTheSearchForAMissingRuleFindsWhatATestSpells(t *testing.T) {
+	for name, c := range map[string]struct{ body, want string }{
+		"a file above it":                     {`os.ReadFile("../README.md")`, "the tests of toy read README.md"},
+		"a file beside it":                    {`os.ReadFile("beside.md")`, "the tests of toy read toy/beside.md"},
+		"a file below it":                     {`os.ReadFile(filepath.Join("part", "notes.md"))`, "the tests of toy read toy/part/notes.md"},
+		"Go code of the package below it":     {`os.ReadFile("part/part.go")`, "the tests of toy read toy/part/part.go"},
+		"a directory that holds a package":    {`os.ReadDir("./part")`, "the tests of toy read toy/part/notes.md"},
+		"a command, by its import path":       {`exec.Command("go", "build", "example.test/m/cmd/latem")`, "the tests of toy build cmd/latem"},
+		"a command, by its place in the root": {`exec.Command("sh", "-c", "go build ./cmd/latem")`, "the tests of toy build cmd/latem"},
+
+		"a package it imports":             {`exec.Command("go", "vet", "example.test/m/leaf")`, ""},
+		"its own testdata":                 {`os.ReadFile("testdata/in.txt")`, ""},
+		"a file that makes everything run": {`os.ReadFile("tool.cfg")`, ""},
+		"a word":                           {`t.Log("part of the notes")`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			files := maps.Clone(tree)
+			maps.Copy(files, map[string]string{
+				"toy/toy_test.go":     "package toy_test\n\nimport _ \"example.test/m/leaf\"\n\nfunc use() {\n\t" + c.body + "\n}\n",
+				"toy/docker_test.go":  "",
+				"toy/beside.md":       "notes\n",
+				"toy/tool.cfg":        "nobody owns this\n",
+				"toy/testdata/in.txt": "in\n",
+				"toy/part/part.go":    "package part\n",
+				"toy/part/notes.md":   "notes\n",
+			})
+			for name, body := range files {
+				if body == "" {
+					continue
+				}
+				name = filepath.Join(root, name)
+				if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, args := range [][]string{{"init", "-q"}, {"add", "."}} {
+				if _, err := output(root, "git", args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, missed := unseen(t, root)
+			if got := strings.Join(missed, "; "); got != c.want {
+				t.Errorf("found %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// byChance is what a test spells without reading or building it: a fixture that
+// has the name of something real.
+var byChance = []string{
+	"the tests of internal/source read README.md",
+	"the tests of internal/artifact read internal/secrets",
+}
+
+// unseen returns what the tests of each package spell outside it, and what they
+// spell anywhere that can change without this program picking them.
+func unseen(t *testing.T, root string) (outside map[string][]string, missed []string) {
+	t.Helper()
 	// What git tracks, not what is on this disk: bin/ is there after a build.
 	tracked, err := output(root, "git", "ls-files", "-z")
 	if err != nil {
 		t.Fatal(err)
 	}
-	here := map[string]bool{}
-	for _, f := range strings.Split(string(tracked), "\x00") {
-		for ; f != "." && f != ""; f = path.Dir(f) {
-			here[f] = true
+	// A directory holds the files under it, and a file itself.
+	here := map[string][]string{}
+	for _, file := range strings.FieldsFunc(string(tracked), func(r rune) bool { return r == 0 }) {
+		for f := file; f != "."; f = path.Dir(f) {
+			here[f] = append(here[f], file)
 		}
 	}
-	found := map[string][]string{}
+	// With the tag on, so that every test is there.
+	m, err := list(root, "integration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	miss := func(dir, format string, args ...any) {
+		if s := fmt.Sprintf("the tests of "+dir+" "+format, args...); !slices.Contains(byChance, s) && !slices.Contains(missed, s) {
+			missed = append(missed, s)
+		}
+	}
+	sees := func(dir, file string) bool {
+		picked, err := m.reaches([]string{file})
+		return err != nil || picked[dir] != nil // it cannot tell, and tests everything
+	}
+	outside = map[string][]string{}
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -234,70 +335,81 @@ func TestEveryTestThatReadsOutsideItsPackageHasARule(t *testing.T) {
 			return err
 		}
 		dir = filepath.ToSlash(dir)
-		outside, err := readsOutside(here, dir, p)
-		found[dir] = append(found[dir], outside...)
-		return err
+		s, err := spells(p)
+		if err != nil {
+			return err
+		}
+		if s.root {
+			outside[dir] = append(outside[dir], ".")
+		}
+		// This file spells what every package's rule is about.
+		if dir == "scripts/affected" {
+			return nil
+		}
+		for _, name := range s.paths {
+			at := path.Join(dir, name)
+			switch {
+			case here[at] == nil || under(dir, at) || at == dir:
+				// Not here, or a directory above: a test of path checks names them all.
+			case !under(at, dir):
+				outside[dir] = append(outside[dir], at)
+				ruled := func(r reader) bool { return r.dir == dir && r.reads(at) }
+				if !under(at, ".github") && !slices.ContainsFunc(readers, ruled) {
+					miss(dir, "read %s", at)
+				}
+			default:
+				// One is enough to say that the directory needs a rule.
+				if i := slices.IndexFunc(here[at], func(f string) bool { return !sees(dir, f) }); i >= 0 {
+					miss(dir, "read %s", here[at][i])
+				}
+			}
+		}
+		for _, word := range s.words {
+			for built, pkg := range m.pkgs {
+				if built == dir || word != pkg.ImportPath && word != "./"+built {
+					continue
+				}
+				if i := slices.IndexFunc(here[built], func(f string) bool {
+					return path.Dir(f) == built && strings.HasSuffix(f, ".go") && !strings.HasSuffix(f, "_test.go")
+				}); i >= 0 && !sees(dir, here[built][i]) {
+					miss(dir, "build %s", built)
+				}
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, dir := range []string{"internal/config", "test/invariants", "test/scripts"} {
-		if len(found[dir]) == 0 {
-			t.Errorf("found nothing that %s reads outside itself, so this test finds nothing", dir)
-		}
-	}
-	// Climbing paths that are fixtures: they name a real file by chance.
-	fixtures := []string{"internal/source: README.md", "internal/artifact: internal/secrets"}
-	for dir, files := range found {
-		for _, f := range files {
-			if slices.Contains(fixtures, dir+": "+f) {
-				continue
-			}
-			// This file climbs out to look, and reads what every package's rule is about.
-			if dir == "scripts/affected" || under(f, ".github") {
-				continue
-			}
-			if !slices.ContainsFunc(readers, func(r reader) bool { return r.dir == dir && (f == "." || r.reads(f)) }) {
-				t.Errorf("the tests of %s read %s, and no rule in readers says so", dir, f)
-			}
-		}
-	}
-	for _, r := range readers {
-		for _, dir := range append([]string{r.dir}, r.builds...) {
-			if files, _ := filepath.Glob(filepath.Join(root, dir, "*.go")); len(files) == 0 {
-				t.Errorf("readers names %s, which is not a package", dir)
-			}
-		}
-	}
+	return outside, missed
 }
 
-// readsOutside returns the paths in this repository, but not in dir, that a
-// test file spells: "../../docs/x", or "..", "..", "docs", "x" as arguments.
-// The directories above dir do not count: a test of path checks names them all.
-// A file that declares moduleRoot reads ".".
-func readsOutside(here map[string]bool, dir, file string) ([]string, error) {
+// spelled is what the strings of a test file could name.
+type spelled struct {
+	// paths are "../../docs/x", or "..", "..", "docs", "x" as arguments.
+	paths []string
+	// words are those of each string, for a command line in one.
+	words []string
+	// root says that the file declares moduleRoot, and looks for the module's.
+	root bool
+}
+
+func spells(file string) (spelled, error) {
+	var out spelled
 	parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
 	if err != nil {
-		return nil, err
-	}
-	var out []string
-	try := func(parts ...string) {
-		if p := path.Join(parts...); p == ".." || strings.HasPrefix(p, "../") {
-			p = path.Join(dir, p)
-			if here[p] && !under(dir, p) {
-				out = append(out, p)
-			}
-		}
+		return out, err
 	}
 	ast.Inspect(parsed, func(n ast.Node) bool {
 		switch n := n.(type) {
+		case *ast.ImportSpec:
+			return false // go list says what it imports
 		case *ast.FuncDecl:
-			if n.Name.Name == "moduleRoot" {
-				out = append(out, ".")
-			}
+			out.root = out.root || n.Name.Name == "moduleRoot"
 		case *ast.BasicLit:
-			if s, err := strconv.Unquote(n.Value); err == nil && n.Kind == token.STRING {
-				try(s)
+			if s, err := strconv.Unquote(n.Value); err == nil && n.Kind == token.STRING && s != "" {
+				out.paths = append(out.paths, s)
+				out.words = append(out.words, strings.Fields(s)...)
 			}
 		case *ast.CallExpr:
 			var parts []string
@@ -310,7 +422,7 @@ func readsOutside(here map[string]bool, dir, file string) ([]string, error) {
 				parts = append(parts, s)
 			}
 			if len(parts) > 1 {
-				try(parts...)
+				out.paths = append(out.paths, path.Join(parts...))
 			}
 		}
 		return true
