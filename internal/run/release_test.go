@@ -12,6 +12,7 @@ import (
 
 	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/release/releasetest"
+	"github.com/Abyssinia-Labs/latem/internal/sharing"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
@@ -293,6 +294,32 @@ func TestReleaseRef_AJobThatAPersonLetThroughSharesNoCacheEither(t *testing.T) {
 		if log := h.logContents("run1"); !strings.Contains(log, "a job on a ref in release_refs shares none") {
 			t.Errorf("%s: the log does not say why no cache is mounted:\n%s", how, log)
 		}
+	}
+}
+
+// On the machine itself ~/.npm is a link to the runner's cache, so an approved
+// job would use it anyway. It takes it with its lock, and only once approved.
+func TestReleaseRef_AnApprovedJobOnTheMachineItselfTakesTheCachesWithTheirLocks(t *testing.T) {
+	file := jobWith("steps: [{uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830, with: {path: ~/.npm, key: npm}}, {run: ./deploy.sh}]")
+	file = strings.Replace(file, "    steps: [{run: ./deploy.sh}]\n", "", 1)
+	h := newReleaseHarness(t, "native")
+	o := h.build()
+	if res := h.start(o, h.deploy("run1"), file); res.State != protocol.StateAwaitingApproval {
+		t.Fatalf("state = %s (%s), want awaiting_approval", res.State, res.ErrorMsg)
+	}
+	if at := h.caches.places; len(at) != 0 {
+		t.Errorf("before the approval, it took caches at %+v", at)
+	}
+	if _, err := o.Approve(t.Context(), "run1"); err != nil {
+		t.Fatal(err)
+	}
+	h.writeWorkspaceFile("run1", deployPath, file)
+	succeeded(t, h.rerun(o, "run1"))
+	if at := h.caches.places; len(at) != 1 || at[0].Group != sharing.ForBranches() || h.caches.releaseCount() != 1 {
+		t.Errorf("approved, it took caches at %+v and released their locks %d times", at, h.caches.releaseCount())
+	}
+	if spec := h.env.runSpec(); len(spec.Caches) != 1 || spec.ToolCache != "" || !spec.OwnToolCache {
+		t.Errorf("it mounted %v, and has the tool cache %q, its own %t", spec.Caches, spec.ToolCache, spec.OwnToolCache)
 	}
 }
 

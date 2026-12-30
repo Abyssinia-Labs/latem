@@ -1169,7 +1169,7 @@ Host directories, shared into the VM with `--dir`, or used in place for native:
 ~/.latem/caches/<runner-name>/<cache-name>/
 ```
 
-Such a runner has one group, shared by every job on it but one on a ref in `release_refs`, which mounts none (A129). A pull request's job runs there only once it is approved (A85), and takes the same caches and locks as a branch's (A130).
+Such a runner has one group, shared by every job on it. A pull request's job, or one on a ref in `release_refs` (A129), runs there only once it is approved (A85), and takes the same caches and locks as a branch's (A130).
 
 ### 14.3 Concurrency
 
@@ -6484,7 +6484,9 @@ stricter than A85:
 - *Caches.* No job on such a ref mounts a cache volume (§14) or the runner's tool cache (A51), or gets a warm workspace
   (A90), released or not. So a released job has only what its own run fetched. The price is a cold install for each job
   on such a ref. A `setup-*` action fails without a tool cache, so the job has an empty one of its own, which goes with
-  the run.
+  the run. One exception: on a native runner, a job approved by hand for this commit takes the runner's package caches
+  with their locks, as a pull request's does (A130). `~/.gradle` and the like are links to them in the user's home, and
+  the job would use them without the lock otherwise.
 
 Such a ref vouches for nothing else either. It lets no `checkout` of another ref through (A53), is no base for an
 agent's changes (A91), and nothing is installed for its jobs (A124). One function answers "is this ref trusted",
@@ -6719,10 +6721,11 @@ against a real agent and a real repository.
 |---|---|---|---|
 | A130 | §13.1, §13.3, §14, §19, A51, A85, A90, A91, A109 | **Pull requests get caches of their own. On a Docker runner, what a job leaves for the next one, which is its package caches, its tool cache and its warm workspace, is shared inside one of three groups: the jobs of branches and tags, across repositories; one repository's pull requests; one repository's changes runs. A pull request's job approved on the machine shares with none, and neither does a job on any other ref. All three have new names, and nothing mounts the old ones. `latem cache rm --old` deletes those. On a native runner the caches stay where they are, and an approved pull request's job uses them as a branch's does: what protects there is the approval. It gets no warm workspace and a tool cache of its own, and a changes run has a warm workspace of its own** | LAT-64. All of a runner's jobs shared one of each, and jobs of different trust should not |
 
-**Decided by the ref, on the machine.** A job on a ref in `release_refs` shares with none, on every runner, whoever
-released or approved it (A129): a fix's branch is not one of the branches below. For every other job the group follows
-from the ref this machine normalized and from the run's own row, as A85's rule for pull requests does, and never from
-what the job asks for or what the event says.
+**Decided by the ref, on the machine.** A job on a ref in `release_refs` shares with none, whoever released or
+approved it (A129): a fix's branch is not one of the branches below. Only on a native runner does an approved one use
+the package caches, as a pull request's does there. For every other job the group follows from the ref this machine
+normalized and from the run's own row, as A85's rule for pull requests does, and never from what the job asks for or
+what the event says.
 
 On a Docker runner:
 

@@ -26,8 +26,11 @@ const (
 // a branch's build job wants none either and makes what a deploy ships. So what
 // a job asks for says nothing about whose files it may be given.
 //
-// A ref in release_refs comes first (A129): its jobs share with none, whatever
-// sort of ref it is and whoever approved or released them.
+// A ref in release_refs comes first (A129), and has to: it is a fix's own
+// branch, refs/heads/fix-1, which the cases below would put in with main and
+// every deploy. Its jobs share with none, whoever released or approved them. The
+// one exception is an approved job on a runner that does not isolate it, which
+// takes the package caches for the reason a pull request's does, below.
 //
 // An approval is for one commit, typed by a person who read it, and it reaches
 // no further than that commit. So on Docker the job it is for shares with none.
@@ -48,8 +51,8 @@ const (
 func (x *execution) shares(on *Runner, what leftover) (sharing.Group, bool) {
 	changes, pull := x.run.ChangesBase() != "", x.isPullRequest()
 	switch {
-	case x.releaseRef:
-		return sharing.Group{}, false
+	case x.releaseRef && (keepsGroups(on) || what != packageCaches || !x.approvedHere()):
+		return sharing.Group{}, false // before the branches, since it is one: see above
 	case !keepsGroups(on) && what == warmWorkspace && changes:
 		return sharing.ForChanges(x.req.Repo), true
 	case !keepsGroups(on):
@@ -81,7 +84,7 @@ func (x *execution) noteSharesNothing(on *Runner, what string) {
 	why := fmt.Sprintf("%s is no branch, tag or pull request, so it shares none with other jobs", x.refNormalized)
 	switch {
 	case x.releaseRef:
-		why = "a job on a ref in release_refs shares none with other jobs, released or not"
+		why = "a job on a ref in release_refs shares none with other jobs"
 	case x.isPullRequest() && !keepsGroups(on):
 		why = "a pull request's commit is checked out before anybody approves it, so it gets none that other jobs on this runner use"
 	case x.isPullRequest():

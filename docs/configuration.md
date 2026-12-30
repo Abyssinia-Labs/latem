@@ -109,7 +109,8 @@ The two are different in what they give: a release gives that job the secrets of
 environment alone, on a docker runner, and `latem approve` gives it all it asks for.
 
 - `release_refs` wins over `allowed_refs`. A branch that both match is held.
-- Its jobs share no cache with other jobs, so each one installs its packages again.
+- Its jobs share no cache with other jobs, so each one installs its packages again. Only
+  one that you approve for a native runner uses the caches there.
 - The release names the repository as GitHub does. When `url` is not a github.com one, write
   `github = "owner/name"` under `[repos.myapp]`.
 - An older latem refuses a config that has either setting. Before you go back to one:

@@ -90,8 +90,9 @@ func TestShares_WhoSharesWithWhom(t *testing.T) {
 var everyLeftover = []leftover{packageCaches, toolCache, warmWorkspace}
 
 // A job on a ref in release_refs shares with none (A129), and that comes before
-// what sort of ref it is: a fix's branch isn't a branch here, nor its head a pull
-// request, whoever approved the commit and on every runner.
+// what sort of ref it is: a fix's branch would be one of the branches otherwise,
+// with main's caches. Only on a native runner, and only approved for this very
+// commit, does it take the package caches, as a pull request's job does there.
 func TestShares_AJobOnAReleaseRefSharesWithNone(t *testing.T) {
 	const sha, other = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 	for _, ref := range []string{"refs/pull/7/head", "refs/pull/7/merge", "refs/heads/fix", "refs/tags/v1", ""} {
@@ -105,9 +106,13 @@ func TestShares_AJobOnAReleaseRefSharesWithNone(t *testing.T) {
 					}
 					on := &Runner{Name: "mini", Executor: &fakeExecutor{name: runner}}
 					for _, what := range everyLeftover {
-						if group, ok := x.shares(on, what); ok || group != (sharing.Group{}) {
-							t.Errorf("%s on %s, approved %q, changes %q: shares(%d) = %v, %t; want none",
-								ref, runner, approved, base, what, group, ok)
+						want := sharing.Group{}
+						if runner == "native" && approved == sha && what == packageCaches {
+							want = sharing.ForBranches()
+						}
+						if group, ok := x.shares(on, what); group != want || ok != (want != sharing.Group{}) {
+							t.Errorf("%s on %s, approved %q, changes %q: shares(%d) = %v, %t; want %v",
+								ref, runner, approved, base, what, group, ok, want)
 						}
 					}
 				}
