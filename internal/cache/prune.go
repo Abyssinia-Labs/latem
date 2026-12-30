@@ -196,18 +196,11 @@ func (l *Local) Remove(ctx context.Context, in Info) error {
 		return nil
 	}
 	dir := l.paths.cacheDir(in.Runner, in.Name)
-	if in.Unused() {
-		// No run is left that could want it, so the lock file goes too: an
-		// empty cache would be listed for good.
-		if err := rmtree.Remove(dir); err != nil {
-			return cacheErr(err, "removing %s", dir)
-		}
-		_ = os.Remove(filepath.Dir(dir)) // the runner's, once it is empty
-		return nil
-	}
 	// Everything but the lock file, which is held open right now and which
 	// is also the cache's last-used stamp; an empty cache with a stamp is
-	// one the next run fills.
+	// one the next run fills. The directory stays whoever's it was: a native
+	// job left ~/.gradle or the like as a link to it, and a link to nothing
+	// makes the tool fail for the person whose home that is.
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

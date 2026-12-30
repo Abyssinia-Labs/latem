@@ -176,9 +176,10 @@ func TestCacheRm_DeletesWhatARunnerLeftAsAnotherKind(t *testing.T) {
 			t.Errorf("cache rm %s: %v\n%s", name, err, stdout)
 		}
 	}
-	if docker.has(vol) || docker.has(gone) || exists(was) {
-		t.Errorf("still there: a volume %t, a removed runner's %t, a directory %t", docker.has(vol), docker.has(gone), exists(was))
+	if docker.has(vol) || docker.has(gone) {
+		t.Errorf("still there: a volume %t, a removed runner's %t", docker.has(vol), docker.has(gone))
 	}
+	assertEmptied(t, was)
 }
 
 // What an earlier latem left for every job on a docker runner goes, and what is

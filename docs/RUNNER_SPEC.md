@@ -6457,15 +6457,17 @@ not say whose job it is.
 
 **What a person sees.** `latem cache ls` has a column that says whose jobs share each cache, and a run's log says it
 beside what was mounted. `latem cache rm <name>` deletes that name for every group on the runner. It deletes what the
-listing found, where it found it, so it also removes what a runner left that has another executor now or is gone from
-the configuration. `latem_cache_size_bytes` is the sum of a name's groups.
+listing found, where it found it, so it also reaches what a runner left that has another executor now or is gone from
+the configuration. A cache that is a folder is emptied, and the folder stays. `latem_cache_size_bytes` is the sum of
+a name's groups.
 
 The listing says what it knows and no more. A folder or a warm workspace whose runner is gone from the configuration
-is "no job: its runner is gone", because no runner here can use it again. A volume of such a runner keeps the group
-that its labels say, because another agent may share the engine. A tool cache's volume has no such labels, so its
-group is worked out from its name, and is "unknown" when no runner here gives it. A machine without a Docker runner
-may have had one, so its engine is asked too, at the address of `docker.host` or `DOCKER_HOST`. When none answers, the
-commands say that Docker volumes were not looked at, and do not say that there is nothing old.
+is "no job: its runner is gone", because no runner here can use it again. Such a folder is left out once it is empty.
+A volume of such a runner keeps the group that its labels say, because another agent may share the engine. A tool
+cache's volume has no such labels, so its group is worked out from its name, and is "unknown" when no runner here gives
+it. A machine without a Docker runner may have had one, so its engine is asked too, at the address of `docker.host` or
+`DOCKER_HOST`. When none answers, the commands say that Docker volumes were not looked at, and do not say that there is
+nothing old.
 
 **Upgrading.** On a Docker runner the first run of each group is a cold one: once for each runner and cache, and once
 for each warm workspace. A native runner's branches stay warm. The upgrade itself deletes nothing. The rules that
@@ -6478,9 +6480,15 @@ latem cache rm --old
 ```
 
 It deletes a Docker runner's old package caches, tool caches and warm workspaces, and says how much each held. It
-also deletes the folders and warm workspaces of a runner that is gone from the configuration. It leaves everything of
-a native runner's, which is in use. A warm workspace that a run holds is left, and it says so. A volume that a
-container still has is left, with an error.
+also deletes the warm workspaces of a runner that is gone from the configuration. It leaves everything of a native
+runner's, which is in use. A warm workspace that a run holds is left, and it says so. A volume that a container still
+has is left, with an error.
+
+It deletes no folder under `caches/`, whichever runner left it. That no job uses one doesn't mean that nobody does:
+a native job makes `~/.gradle` and the like a link to its runner's folder, and the link outlives the runner. The
+person's own Gradle goes on using it, and may keep credentials in its `gradle.properties`. The commands say how many
+such folders there are, and that `latem cache rm <name> --runner <runner>` empties one.
+
 An earlier latem put back finds its own caches under the old names, if they are still there, and does not see the new
 ones.
 

@@ -57,7 +57,9 @@ func newCacheLsCommand() *cobra.Command {
 
 SHARED BY is whose jobs use it. "no job" is a cache that none can use any more:
 an earlier latem made it for every job on a docker runner, or its runner is not
-in config.toml now. ` + "`latem cache rm --old`" + ` deletes them all.
+in config.toml now. ` + "`latem cache rm --old`" + ` deletes them, except folders:
+~/.gradle or the like in your home may still be a link to one, and your own tools
+use it then.
 
 Docker volumes are listed on a machine without a docker runner too, when its
 engine answers. When it doesn't, the listing says that they were not looked at.
@@ -91,6 +93,7 @@ zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
 					old++
 				}
 			}
+			folders := 0
 			if len(infos) == 0 {
 				if unseen == "" {
 					printf(cmd.OutOrStdout(), "no caches yet — they appear the first time a job declares one\n")
@@ -117,8 +120,10 @@ zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
 			var total int64
 			for _, in := range infos {
 				shared := cacheUsers(cfg, in)
-				if in.Unused() {
+				if in.Unused() && in.IsVolume() {
 					old++
+				} else if in.Unused() {
+					folders++
 				}
 				if in.SizeBytes > 0 {
 					total += in.SizeBytes
@@ -142,6 +147,7 @@ zero: "unknown" and "empty" lead to opposite eviction decisions, and printing
 			printf(cmd.OutOrStdout(), "\n%s, %s\n", countCaches(len(infos)), formatBytes(total))
 			printWarmWorkspaces(cmd.OutOrStdout(), cfg, warm)
 			printOld(cmd.OutOrStdout(), old)
+			printOldFolders(cmd.OutOrStdout(), folders)
 			printUnseen(cmd.OutOrStdout(), unseen)
 			return nil
 		},

@@ -108,6 +108,48 @@ func TestCacheRmOld_TakesTheWarmWorkspacesOfARunnerThatIsGone(t *testing.T) {
 	}
 }
 
+// A native job links ~/.gradle to its runner's cache, and the link outlives the
+// runner. The person's own Gradle uses that folder and keeps its settings there,
+// so --old leaves it, for a runner that is gone and for one that is docker now.
+// Asked for by name, it is emptied, and the link still leads to a folder.
+func TestCacheRm_AFolderThatTheHomeLinksToIsLeftByOldAndEmptiedByName(t *testing.T) {
+	for _, runner := range []string{"sold", "box"} {
+		t.Run(runner, func(t *testing.T) {
+			dir := cacheConfigDir(t, "ios")
+			addDockerRunner(t, dir)
+			seedCache(t, dir, "ios", "gradle") // in use, and not to be touched below
+			source := seedCache(t, dir, runner, "gradle")
+			link := filepath.Join(os.Getenv("HOME"), ".gradle")
+			if err := os.Symlink(source, link); err != nil {
+				t.Fatal(err)
+			}
+			settings := filepath.Join(link, "gradle.properties")
+			if err := os.WriteFile(settings, []byte("token=x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			folder := []string{"no job uses any more: 1.", "latem cache rm <name> --runner <runner>"}
+			says(t, []string{"cache", "ls"}, append(folder, source, "no job"), []string{"used by no job any more"})
+			says(t, []string{"cache", "rm", "--old"}, folder, []string{"nothing old", "removed "})
+			if got, err := os.ReadFile(settings); err != nil || string(got) != "token=x" {
+				t.Fatalf("--old took the person's settings: %q, %v", got, err)
+			}
+
+			says(t, []string{"cache", "rm", "gradle", "--runner", runner}, []string{"emptied " + source}, nil)
+			if exists(settings) {
+				t.Error("asked for by name, it was not emptied")
+			}
+			if info, err := os.Stat(link); err != nil || !info.IsDir() {
+				t.Errorf("~/.gradle leads nowhere: %v", err)
+			}
+			says(t, []string{"cache", "ls"}, []string{"1 cache,"}, []string{source, "no job"})
+			if !exists(filepath.Join(dir, "caches", "ios", "gradle", "contents")) {
+				t.Error("another runner's cache went too")
+			}
+		})
+	}
+}
+
 // A tool cache's volume does not say whose it is, so the listing works it out
 // from its name, and says so when it can't. A run's own volume is no cache.
 func TestCacheLs_SaysWhoseAToolCacheIs(t *testing.T) {

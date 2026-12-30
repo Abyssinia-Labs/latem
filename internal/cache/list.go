@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Abyssinia-Labs/latem/internal/sharing"
@@ -13,7 +14,8 @@ import (
 
 // listDirs reports the caches that are host directories. A Docker runner's are
 // volumes, so a directory of one is from when it was another kind of runner. No
-// job mounts that, nor one whose runner is not in the config any more.
+// job mounts that, nor one whose runner is not in the config any more. Once such
+// a directory is empty, it is not reported.
 func (l *Local) listDirs() ([]Info, error) {
 	runners, err := subdirs(l.paths.caches())
 	if err != nil {
@@ -31,6 +33,9 @@ func (l *Local) listDirs() ([]Info, error) {
 		}
 		for _, name := range names {
 			dir := l.paths.cacheDir(runner, name)
+			if group.Kind == sharing.Unused && emptied(dir) {
+				continue
+			}
 			out = append(out, Info{
 				Name: name, Runner: runner, Group: group, Source: dir,
 				SizeBytes:  treeSize(dir),
@@ -39,6 +44,12 @@ func (l *Local) listDirs() ([]Info, error) {
 		}
 	}
 	return out, nil
+}
+
+// emptied reports a cache's directory with nothing in it but its lock file.
+func emptied(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	return err == nil && !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.Name() != lockFileName })
 }
 
 // subdirs are the directories in dir that a runner or a cache can be named
@@ -88,7 +99,8 @@ func (l *Local) listVolumes(ctx context.Context) ([]Info, error) {
 
 // Unused lists what no job mounts any more (A130): the caches and tool caches
 // that an earlier latem shared between every job on a Docker runner, and the
-// directories of a runner that is a Docker one now or is gone.
+// directories of a runner that is a Docker one now or is gone. A person may still
+// use such a directory, through the link a native job left in their home.
 func (l *Local) Unused(ctx context.Context) ([]Info, error) {
 	all, err := l.List(ctx)
 	var out []Info

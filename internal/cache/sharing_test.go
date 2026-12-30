@@ -244,7 +244,7 @@ func TestUnused_ADirectoryWhoseRunnerIsGoneIsOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	if in := listed(t, l); len(in) != 1 || in[0].Runner != "linux" {
-		t.Errorf("left: %+v", in)
+		t.Errorf("once it is empty, it is still listed: %+v", in)
 	}
 }
 
@@ -258,9 +258,10 @@ func TestList_ARunsOwnVolumeIsNoCache(t *testing.T) {
 	}
 }
 
-// A directory no run uses goes whole, with its lock file, or it would be listed
-// for good.
-func TestRemove_AnOldDirectoryGoesWithItsLockFile(t *testing.T) {
+// A native job leaves a link in the home of the person whose machine it is, and
+// their own tools go on using it. So the directory stays when it is emptied, also
+// when no job uses it.
+func TestRemove_AnOldDirectoryIsEmptiedAndStays(t *testing.T) {
 	root := t.TempDir()
 	l := newLocal(t, root, time.Second)
 	dir := filepath.Join(root, "caches", "docker", "bun")
@@ -273,8 +274,14 @@ func TestRemove_AnOldDirectoryGoesWithItsLockFile(t *testing.T) {
 	if err := l.Remove(context.Background(), in[0]); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Dir(dir)); !os.IsNotExist(err) {
-		t.Errorf("the old runner's directory is still there: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, "pkg")); !os.IsNotExist(err) {
+		t.Errorf("its contents are still there: %v", err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("a link to it leads nowhere now: %v", err)
+	}
+	if in, err := l.List(context.Background()); err != nil || len(in) != 0 {
+		t.Errorf("it is empty, and listed as %+v, %v", in, err)
 	}
 }
 
