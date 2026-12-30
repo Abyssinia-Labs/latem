@@ -136,6 +136,9 @@ documented. A content-addressed package store, such as bun's, npm's or pnpm's
 cache or Go's modules, is built for many writers at once, so its lock is shared
 and the runs that mount it do not wait for each other.
 
+On one runner, the jobs of branches and tags share their caches. A repository's
+pull requests get caches of their own.
+
 
 **A workflow's `uses: actions/cache` becomes one of these**, with no edit to the
 workflow, and latem performs `actions/checkout`, `upload-artifact` and

@@ -173,7 +173,7 @@ halfway through a 70-minute build.
 
 ### M2.6 — Cache mounts
 
-1. Run a job with caches. Inspect `~/.latem/caches/<runner>/<cache>/` on the
+1. Run a job with caches. Inspect `~/.latem/caches/.branches/<runner>/<cache>/` on the
    host.
 
 **Expected:** populated after the run, and reused (visibly faster) on the
