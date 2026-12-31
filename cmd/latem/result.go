@@ -12,8 +12,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/Abyssinia-Labs/latem/internal/capacity"
 	"github.com/Abyssinia-Labs/latem/internal/result"
 	"github.com/Abyssinia-Labs/latem/internal/store"
+	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
 func newResultCommand() *cobra.Command {
@@ -172,6 +174,8 @@ func printResult(w io.Writer, res *result.Result) {
 		_ = tw.Flush()
 	}
 
+	printUsage(w, st, res.Usage)
+
 	if len(res.Problems) == 0 {
 		return
 	}
@@ -206,6 +210,66 @@ func printResult(w io.Writer, res *result.Result) {
 			printf(w, "    %s\n", st.dim("help: "+p.Help))
 		}
 	}
+}
+
+// printUsage prints what the steps used (A134), and what stands in the way of
+// taking the numbers for the job's alone.
+func printUsage(w io.Writer, st styler, u *result.Usage) {
+	if u == nil {
+		return
+	}
+	var cpu, mem string
+	if u.CPUMs > 0 && u.MeasuredMs > 0 {
+		cpu = fmt.Sprintf("CPU     %.1f cores on average", float64(u.CPUMs)/float64(u.MeasuredMs))
+		if u.CPUP95 > 0 {
+			cpu += fmt.Sprintf(", %.1f at its busiest", u.CPUP95)
+		}
+		if u.CPUs > 0 {
+			cpu += fmt.Sprintf(", of %s", capacity.GB(u.CPUs))
+		}
+		if u.CPUWaitMs != nil {
+			cpu += fmt.Sprintf("; waited for one %.0f%% of the time", 100*float64(*u.CPUWaitMs)/float64(u.MeasuredMs))
+		}
+	}
+	if u.MemoryPeakBytes > 0 {
+		gb := func(n int64) string {
+			if n < 1<<30 {
+				return fmt.Sprintf("%.0f MB", float64(n)/(1<<20))
+			}
+			return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+		}
+		mem = "memory  " + gb(u.MemoryPeakBytes) + " at its peak"
+		if u.MemoryP95Bytes > 0 {
+			mem += ", " + gb(u.MemoryP95Bytes) + " or less for 95% of the time"
+		}
+		if u.MemoryTotalBytes > 0 {
+			mem += ", of " + capacity.GB(float64(u.MemoryTotalBytes)/(1<<30)) + " GB"
+		}
+	}
+	if cpu == "" && mem == "" {
+		return
+	}
+	printf(w, "\n")
+	for _, l := range []string{cpu, mem} {
+		if l != "" {
+			printf(w, "%s\n", l)
+		}
+	}
+	how := "its containers"
+	if u.Method == protocol.UsageProcesses {
+		how = "the processes its steps started"
+		if u.Simulators > 0 {
+			how += fmt.Sprintf(" and %d simulator(s)", u.Simulators)
+		}
+	}
+	about := []string{fmt.Sprintf("measured on %s, %d times in %s", how, u.Samples, shortMs(u.MeasuredMs))}
+	if u.SimulatorsLeftOut > 0 {
+		about = append(about, fmt.Sprintf("%d simulator(s) ran before it did and are not counted", u.SimulatorsLeftOut))
+	}
+	if u.Others > 0 {
+		about = append(about, fmt.Sprintf("up to %d other job(s) ran beside it for %s", u.Others, shortMs(u.SharedMs)))
+	}
+	printf(w, "  %s\n", st.dim(strings.Join(about, "; ")))
 }
 
 // shortMs renders a duration in milliseconds the way a person reads one.

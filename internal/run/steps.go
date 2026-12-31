@@ -408,11 +408,12 @@ func (x *execution) describeResult() {
 // finishResult writes the run's result as it ended (A92). A run with no
 // result is one fewer thing a caller can read, not a failed run, so a result
 // that cannot be written is a line in the log.
-func (x *execution) finishResult(out outcome, msg string) {
+func (x *execution) finishResult(out outcome, msg string, used *protocol.ResourceUsage) {
 	if x.res == nil {
 		return
 	}
 	x.res.Describe(x.refNormalized, x.sha, runnerName(x.runner), "", time.Time{})
+	x.res.Used(used)
 	if err := x.res.Finish(out.state, out.code, msg, out.exitCode); err != nil {
 		x.note("the run's result could not be written: %v", err)
 	}

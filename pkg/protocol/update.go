@@ -86,6 +86,69 @@ type Update struct {
 	// plane that says 2.17.
 	ReleaseUsed *bool `json:"release_used,omitempty"`
 	Began       *bool `json:"began,omitempty"`
+
+	// Usage is the CPU and memory the job used, on its terminal update (2.18,
+	// A134). Absent when no step ran, when the machine cannot tell, and on an
+	// update made again after a restart. It explains a build and decides
+	// nothing. Sent only to a control plane that said 2.18.
+	Usage *ResourceUsage `json:"usage,omitempty"`
+}
+
+// UsageMethod is what a job's CPU and memory were read from.
+type UsageMethod string
+
+const (
+	// UsageContainer is the job's own containers: all of the job, and nothing
+	// else.
+	UsageContainer UsageMethod = "container"
+	// UsageProcesses is the processes the job's steps started and, on a Mac,
+	// the simulators that booted while it ran. What a service that was already
+	// running did for the job is not in it.
+	UsageProcesses UsageMethod = "processes"
+)
+
+// ResourceUsage is the CPU and memory one job used, from its first step to its
+// last (A134). Numbers only: no process, command or path is named.
+//
+// A field that is absent was not measured, and is never to be read as none.
+type ResourceUsage struct {
+	Method UsageMethod `json:"method"`
+	// MeasuredMs is the time the numbers cover, and Samples how many times the
+	// job was looked at in it.
+	MeasuredMs int64 `json:"measured_ms"`
+	Samples    int   `json:"samples"`
+
+	// CPUMs is the CPU time used, of all cores together: over MeasuredMs, the
+	// average number of cores.
+	CPUMs int64 `json:"cpu_ms,omitempty"`
+	// CPUP95 is how many cores the job kept busy in its busiest seconds: it was
+	// at or below this for 95% of the time.
+	CPUP95 float64 `json:"cpu_p95,omitempty"`
+	// CPUWaitMs is for how much of the time at least one of the job's processes
+	// had work and no CPU to do it on. Zero is a job that never waited.
+	CPUWaitMs *int64 `json:"cpu_wait_ms,omitempty"`
+	// CPUs is how many cores it could have used: its container's limit, or all
+	// that Docker or the machine has.
+	CPUs float64 `json:"cpus,omitempty"`
+
+	// MemoryPeakBytes and MemoryP95Bytes are what the job held, without the
+	// files the system keeps cached for it, which it can have back.
+	MemoryPeakBytes int64 `json:"memory_peak_bytes,omitempty"`
+	MemoryP95Bytes  int64 `json:"memory_p95_bytes,omitempty"`
+	// MemoryTotalBytes is how much it could have held, as CPUs is.
+	MemoryTotalBytes int64 `json:"memory_total_bytes,omitempty"`
+
+	// Others is the most other jobs this agent ran steps for at one moment
+	// meanwhile, and SharedMs for how long there was at least one. Whatever
+	// else the machine was doing is not known here.
+	Others   int   `json:"others"`
+	SharedMs int64 `json:"shared_ms"`
+
+	// Simulators is how many simulators are in the numbers, and
+	// SimulatorsLeftOut how many are not, because they were running before the
+	// job was: if it used one of those, it used more than this says.
+	Simulators        int `json:"simulators,omitempty"`
+	SimulatorsLeftOut int `json:"simulators_left_out,omitempty"`
 }
 
 // InstallReason is why a tool that a job needs was not installed for it.

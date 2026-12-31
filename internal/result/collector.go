@@ -262,6 +262,17 @@ func (c *Collector) keep(step *Step, p Problem) {
 	c.res.Problems = append(c.res.Problems, p)
 }
 
+// Used records the CPU and memory the steps used, nil for not known (A134).
+func (c *Collector) Used(u *protocol.ResourceUsage) {
+	if c == nil || u == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	used := Usage(*u)
+	c.res.Usage = &used
+}
+
 // Finish records how the run ended and writes the result a last time. A step
 // still open, because the run was stopped under it, ends as the run did.
 func (c *Collector) Finish(state protocol.RunState, code protocol.ErrorCode, msg string, exitCode *int) error {

@@ -293,6 +293,7 @@ func (e *Executor) Prepare(_ context.Context, spec executor.Spec) (executor.Env,
 		drain:       e.drain,
 		carried:     map[string]string{},
 		active:      map[*stepProc]struct{}{},
+		procs:       newTracker(newProcTable()),
 	}
 	if env.toolCache == "" && spec.OwnToolCache {
 		env.toolCache = filepath.Join(env.tempDir, executor.OwnToolCacheName)

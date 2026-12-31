@@ -99,6 +99,11 @@ type fakeAPI struct {
 	oomProbes    int
 	memTotal     int64
 
+	// A134: what the daemon says each container uses, as its JSON, by id; and
+	// what the container's cpu.pressure holds, empty being an image without it.
+	stats    map[string]string
+	pressure string
+
 	execSeq  int
 	closed   bool
 	pipeEnds []net.Conn
@@ -230,6 +235,16 @@ func (f *fakeAPI) ContainerLogs(context.Context, string, container.LogsOptions) 
 	return io.NopCloser(bytes.NewReader(frame(strings.Join(f.execStdout, ""), ""))), nil
 }
 
+func (f *fakeAPI) ContainerStatsOneShot(_ context.Context, id string) (container.StatsResponseReader, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.stats[id]
+	if !ok {
+		return container.StatsResponseReader{}, errdefs.NotFound(errors.New("no such container: " + id))
+	}
+	return container.StatsResponseReader{Body: io.NopCloser(strings.NewReader(s)), OSType: "linux"}, nil
+}
+
 func (f *fakeAPI) ContainerExecCreate(
 	_ context.Context, _ string, opts container.ExecOptions,
 ) (container.ExecCreateResponse, error) {
@@ -242,6 +257,9 @@ func (f *fakeAPI) ContainerExecCreate(
 	if isOOMProbe(opts.Cmd) {
 		f.oomProbes++
 		return container.ExecCreateResponse{ID: "oom-probe-id"}, nil
+	}
+	if isPressureProbe(opts.Cmd) {
+		return container.ExecCreateResponse{ID: "pressure-id"}, nil
 	}
 	f.execOpts = append(f.execOpts, opts)
 	return container.ExecCreateResponse{ID: "exec-id"}, nil
@@ -263,12 +281,15 @@ func (f *fakeAPI) ContainerExecAttach(
 		f.mu.Unlock()
 		return types.HijackedResponse{Conn: c1, Reader: bufio.NewReader(bytes.NewReader(frame("", stderr)))}, nil
 	}
-	if execID == "oom-probe-id" {
+	if execID == "oom-probe-id" || execID == "pressure-id" {
 		c1, c2 := net.Pipe()
 		_ = c2.Close()
 		f.mu.Lock()
 		f.pipeEnds = append(f.pipeEnds, c1)
 		out := f.cgroupMemory
+		if execID == "pressure-id" {
+			out = f.pressure
+		}
 		f.mu.Unlock()
 		return types.HijackedResponse{Conn: c1, Reader: bufio.NewReader(bytes.NewReader(frame(out, "")))}, nil
 	}
@@ -302,6 +323,12 @@ func (f *fakeAPI) ContainerExecInspect(_ context.Context, execID string) (contai
 	if execID == "oom-probe-id" {
 		// cat exits 1 for the cgroup version the host does not have.
 		return container.ExecInspect{ExitCode: 1}, nil
+	}
+	if execID == "pressure-id" {
+		if f.pressure == "" {
+			return container.ExecInspect{ExitCode: 1}, nil
+		}
+		return container.ExecInspect{}, nil
 	}
 	if execID == "ready-exec-id" {
 		if f.readyFailed {

@@ -124,6 +124,15 @@ produce failures that look like code bugs.
 `queued`, `latem logs` says for which run, and they start in the order they were
 sent, however long the wait (A133).
 
+### M1.7 — What a simulator test uses
+
+1. On a Mac with no simulator running, run a job whose step boots a simulator,
+   and compare `latem result` with Activity Monitor meanwhile.
+2. Boot a simulator by hand, and run it again.
+
+**Expected:** the first counts 1 simulator, with its memory. The second says that
+one ran before the job did and is not counted, and counts the job's own (A134).
+
 ---
 
 ## M2. Tart VM lifecycle

@@ -19,6 +19,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/source"
 	"github.com/Abyssinia-Labs/latem/internal/store"
 	"github.com/Abyssinia-Labs/latem/internal/system"
+	"github.com/Abyssinia-Labs/latem/internal/usage"
 	"github.com/Abyssinia-Labs/latem/internal/workflow"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
@@ -113,6 +114,9 @@ type execution struct {
 	// job's temporary directory, which ${{ secrets.X }} reads as (A88).
 	secretPaths map[string]string
 	env         executor.Env
+	// meter measures what the steps use, nil until they start and in an
+	// environment that can't say (A134).
+	meter *usage.Meter
 	// stepArtifacts are what upload-artifact steps collected as they ran
 	// (A49), reported with the run alongside §17's end-of-job collection.
 	stepArtifacts []protocol.ArtifactRef
@@ -393,7 +397,12 @@ func (x *execution) drive(ctx context.Context) Result {
 	if err := x.to(jobCtx, protocol.StateRunning, protocol.Update{Runner: runner.Name, Versions: x.versions, Installs: x.installs}); err != nil {
 		return x.raced(err)
 	}
-	return x.finish(ctx, x.explain(x.runSteps(jobCtx, resolved.Timeout)))
+	x.meter = x.o.measuring.Start(x.env)
+	// Ahead of the environment's own teardown, which it is read from.
+	x.onTeardown("measuring", func(context.Context) error { x.meter.Wait(); return nil })
+	out := x.runSteps(jobCtx, resolved.Timeout)
+	x.meter.Stop()
+	return x.finish(ctx, x.explain(out))
 }
 
 // acquire runs gates 6 through 11.
@@ -761,6 +770,9 @@ func (x *execution) terminateWith(ctx context.Context, out outcome, refs []proto
 
 	u := x.o.terminalUpdate(out, refs)
 	u.Tools, u.Installs = x.toolResults, x.installs
+	if x.began {
+		u.Usage = x.meter.Result()
+	}
 	if x.runner != nil {
 		u.Runner = x.runner.Name
 	}
@@ -771,7 +783,7 @@ func (x *execution) terminateWith(ctx context.Context, out outcome, refs []proto
 		return x.raced(err)
 	}
 	x.noteOutcome(out)
-	x.finishResult(out, u.ErrorMsg)
+	x.finishResult(out, u.ErrorMsg, u.Usage)
 
 	// §15: the buffers are zeroed the moment the run is terminal. The string
 	// copies in the executor's environment map cannot be zeroed — Go strings

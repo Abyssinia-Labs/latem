@@ -57,6 +57,9 @@ type runEnv struct {
 	// oomKills is the run container's oom_kill count as last read, so that
 	// a step is blamed only for kills since (LAT-39).
 	oomKills int64
+	// cpuUsed is the CPU time each of the run's containers had used when last
+	// read, the ones that are gone too (A134).
+	cpuUsed map[string]time.Duration
 }
 
 var _ executor.Env = (*runEnv)(nil)

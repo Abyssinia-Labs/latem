@@ -1149,7 +1149,7 @@ func (b *Broker) healthForPeer(h protocol.MachineHealth, version string) protoco
 
 // updateForPeer is u without what an older control plane does not know: it
 // decodes an update strictly, and would refuse the whole of it (2.13, A127;
-// 2.14, A124; 2.15, A128).
+// 2.14, A124; 2.15, A128; 2.18, A134).
 func (b *Broker) updateForPeer(u protocol.Update) protocol.Update {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1161,6 +1161,9 @@ func (b *Broker) updateForPeer(u protocol.Update) protocol.Update {
 	}
 	if !versionAtLeast(b.peerVersion, 2, 15) {
 		u.Installs = nil
+	}
+	if !versionAtLeast(b.peerVersion, 2, 18) {
+		u.Usage = nil
 	}
 	return u
 }

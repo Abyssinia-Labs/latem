@@ -89,6 +89,10 @@ type runEnv struct {
 	active   map[*stepProc]struct{} // steps in flight
 	closed   bool
 	removed  bool
+
+	// procs follows the run's processes, to measure them (A134). Nil on a
+	// system where they can't be.
+	procs *tracker
 }
 
 var _ executor.Env = (*runEnv)(nil)
@@ -399,6 +403,8 @@ func (e *runEnv) run(
 	// process group that a crash would leak, which is the state every step was
 	// in before this record existed.
 	_ = group.note(processGroupOf(cmd))
+	e.procs.started(processGroupOf(cmd))
+	defer e.procs.ended(cmd) // every way out of here has waited for it
 
 	p := &stepProc{cmd: cmd, grace: e.grace, done: make(chan struct{})}
 	go p.reap()

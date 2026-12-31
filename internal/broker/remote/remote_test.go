@@ -818,3 +818,25 @@ func TestVersions_OnlyToAControlPlaneThatSays213(t *testing.T) {
 		t.Error("stripping for an old control plane wrote the caller's update")
 	}
 }
+
+// A134: what a job used goes to a control plane that says 2.18, and an older
+// one gets the run's end without it.
+func TestUsage_OnlyToAControlPlaneThatSays218(t *testing.T) {
+	update := protocol.Update{State: protocol.StateSucceeded, Runner: "mac",
+		Usage: &protocol.ResourceUsage{Method: protocol.UsageContainer, MeasuredMs: 13000, Samples: 25}}
+	for version, want := range map[string]bool{"2.17": false, "2.18": true, "3.0": true} {
+		h := newHarness(t, nil)
+		h.CP.SetHello(&helloFrame{Version: version})
+		h.CP.Partition()
+		h.CP.Await(t, "the partition", func() bool { return !h.Connected() })
+		h.CP.Heal()
+		h.AwaitConnected(t)
+		h.CP.Await(t, "the hello", func() bool { return h.SpeaksRequires() })
+		if got := h.updateForPeer(update); (got.Usage != nil) != want || got.Runner != "mac" {
+			t.Errorf("hello %q: sent %+v", version, got)
+		}
+	}
+	if update.Usage == nil {
+		t.Error("stripping for an old control plane wrote the caller's update")
+	}
+}

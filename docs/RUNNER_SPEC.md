@@ -145,6 +145,7 @@ latem/
 │   ├── config/                 # config.toml
 │   ├── store/                  # sqlite; migrations embedded
 │   ├── metrics/                # loopback-only expvar handler (§20)
+│   ├── usage/                  # the CPU and memory a job uses (A134)
 │   ├── system/                 # platform detection, service install
 │   └── tools/                  # the tools latem installs by name (A125)
 ├── pkg/protocol/               # wire types shared with the control plane
@@ -450,6 +451,7 @@ type Update struct {
     StartedAt  *time.Time    `json:"started_at,omitempty"`
     FinishedAt *time.Time    `json:"finished_at,omitempty"`
     Artifacts  []ArtifactRef `json:"artifacts,omitempty"`     // names+sizes, not content
+    Usage      *ResourceUsage `json:"usage,omitempty"`        // CPU and memory used (A134)
 }
 
 // Resume is the first frame after a reconnect (§7.4). Without it the agent
@@ -7157,3 +7159,80 @@ time limit, the order, a cancel, a restart, a reload, a dark runner, and the lim
 `TestTurn_…`: the place in the queue, the deadline, what is reported, the release and the secrets, both moments of a
 cancel, the group, a warm workspace and an install. `store` `TestRequeue_…` and `TestClaimNext_LeavesWhatWaits`.
 `logstream` `TestFileSink_GoesOnAfterWhatTheLogHolds`, `broker/remote` `TestSink_ARunThatWaitedHasOneStream`.
+
+### Amendment from a job size that was assumed
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A134 | §4, §7.2, §13.1, §13.3, §19, A31, A63, A92, A119, A133, PROTOCOL.md §2.2, §4.2 | **The agent measures the CPU and memory that each job uses while its steps run. The figures are in the run's result, in `latem result`, and on its terminal update to a control plane that says 2.18. They say what was read and whether other jobs ran beside it. What can't be measured well is absent. Nothing is decided by them: which jobs run, where, when and how many is as it was** | A63 takes every job for 2 CPUs and 4 GB. On one day a 24-thread desktop was 98% busy with two jobs, a simulator test on a Mac held 7.3 GB, and the median Linux job was over in 13 seconds. To size work by its real size, there has to be one |
+
+**What is measured.** From the first step to the last, so no wait for a place (A133), checkout, cache or tool is in it:
+
+- *CPU time*, and from it the average number of cores. An average hides a peak, so also the 95th percentile of the cores
+  busy in each second.
+- *Memory held*: the peak and the 95th percentile.
+- *Time waited for a CPU*, on Docker. A starved job and a light one use as little, and only one of them would use more.
+- *How far to trust it*: what was read, for how long, how often, the cores and memory there were, how many other jobs of
+  this agent ran steps meanwhile and for how long, and the simulators that were counted and left out.
+
+**1. Docker: the daemon's stats, every second.** They have the CPU time and the whole of the cgroup's `memory.stat`. Memory is
+`anon`, `shmem`, `kernel_stack`, `slab_unreclaimable` and `sock`: what the kernel can't take back. It is not `memory.peak`
+or what the daemon calls usage, which count the page cache: a job that wrote a 200 MB file held 0.4 MB, and had 207 MB
+there. Swap is in neither. A `uses: docker://` step's own container is counted beside the run's, but for what it does after the last
+look at it.
+
+`cpu.pressure` is not in those stats. One exec reads its total after the last step, from the run's container alone. In an
+image without `cat`, or on a kernel without it, the figure is absent.
+
+| Way to read a container, 200 to 400 times on Colima | The answer takes | CPU in Docker's VM | |
+|---|---|---|---|
+| The daemon's stats, one-shot | 1.1 ms | 1.5 ms | Taken. Any image, and no process in the job's container |
+| An exec of `cat`, as LAT-39's probe | 21 ms | 24 ms | Part of it is the job's own CPU. Needs `cat` |
+| The cgroup's files, from the host | - | - | Not on a Mac, where they are in Docker's VM. A second way to keep right, for 1.5 ms |
+
+**2. Native macOS: the steps' processes and the simulators that booted meanwhile.** No simulator is below the step that
+asked for it: launchd starts each one's `launchd_sim`. Of the 7.3 GB of that simulator test, 7.1 were two simulators. So
+the agent counts the processes below each step, and below each `launchd_sim` that started since the run began. One that
+was up before is left out, because it can be the owner's, and the figures say that it was. A process stays the run's when what started it
+has ended, as a daemon's does. Memory is the physical footprint, which is Activity Monitor's figure. CPU time is right
+however rarely it looks: a process that ends adds its own to the parent that waits for it, and a step's shell reports
+the sum. One look at a Mac with 1,000 processes takes 0.6 ms, by the system call that libproc makes, without cgo.
+
+What this does not see: what a service that ran before the job did for it, such as a Gradle daemon an earlier job left or
+a simulator that was up; a container that a step started through Docker; a process that let go of its parent
+within one second of its start. It takes a simulator that somebody at the Mac boots during a job for the job's.
+
+*The whole machine against a baseline* was the other choice, and is not measured. A Mac runner can be its owner's desk.
+What they open during a build would be the build's, and what they close would be taken off it, and no field could say so.
+
+**3. Native Linux: CPU, and no memory.** The same way of following processes, by `/proc`. What processes share after a
+fork is counted in full in each, so a sum can be many times what is held. The figure that divides it, `Pss`, holds up each
+process while it is worked out. Nor is there a wait for a CPU: the agent's cgroup is every job's and its own. Tart has no
+executor yet.
+
+**4. Short jobs.** A job is looked at every 250 ms for its first five seconds. Each look counts for the time it stands for, so
+these don't outweigh the later ones. With fewer than three looks, about half a second, there is CPU time and no more: one look at a job
+that is over finds nothing held.
+
+**5. It is never the job's trouble.** The looks are taken beside the steps, by a goroutine of their own. An error gives no
+figure, and after five in a row it stops asking. The last look and the exec are taken while artifacts are collected,
+and the run's end waits for them for 2 seconds at most.
+
+In real runs beside the same agent without this, on a Mac: a job of one empty step took 0.92 seconds with either (the
+median of eight). Over a minute's job on Docker the agent used 0.03 seconds more CPU, and the daemon about 0.1 for its
+answers: 0.2% of one core together. A whole 40-second native job on a Mac cost the agent 0.12 seconds, all it does for a run included.
+
+**6. What leaves the machine.** Numbers, and one of two words for what was read. No process, command line or path. The
+rest of the result stays on the machine, as A92 has it.
+
+| Case | What there is |
+|---|---|
+| A run sent back to the queue (A133), rejected, skipped, or stopped before its first step; a run that installs tools (A124) | Nothing |
+| Failed, timed out or cancelled | What it used until then. Its state says that it is a part |
+| The agent died, and the end is told after a restart (A119) | Nothing, as with `versions` (A127) |
+| The run's container was killed with a step that did not stop (A45) | What was read before |
+
+**What was not done.** *A figure for each step.* The question is how large a job is. *Changing A63's sizes.* That is a
+decision of its own, on data that this collects. *Keeping every look.* A six-hour job has 21,600 of them, and
+a control plane would have to store them to say little more.
+
