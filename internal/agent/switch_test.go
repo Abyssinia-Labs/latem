@@ -12,6 +12,9 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/config"
 )
 
+// settle is long enough for an agent that is going to move to have done so.
+const settle = time.Second
+
 // switchFixture is a ready agent whose binary on disk reports `to`, and whose
 // re-exec is recorded rather than performed.
 type switchFixture struct {
@@ -117,7 +120,7 @@ func TestSwitch_TheSameVersionIsCurrent(t *testing.T) {
 	if sw := f.answer(t); sw.State != SwitchCurrent || sw.To != "v0.3.0" {
 		t.Errorf("answer = %+v, want current", sw)
 	}
-	time.Sleep(claimSettle + 200*time.Millisecond)
+	time.Sleep(settle + 200*time.Millisecond)
 	f.expectNoExec(t)
 	if f.a.paused.Load() {
 		t.Error("an agent with nothing to move onto stopped claiming")
@@ -142,7 +145,7 @@ func TestSwitch_RestartsInPlaceForWhatAReloadDeferred(t *testing.T) {
 
 	// Nothing deferred: the same version is current, as before.
 	ta.Switch(context.Background())
-	time.Sleep(claimSettle + 200*time.Millisecond)
+	time.Sleep(settle + 200*time.Millisecond)
 	if len(execed) != 0 {
 		t.Fatal("an agent with nothing deferred restarted")
 	}
@@ -225,7 +228,7 @@ func TestSwitch_WaitsForTheRunInFlight(t *testing.T) {
 	p := &pool{a: f.a, accepting: true, active: map[string]time.Time{}}
 
 	f.a.Switch(context.Background())
-	time.Sleep(claimSettle + 300*time.Millisecond)
+	time.Sleep(settle + 300*time.Millisecond)
 	f.expectNoExec(t)
 	if p.accepts() {
 		t.Error("the pool was still claiming while the agent waited to move")
@@ -257,7 +260,7 @@ func TestSwitch_PastTheGraceItTakesWorkAndMovesWhenIdle(t *testing.T) {
 	p := &pool{a: f.a, accepting: true, active: map[string]time.Time{}}
 
 	f.a.Switch(context.Background())
-	time.Sleep(claimSettle + time.Second)
+	time.Sleep(settle + time.Second)
 	f.expectNoExec(t)
 	if !p.accepts() {
 		t.Error("the agent was still refusing work after shutdown_grace")

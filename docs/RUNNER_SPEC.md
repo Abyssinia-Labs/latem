@@ -304,7 +304,7 @@ latem agent
   └─ 9. block until SIGINT/SIGTERM → graceful shutdown
 ```
 
-**Graceful shutdown.** Stop accepting new runs, mark the machine `draining`, allow in-flight runs to finish up to `shutdown_grace` (default 30m, since an iOS build is long), then send the run's process group SIGTERM, wait 30s, SIGKILL. Always tear down containers and VMs, even on the kill path — leaked Tart VMs consume disk fast. Release the lock last.
+**Graceful shutdown.** Stop accepting new runs, send a run that was claimed and has not had its turn (gate 16) back to the queue (A135), mark the machine `draining`, allow in-flight runs to finish up to `shutdown_grace` (default 30m, since an iOS build is long), then send the run's process group SIGTERM, wait 30s, SIGKILL. Always tear down containers and VMs, even on the kill path — leaked Tart VMs consume disk fast. Release the lock last.
 
 **Crash recovery.** Step 5 is not optional. On startup, list containers with label `latem.run-id`, list Tart VMs matching `latem-run-*`, list workspaces under `~/.latem/work/`, and delete anything whose run id is not in a non-terminal state in sqlite. Because §12's workspaces are standalone clones, deleting one is a plain `rm -rf` with no administrative state left behind in the mirror.
 
@@ -1491,7 +1491,7 @@ The five things that turn that sentence into something implementable, each recor
 2. **A downgrade is refused.** An update must be strictly newer than the running binary, compared as `vMAJOR.MINOR.PATCH` with semver's prerelease ordering. Without this, replaying an old and perfectly genuine release is an attack.
 3. **A relabelled release is refused** — v0.1.0's real signed manifest, republished under a tag claiming v0.9.0 — because the asset name is derived from the claimed version and looked up *inside* the signed manifest. `latem_0.9.0_darwin_arm64.tar.gz` is not a line anyone but the signer can produce. The version is bound by signed content rather than by the feed's word for it.
 4. **The downloaded binary is asked what it is** before it replaces anything. The signature proves who built it; it says nothing about whether the release was assembled correctly. An archive built from the wrong tag, or published under the wrong platform's name, is signed exactly as faithfully as a correct one.
-5. **"No run active" is arranged, not observed.** Checking that nothing is in flight and then re-execing is a race with a worker about to claim, and losing it orphans a build — which §6's reconciliation then correctly marks `interrupted` and reaps. So the agent *stops claiming first*, then waits for idle, with two constraints: the pause must be reversible (`draining` is a one-way latch whose only caller is shutdown, and a machine that failed to download an update must go back to work), and the wait must be bounded. Ten minutes: this is capacity given up for an update rather than for a shutdown, and an update that does not happen today happens tomorrow.
+5. **"No run active" is arranged, not observed.** Checking that nothing is in flight and then re-execing is a race with a worker about to claim, and losing it orphans a build — which §6's reconciliation then correctly marks `interrupted` and reaps. So the agent *stops claiming first*, in one step with any claim under way (A135), then waits for idle, with two constraints: the pause must be reversible (`draining` is a one-way latch whose only caller is shutdown, and a machine that failed to download an update must go back to work), and the wait must be bounded. Ten minutes: this is capacity given up for an update rather than for a shutdown, and an update that does not happen today happens tomorrow.
 
 **A build that trusts no signing key refuses `auto_update = true` at load.** The signing key is embedded at build time, so this is a property of the binary rather than of the machine: a `go build` from a tree whose `internal/selfupdate/trusted.pub` is still the placeholder can verify nothing, and would check a feed daily and decline every release into a log nobody reads. That is the same decision A27 made about an approval that recorded nothing and A38 made about a documented `~` no executor expanded — **a control that reads as a control and does nothing is worse than an absent one**, because it stops the operator looking. The refusal is narrow: it is keyed on the key, not on the calendar, so a release binary accepts the value and a hand-built one does not.
 
@@ -7236,3 +7236,31 @@ rest of the result stays on the machine, as A92 has it.
 decision of its own, on data that this collects. *Keeping every look.* A six-hour job has 21,600 of them, and
 a control plane would have to store them to say little more.
 
+### Amendment from a build that a stopping agent began
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A135 | §6, §20 item 5, A56, A133 | **An agent that drains or pauses takes nothing on from that moment. No claim is under way once it has begun to, and a run that was claimed and has not had its turn goes back to the queue, in its place** | A test of A133 failed on a busy Mac: a run that waited began to build 77 ms after the agent had begun to drain |
+
+**What was wrong.** A worker asked whether the pool takes work, and then claimed. An agent that began to stop between the
+two claimed all the same. The claim looks at which runners have room (A133), so on a Mac with one macOS place it took the
+place that the last run in flight gave back, and `shutdown_grace` could then cut that build short. A run that was claimed
+before, and was still being fetched and checked out, did the same without any race.
+
+It mattered more for a pause. The daily self-update measured idleness right after it had stopped the claims. A claim
+under way was not active yet, so the agent could replace its own process with a run in hand, which §6 then calls
+`interrupted`. SIGUSR2 and Homebrew's move waited a second for it, which was a guess at how long a claim takes.
+
+**What it does.** Draining and pausing are set under the lock that a claim holds from its look at the runners until its run is
+active. The claim asks under that lock too. After it, a claimed run counts as in flight, and nothing is
+claimed. Gate 16 gives no turn while the agent drains or pauses, also not to a run whose place was kept from the claim on. Such
+a run has used no release, read no secret and begun nothing, so it goes back as A133 has it, and its log says that latem
+is stopping or about to restart. After a pause that ends without a restart it is claimed again, first. The second of
+waiting is gone.
+
+A run that has had its turn is in flight. A shutdown gives it `shutdown_grace`, and a pause waits for it, as before.
+
+**The tests that hold it up.** `agent` `TestAWorkerThatWasAboutToClaimLeavesTheRun`,
+`TestARunWithoutItsTurnGoesBackWhenTheAgentStops` and `TestARunThatHadItsTurnIsFinishedByAnAgentThatStops`, which take a
+worker's steps one by one, `TestSelfUpdate_WaitsForAClaimUnderWay`, and
+`TestARunThatWaitsForItsRunnerOutlivesTheAgent`, which found it.

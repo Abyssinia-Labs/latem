@@ -39,11 +39,6 @@ import (
 // moment.
 var switchRetry = 30 * time.Second
 
-// claimSettle is how long a pause is given before idleness is measured. A
-// worker that passed the pool's accepts() just before the pause is between
-// claiming a run and recording it as active, and this is the width of that.
-const claimSettle = time.Second
-
 // Switch states, as [SwitchState.State] reports them.
 const (
 	// SwitchCurrent: the binary at the agent's path is the one it runs.
@@ -177,10 +172,8 @@ func (a *Agent) switchWhenIdle(ctx context.Context, target, to string, restart b
 // re-execs or resumes.
 func (a *Agent) quiesce(ctx context.Context, bound time.Duration, to string) bool {
 	a.pauseClaims()
-	select {
-	case <-ctx.Done():
+	if ctx.Err() != nil {
 		return false
-	case <-time.After(claimSettle):
 	}
 	if n := a.activeRuns(); n > 0 {
 		a.answerSwitch(SwitchWaiting, to, n, nil)

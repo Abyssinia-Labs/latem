@@ -212,10 +212,20 @@ func (s *slots) full() []string {
 // needs one. Runs that wait for the runner and came first go first. A freed
 // place is theirs from the moment they are claimed, and this closes the moment
 // before that.
+//
+// An agent that is stopping, or about to become another program, gives none.
+// The run has begun nothing, so it is the next agent's, in the place it had.
+// That is so too when its place was kept for it from the claim on (A135).
 func (a *Agent) Take(ctx context.Context, r store.Run, runner string) (why string, ok bool) {
 	a.claiming.Lock()
 	defer a.claiming.Unlock()
 
+	switch {
+	case a.draining.Load():
+		return "latem is stopping on this machine", false
+	case a.paused.Load():
+		return "latem is about to restart on this machine", false
+	}
 	ahead, err := a.db.Ahead(ctx, r, runner, a.leftAlone())
 	if err != nil {
 		a.log.Warn("reading who waits for a runner; this run goes first", "run_id", r.ID, "runner", runner, "err", err)

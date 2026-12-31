@@ -236,6 +236,32 @@ func TestSelfUpdate_StopsClaimingWhileItWaits(t *testing.T) {
 	}
 }
 
+// A claim that is under way as the update pauses the pool is a run in flight a
+// moment later. The update waits for it like for any other: without that it
+// finds the machine idle and replaces the process that has just claimed.
+func TestSelfUpdate_WaitsForAClaimUnderWay(t *testing.T) {
+	f := newUpdateFixture(t, true)
+	f.a.claiming.Lock() // as claimOne has it, from its look to the run being active
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.a.updateOnce(context.Background(), f.src, f.target)
+	}()
+	select {
+	case <-done:
+	case <-time.After(300 * time.Millisecond):
+	}
+	f.a.noteActive("r_claimed", "app")
+	f.a.claiming.Unlock()
+	<-done
+	if len(f.execed) != 0 {
+		t.Error("the agent became another program with a run in flight")
+	}
+	if got := f.installed(t); got != "the old binary" {
+		t.Errorf("on disk is %q", got)
+	}
+}
+
 func TestSelfUpdate_NothingToDo(t *testing.T) {
 	// The ordinary daily answer. It must not pause the machine, and must not
 	// download anything.

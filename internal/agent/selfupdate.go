@@ -189,7 +189,7 @@ func (a *Agent) releases() (releaseSource, error) {
 }
 
 // pauseClaims stops the pool taking new work, reversibly.
-func (a *Agent) pauseClaims() { a.paused.Store(true) }
+func (a *Agent) pauseClaims() { a.hold(&a.paused) }
 
 // resumeClaims lets it take work again, and rings the doorbell: a run that
 // arrived during the pause was not claimed, and without the nudge it waits

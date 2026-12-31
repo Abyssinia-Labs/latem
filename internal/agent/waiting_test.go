@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -415,4 +418,112 @@ func TestAFreedPlaceIsTakenAtOnce(t *testing.T) {
 	m.waits(t, "macos", "r_second", "r_third")
 	close(m.mac.until)
 	m.succeeds(t, "r_first", "r_second", "r_third")
+}
+
+// byHand is a started agent whose pool has no workers, so that a test takes
+// their steps itself and decides what comes between two of them.
+func (m *machine) byHand(t *testing.T) {
+	t.Helper()
+	close(m.mac.until)
+	if err := m.Agent.start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.stop(context.Background()) })
+	m.startPool(t.Context())
+}
+
+func newMachineByHand(t *testing.T) *machine {
+	t.Helper()
+	m := newMachine(t, func(o *Options) { o.Once = true }) // no workers
+	m.byHand(t)
+	return m
+}
+
+// held is what stops an agent from taking work on.
+var held = map[string]func(*machine){
+	"draining": func(m *machine) { m.beginDrain() },
+	"a pause":  func(m *machine) { m.pauseClaims() },
+}
+
+// A worker looks whether it may claim, and then claims. An agent that begins to
+// stop between the two is an agent that has stopped.
+func TestAWorkerThatWasAboutToClaimLeavesTheRun(t *testing.T) {
+	for name, hold := range held {
+		t.Run(name, func(t *testing.T) {
+			m := newMachineByHand(t)
+			m.queue(t, "apple", "r_next")
+			if !m.pool.accepts() {
+				t.Fatal("control: the pool takes no work")
+			}
+			hold(m)
+			if r, err := m.claimOne(t.Context()); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("claimed %q, %v", r.ID, err)
+			}
+			if r := m.get(t, "r_next"); r.State != protocol.StateQueued {
+				t.Errorf("it is %s", r.State)
+			}
+		})
+	}
+}
+
+// A run that was claimed before, and has not had its turn, has not begun. It is
+// left for the agent that comes next, in the place it had, also when its runner
+// was kept for it from the claim on.
+func TestARunWithoutItsTurnGoesBackWhenTheAgentStops(t *testing.T) {
+	for name, hold := range held {
+		for _, job := range []string{"apple", "warm", "signed"} {
+			t.Run(name+"/"+job, func(t *testing.T) {
+				m := newMachineByHand(t)
+				m.queue(t, job, "r_first")
+				m.queue(t, "apple", "r_second")
+				if err := m.db.SetRunner(t.Context(), "r_first", "macos"); err != nil { // it waited before
+					t.Fatal(err)
+				}
+				r, err := m.claimOne(t.Context())
+				if err != nil || r.ID != "r_first" {
+					t.Fatalf("claimed %q, %v", r.ID, err)
+				}
+				hold(m)
+				m.pool.execute(t.Context(), r)
+
+				if got := m.mac.order(); len(got) != 0 {
+					t.Errorf("an agent that stops began %q", got)
+				}
+				if got := m.get(t, "r_first"); got.State != protocol.StateQueued {
+					t.Fatalf("it is %s (%s)", got.State, got.ErrorMsg)
+				}
+				if on := m.slots.holders("macos"); len(on) != 0 {
+					t.Errorf("%q still has the runner", on)
+				}
+				if log := m.log(t, "r_first"); !strings.Contains(log, "waiting in the queue") {
+					t.Errorf("its log does not say that it waits:\n%s", log)
+				}
+
+				// Whoever takes work next has it first.
+				m.draining.Store(false)
+				m.resumeClaims()
+				if r, err = m.claimOne(t.Context()); err != nil || r.ID != "r_first" {
+					t.Fatalf("next is %q, %v", r.ID, err)
+				}
+				m.pool.execute(t.Context(), r)
+				m.succeeds(t, "r_first")
+			})
+		}
+	}
+}
+
+// A run that has begun is not one of those: shutdown_grace is for it.
+func TestARunThatHadItsTurnIsFinishedByAnAgentThatStops(t *testing.T) {
+	m := newMachineByHand(t)
+	m.queue(t, "apple", "r_first")
+	r, err := m.claimOne(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mac.emit = func(io.Writer) { m.beginDrain() }
+	m.pool.execute(t.Context(), r)
+	m.succeeds(t, "r_first")
+	if !m.Draining() {
+		t.Error("control: it did not begin to stop during the run")
+	}
 }
