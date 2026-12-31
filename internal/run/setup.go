@@ -17,8 +17,6 @@ type SetupRuns struct {
 	// Install installs the tools, and is the only thing here that starts a
 	// process.
 	Install install.Func
-	// Slot takes the run's turn on its runner. The pool gives it back.
-	Slot func(ctx context.Context, runner, runID string) error
 	// Allowed is asked before each tool, and Start before each install, which
 	// it counts.
 	Allowed func(ctx context.Context) error
@@ -58,8 +56,11 @@ func (x *execution) driveSetup(ctx context.Context) Result {
 	case x.runner == nil:
 		return x.endSetup(ctx, outcome{state: protocol.StateFailed, code: protocol.ErrInstall, msg: "the runner " + x.run.Runner + " is not running here"})
 	}
-	if err := s.Slot(ctx, x.runner.Name, x.run.ID); err != nil {
-		return x.endSetup(ctx, fail(err, protocol.ErrExecutor))
+	// The claim took its place already, unless this run came another way.
+	defer x.teardown(ctx)
+	if err := x.takeSlot(ctx, x.runner); err != nil {
+		w, _ := waits(err)
+		return x.sendBack(ctx, w)
 	}
 	if err := x.to(ctx, protocol.StateRunning, protocol.Update{Runner: x.runner.Name}); err != nil {
 		return x.raced(err)

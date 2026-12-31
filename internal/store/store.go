@@ -108,6 +108,12 @@ type Run struct {
 	// GitHub is the repository that a run which began was started for (A132),
 	// by its name on GitHub in lower case. Empty is not known.
 	GitHub string
+
+	// Priority and QueuedAt are the place in the queue that a run was claimed
+	// from. [DB.ClaimNext] fills them, and nothing else does: they are what
+	// [DB.Requeue] puts it back at (A133).
+	Priority int
+	QueuedAt time.Time
 }
 
 // WorkflowRunOf is the part of a run request [WorkflowRun] keeps, or nil for
@@ -266,15 +272,20 @@ type Store interface {
 	// whole contract: this is a conditional UPDATE relying on sqlite's write
 	// serialization, not a read followed by a write.
 	//
-	// "Claimable" means unpinned, or pinned to one of the given runner names.
-	// It deliberately does NOT mean "whose job can run on these runners",
-	// which is what draft 02's comment claimed and which is unanswerable here:
-	// a job's runs_on lives in jobs.yaml at the resolved commit, and INV-5
-	// says that file is not read until after checkout — which happens after
-	// the claim. Label matching is gate 13, in internal/registry, and a run
-	// that fails it is rejected with E_NO_RUNNER having already been claimed
-	// (amendment A12).
-	ClaimNext(ctx context.Context, runners []string) (Run, error)
+	// It deliberately does NOT take only runs "whose job can run on these
+	// runners", which is what draft 02's comment claimed and which is
+	// unanswerable here: a job's runs_on lives in jobs.yaml at the resolved
+	// commit, and INV-5 says that file is not read until after checkout —
+	// which happens after the claim. Label matching is gate 13, in
+	// internal/registry, and a run that fails it is rejected with E_NO_RUNNER
+	// having already been claimed (amendment A12). except is the runs that a
+	// caller knows to be waiting for something, and that are left (A133).
+	ClaimNext(ctx context.Context, except []string) (Run, error)
+
+	// Requeue puts a claimed run that has begun nothing back at the place in
+	// the queue it was claimed from, to wait for u.Runner, or for none in
+	// particular (A133).
+	Requeue(ctx context.Context, r Run, u protocol.Update) error
 
 	// Claim atomically claims one specific run, returning [ErrNotClaimable] if
 	// it has already left the queue.
@@ -461,6 +472,10 @@ func (NotImplemented) Enqueue(context.Context, string, int) error { return unsup
 
 func (NotImplemented) ClaimNext(context.Context, []string) (Run, error) {
 	return Run{}, unsupported("ClaimNext")
+}
+
+func (NotImplemented) Requeue(context.Context, Run, protocol.Update) error {
+	return unsupported("Requeue")
 }
 
 func (NotImplemented) Claim(context.Context, string) error { return unsupported("Claim") }

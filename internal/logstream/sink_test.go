@@ -3,6 +3,7 @@ package logstream
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +49,36 @@ func TestFileSink(t *testing.T) {
 	body, _ = os.ReadFile(filepath.Join(dir, "run_1.log"))
 	if string(body) != "one\ntwo\nthree\n" {
 		t.Errorf("after close: %q", body)
+	}
+}
+
+// A run that waited in the queue writes its log in two goes (A133).
+func TestFileSink_GoesOnAfterWhatTheLogHolds(t *testing.T) {
+	dir := t.TempDir()
+	var seq []uint64
+	for i, lines := range [][]string{{"looked, and has to wait", ""}, {"starts"}} {
+		s, err := NewFileSink(dir, "run_1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := uint64(2 * i); s.Before() != want {
+			t.Errorf("opened with %d lines, want %d", s.Before(), want)
+		}
+		e := NewEmitter("run_1", NewRedactor(), s)
+		e.ContinueFrom(s.Before())
+		for _, l := range lines {
+			seq = append(seq, e.Emit(protocol.StreamStdout, l).Seq)
+		}
+		if err := e.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !slices.Equal(seq, []uint64{1, 2, 3}) {
+		t.Errorf("the lines are numbered %v", seq)
+	}
+	body, err := os.ReadFile(filepath.Join(dir, "run_1.log"))
+	if want := "looked, and has to wait\n\nstarts\n"; err != nil || string(body) != want {
+		t.Errorf("the log is %q, %v", body, err)
 	}
 }
 

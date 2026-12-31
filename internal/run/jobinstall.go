@@ -361,18 +361,6 @@ func (x *execution) installTools(ctx context.Context) (time.Duration, error) {
 	if len(try) == 0 {
 		return x.o.now().Sub(start), nil
 	}
-	// An install is the job's own work: it has its place on the runner from
-	// here on, as a setup does, and the environment it prepares later keeps it.
-	if err := x.o.setups.Slot(ctx, x.runner.Name, x.run.ID); err != nil {
-		no := &notInstalled{protocol.InstallBusy, err.Error()}
-		if ctx.Err() != nil {
-			no = &notInstalled{protocol.InstallCancelled, "the job was cancelled"}
-		}
-		for _, w := range try {
-			x.left(w, protocol.JobInstall{Name: w.choice.Name(), Result: protocol.ToolNotTried}, no)
-		}
-		return x.o.now().Sub(start), nil
-	}
 	err := x.installNow(ctx, try)
 	return x.o.now().Sub(start), err
 }

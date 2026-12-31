@@ -89,7 +89,7 @@ func (o *Orchestrator) Admit(ctx context.Context, req protocol.RunRequest, prior
 		ExpiresAt:  r.ExpiresAt,
 	})
 	if r.State.IsTerminal() {
-		o.reporter.forget(r.ID)
+		o.forget(r.ID)
 	}
 	return r, nil
 }

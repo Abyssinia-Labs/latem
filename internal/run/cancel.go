@@ -26,9 +26,12 @@ type handle struct {
 	mu        sync.Mutex
 	phase     protocol.RunState
 	requested bool
-	reason    string
-	actor     string
-	ring      *logstream.RingSink
+	// left is set once the run is on its way back to the queue: what stops it
+	// from then on is its row, not this.
+	left   bool
+	reason string
+	actor  string
+	ring   *logstream.RingSink
 }
 
 // setPhase records which §11 state the run is in, because the effect of a
@@ -48,7 +51,7 @@ func (h *handle) setPhase(s protocol.RunState) {
 // it would throw away exactly what the person who pressed Stop wants to read.
 func (h *handle) request(reason, actor string) bool {
 	h.mu.Lock()
-	if h.phase == protocol.StateCollecting {
+	if h.left || h.phase == protocol.StateCollecting {
 		h.mu.Unlock()
 		return false
 	}
@@ -70,6 +73,24 @@ func (h *handle) cancelled() (bool, string, string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.requested, h.reason, h.actor
+}
+
+// leave has the run go back to the queue, or reports that a cancel came first.
+// They are one step for the reason enterCollecting's are: a cancel is either
+// seen here or finds the run's row, and is never left with a handle that
+// nobody reads.
+func (h *handle) leave() (cancelled bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.left = !h.requested
+	return h.requested
+}
+
+// gone reports whether the run has gone back to the queue.
+func (h *handle) gone() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.left
 }
 
 // enterCollecting closes the door on cancellation and reports what got through.
@@ -117,7 +138,9 @@ func (o *Orchestrator) begin(ctx context.Context, runID string) (context.Context
 // caller so that a return path which forgot to cancel cannot leak it.
 func (o *Orchestrator) end(h *handle) {
 	o.mu.Lock()
-	delete(o.live, h.runID)
+	if o.live[h.runID] == h { // not a later attempt's
+		delete(o.live, h.runID)
+	}
 	o.mu.Unlock()
 	h.cancel(context.Canceled)
 }
@@ -134,8 +157,8 @@ func (o *Orchestrator) end(h *handle) {
 //   - The run is executing here. Its context is cancelled, which propagates to
 //     the executor; the executing goroutine drives it through collecting to
 //     cancelled. A cancel arriving during collecting is ignored.
-//   - The run is waiting or claimed and nothing has executed. It moves to
-//     cancelled directly, here.
+//   - The run is waiting, claimed, or on its way back to the queue (A133), and
+//     nothing has executed. It moves to cancelled directly, here.
 //   - Anything else — unknown id, terminal state, malformed id — is a no-op.
 //
 // Reason crossed the trust boundary as free text. It is redacted and bounded
@@ -155,7 +178,9 @@ func (o *Orchestrator) Cancel(ctx context.Context, req protocol.CancelRequest) e
 
 	if h != nil {
 		h.request(req.Reason, req.Actor)
-		return nil
+		if !h.gone() {
+			return nil
+		}
 	}
 
 	r, err := o.store.Get(ctx, req.ID)
@@ -185,7 +210,7 @@ func (o *Orchestrator) Cancel(ctx context.Context, req protocol.CancelRequest) e
 		}
 		return err
 	}
-	o.reporter.forget(req.ID)
+	o.forget(req.ID)
 	return nil
 }
 

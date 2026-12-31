@@ -179,6 +179,13 @@ func (e *fakeEnv) Exec(ctx context.Context, step executor.Step, stdout, _ io.Wri
 	if e.ex.emit != nil {
 		e.ex.emit(stdout)
 	}
+	if e.ex.until != nil {
+		select {
+		case <-e.ex.until:
+		case <-ctx.Done():
+			return executor.Result{ExitCode: 143}, ctx.Err()
+		}
+	}
 	if e.ex.hold > 0 {
 		select {
 		case <-time.After(e.ex.hold):
@@ -198,6 +205,9 @@ func (e *fakeEnv) Close(context.Context) error {
 		return nil
 	}
 	e.closed = true
+	e.ex.mu.Lock()
+	e.ex.open--
+	e.ex.mu.Unlock()
 	return os.Remove(e.marker)
 }
 
@@ -225,6 +235,8 @@ type fakeExecutor struct {
 	name     string
 	hold     time.Duration
 	exitCode int
+	// until, when set, keeps every step going until it is closed.
+	until chan struct{}
 	// emit lets a test drive a step's stdout: how much, and when. It is what
 	// makes "the link partitions mid-run" mean mid-run rather than
 	// mid-scheduling. Set it before the agent starts.
@@ -236,6 +248,8 @@ type fakeExecutor struct {
 	reapErr      error
 	prepared     []string
 	reapCalls    int
+	// open is how many environments exist, and peak the most there were.
+	open, peak int
 }
 
 // Type aliases so a test can write an executor factory without importing three
@@ -282,6 +296,8 @@ func (f *fakeExecutor) Prepare(_ context.Context, spec executor.Spec) (executor.
 		return nil, err
 	}
 	f.prepared = append(f.prepared, spec.RunID)
+	f.open++
+	f.peak = max(f.peak, f.open)
 	f.mu.Unlock()
 
 	marker := f.resource(spec.RunID)
@@ -383,7 +399,6 @@ func newTestAgent(t *testing.T, cfg *config.Config, mutate func(*Options)) *test
 		PreflightInterval:   50 * time.Millisecond,
 		MaintenanceInterval: time.Hour,
 		ClaimInterval:       20 * time.Millisecond,
-		SlotWait:            2 * time.Second,
 		PreflightTimeout:    2 * time.Second,
 		TeardownGrace:       2 * time.Second,
 	}

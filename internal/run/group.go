@@ -10,9 +10,10 @@ import "sync"
 // per-runner lock would let two runners do exactly that.
 //
 // Gate 16's outcome is "queued — wait, do not fail". Nothing here blocks: a run
-// that cannot take its group returns to the queue and is claimed again later,
-// which keeps the runner slot free for work that can proceed instead of parking
-// a goroutine on a mutex for the length of somebody else's 90 minute build.
+// that cannot take its group returns to the queue and is claimed again once the
+// group is free (A133), which keeps the worker for a run that can proceed
+// instead of parking it on a mutex for the length of somebody else's 90 minute
+// build.
 type groups struct {
 	mu   sync.Mutex
 	held map[string]string // group → run id holding it

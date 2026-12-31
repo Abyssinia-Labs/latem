@@ -227,7 +227,7 @@ func (a *Agent) buildRunners() error {
 	if usable == 0 {
 		return errors.New("agent: no runner has a working executor; `latem doctor` names the fix")
 	}
-	a.slots = newSlots(a.runners, orDuration(a.opts.SlotWait, DefaultSlotWait))
+	a.slots = newSlots(a.runners, a.ring)
 	return nil
 }
 
@@ -347,6 +347,7 @@ func (a *Agent) buildOrchestrator() error {
 		Toolchains:   a.toolchains.Load,
 		IDTokens:     a.idtokens,
 		Setups:       a.setupRuns(),
+		Slots:        a,
 	})
 	if err != nil {
 		return wrapStartup("orchestrator", err)

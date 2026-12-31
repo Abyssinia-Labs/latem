@@ -296,7 +296,8 @@ latem agent
   ├─ 5. reconcile: any run left in a non-terminal state from a crash is
   │       marked `interrupted`; orphaned containers/VMs/workspaces are reaped
   │       and expired queued/awaiting_approval runs are swept (§11)
-  ├─ 6. start runner pool (one goroutine per runner, bounded by concurrency)
+  ├─ 6. start runner pool (as many workers as the runners have places; no worker waits
+  │       for a runner, A133)
   ├─ 7. connect brokers; local always, remote if configured
   ├─ 8. start heartbeat ticker
   └─ 9. block until SIGINT/SIGTERM → graceful shutdown
@@ -834,8 +835,9 @@ Two gates from draft 01 are split in two here, because each had a cheap conserva
 12. job lookup                  → E_UNKNOWN_JOB
 13. label match                 → E_NO_RUNNER       runner labels ⊇ job.runs_on
 14. input validation — typed    → E_BAD_INPUT       declared, coerced, bounded
+16. the run's turn              → queued            wait, do not fail: a place on its runner,
+                                                    and its concurrency group (A133)
 15. secret resolution           → E_MISSING_SECRET  all declared names resolve non-empty
-16. concurrency group           → queued            wait, do not fail
 17. runner disk headroom        → E_DISK            selected runner's own min_free_gb
 17a. a job's own installs       → goes on           a listed tool the commit needs and a native
                                                     runner lacks, if its owner allows it (A124)
@@ -848,6 +850,8 @@ Gates 1–5 run **before** any network or filesystem activity, so a hostile requ
 **Gates 8 and 9 run in the order shown**, which is not their numbering (amendment A27). Gate 8 is the gate that parks a run for a human, and a park has to name the commit being approved — approval is approval *of a commit* (INV-5), so parking before resolving produces a run nobody can approve. Gate 9 is a `git rev-parse` against the mirror gate 6 has already fetched: a local read, no clone, no execution, and nothing from the commit is trusted or even looked at. The numbering is left alone because the codes and the prose elsewhere refer to it.
 
 **Gate 10 checks out the SHA gate 8 admitted**, rather than resolving the ref a second time. Two resolutions are two answers, and the interval between them is exactly the interval an approval is supposed to close.
+
+**Gate 16 runs before gate 15**, which is not its numbering either (amendment A133). It asks for two things and waits for neither: the job's concurrency group, and a place on the runner gate 13 chose. A run that can't have both goes back to the queue, and comes through the gates again when they are free. So it stands before everything that is spent once or fetched for this job alone: its release is not used, no secret of its is read and nothing is installed for it until it has its turn. What gate 15 *holds* a job for (A129) is still looked at first: a job that has to be approved is not kept waiting to be told so.
 
 **Gate 4, the conservative pre-check.** The ref is not yet known to be a branch or a tag, so expand it both ways — `refs/heads/<ref>` and `refs/tags/<ref>`, plus the literal value if it is already fully qualified — and test all candidates against the policy globs. If *none* can match:
 
@@ -890,7 +894,7 @@ Both non-terminal waiting states have an exit. Draft 01's `awaiting_approval` ha
 
 | State | Terminal | Meaning |
 |---|---|---|
-| `queued` | no | Accepted, waiting for a slot or a concurrency group |
+| `queued` | no | Accepted, waiting for a place on its runner or for its concurrency group |
 | `awaiting_approval` | no | Ref outside policy (INV-5) |
 | `claimed` | no | This runner owns it; nothing has executed |
 | `preparing` | no | Fetch, checkout, registry read, cache mount, env build |
@@ -912,7 +916,8 @@ Both non-terminal waiting states have an exit. Draft 01's `awaiting_approval` ha
 - **Cancellation.** A `cancel` command (§7.1) cancels the run's context. In `queued`, `awaiting_approval`, or `claimed` the effect is immediate — nothing has executed. In `preparing` or `running` it propagates to the executor, which signals the step's process group `SIGTERM`, waits 30s, then `SIGKILL`, then proceeds to `collecting`. In `collecting` it is ignored. Cancelling an unknown or already-terminal run is a no-op that reports success, so a phone tapping Stop twice is not an error.
 - **TTL sweep.** The daily ticker and agent startup both sweep `awaiting_approval` older than `approval_ttl` and `queued` older than `queue_ttl` into `rejected`, with `E_APPROVAL_EXPIRED` and `E_QUEUE_EXPIRED`. Sweeping at startup matters because an agent that was off for a week comes back to a queue full of runs nobody wants any more.
 - **Step timeouts** fail the run with `E_STEP_TIMEOUT` and terminal state `timed_out`, distinct from the job-level `E_TIMEOUT` only by error code. Both run `collecting`.
-- **`preparing` → `queued` is legal**, and the diagram above does not draw it (amendment A14). Gate 16 sends a run whose concurrency group is occupied back to `queued` — "wait, do not fail" — and gates 6 through 18 all execute while the run is in `preparing`. A run can therefore reach `preparing`, discover its group is busy, and return to the queue. Any implementation validating transitions against the diagram alone will reject a legal one.
+- **`preparing` → `queued` is legal**, and the diagram above does not draw it (amendments A14 and A133). Gate 16 sends a run whose runner is full or whose concurrency group is occupied back to `queued` — "wait, do not fail" — and gates 6 through 18 all execute while the run is in `preparing`. Any implementation validating transitions against the diagram alone will reject a legal one.
+- **A run that goes back keeps its place in the queue and its deadline** (A133): the priority, the time it was queued and `queue_ttl` counted from then. `started_at` is cleared, and is the attempt's that builds. What it waits for is in its log once, and it is not claimed again before that is free.
 - **`preparing` → `awaiting_approval` is the only way into `awaiting_approval`** (amendments A17 and A27). Gate 8 is the only gate that parks a run, it runs during `preparing` because it needs a fetched mirror, and the edge had to be added for it (A17). Gate 4 no longer parks anything: a run parked before a commit is resolved cannot be approved (INV-5).
 - **Entering `awaiting_approval` clears `approved_at` and `approved_sha`.** A run parked a second time — because its ref moved after it was approved — must not carry the earlier approval, or the next attempt would compare a fresh commit against a pin the operator has not been shown since. The clear happens in the same statement that records the new commit, so there is no window in which the row says "approved" about a commit nobody was asked about.
 
@@ -1187,7 +1192,7 @@ Such a runner has one group, shared by every job on it. A pull request's job, or
 Two runs writing one `~/.gradle` or `~/.cargo` corrupt each other, and the resulting failures are confusing and intermittent. Required behaviour:
 
 - Runners never share a cache volume — the name embeds the runner. Nor do two groups of jobs on a Docker runner (§14.1), so a run waits only for runs of its own group. A volume's lock is a host file named for the volume.
-- Within a runner, concurrency > 1 requires per-cache `flock` on `<cache-root>/.latem-lock`, acquired during `preparing` and released at `collecting`.
+- Within a runner, concurrency > 1 requires per-cache `flock` on `<cache-root>/.latem-lock`, acquired during `preparing` and released at `collecting`. A run asks for it once it has its place on the runner (A133), so one that waits for a place holds no cache.
 - Each cache has a lock mode (A117). `exclusive`, the default, takes `LOCK_EX`: one run at a time. `shared` takes `LOCK_SH`: any number of runs mount the cache together. `shared` is for content-addressed package stores, which write each entry under a temporary name and rename it into place, so concurrent processes never see a partial entry. `~/.gradle` and `~/.cargo` rewrite shared index files in place and stay exclusive.
 - The mode is `caches[].lock` in `jobs.yaml`. For `uses: actions/cache` it is the `latem-lock` input, else `shared` when the path is a known content-addressed store (bun's install cache, npm's `_cacache`, the pnpm store, Go's module cache, pip's http cache), else `exclusive`.
 - Eviction takes `LOCK_EX`, so it waits for every run holding the cache, shared or not. Prune tries without waiting and leaves a held cache for its next pass; `latem cache rm` waits, up to the same timeout.
@@ -1264,7 +1269,7 @@ step stdout/stderr
 
 Redaction is applied **once, at the point of emission**, before sequencing and before fan-out. A new sink therefore cannot bypass it (INV-4), and a `LogFrame` that exists at all is already safe to transmit.
 
-Sequence numbers are assigned after redaction and before fan-out, so the local file, the broker, and a `-f` subscriber all agree on numbering. `LogFrame.Seq` is what makes resumption after a partition non-duplicating (§7.2).
+Sequence numbers are assigned after redaction and before fan-out, so the local file, the broker, and a `-f` subscriber all agree on numbering. `LogFrame.Seq` is what makes resumption after a partition non-duplicating (§7.2). A run that waited in the queue has one log: its next attempt writes on after the last line, and numbers on from it (A133).
 
 ### Multi-line secrets
 
@@ -1474,7 +1479,7 @@ latem version
 
 **Heartbeat** every 15s carrying `MachineHealth`. The control plane marks a machine offline after 3 missed beats (45s). Heartbeats continue while draining, with `Draining: true`.
 
-**Preflight** runs at startup, per executor, and every 5 minutes thereafter. A runner failing preflight is marked unavailable and stops accepting runs; recovery is automatic when the check passes again. Never accept a run onto a runner that cannot execute it.
+**Preflight** runs at startup, per executor, and every 5 minutes thereafter. A runner failing preflight is marked unavailable and stops accepting runs; recovery is automatic when the check passes again. Never accept a run onto a runner that cannot execute it. A run that waits in the queue for a runner that goes dark stays there until it is back (A133). A runner's `active` is the runs that have a place on it, from gate 16 until what they had there is gone.
 
 **Self-update** is opt-in and off by default (`[agent] auto_update = false`). When enabled: check a release feed daily, verify a minisign signature, download to a temp path, atomic rename, re-exec only when no run is active. Never update mid-run.
 
@@ -6653,7 +6658,7 @@ void (A132).
 | `refs/pull/…` in `release_refs` | The config does not load. Only branches and tags can be in it; a pull request has A85 |
 | A run started again | A new attempt, so the old release does not match it, and is spent. Latem Cloud holds it for a new signature |
 | The same run sent again after a lost connection | The same run id is the same run, as today. It was kept with its release, which is no secret, so an agent that restarted while it was queued still has it |
-| Back in the queue for its concurrency group | The same run id may use its own `approvalId` again. No other can |
+| Back in the queue for its concurrency group or its runner | Its release is not used yet (A133). Once it is, the same run id may use its own `approvalId` again. No other can |
 | The machine's clock is wrong | Behind by more than five minutes, or ahead by more than what is left of the hour: every release is refused, and the message has this machine's time beside the times that were signed, and says to set the clock if that is wrong. `latem doctor` compares the clock with the control plane's |
 | The agent died after the release was spent | The run is `interrupted`. Nothing starts it again. The owner looks, and signs again |
 | Pushed to since | The signed commit still builds if it is on the branch. After a force-push it is not, and the run is refused |
@@ -7091,3 +7096,64 @@ first step. `store`: the facts and the list through restarts, older runs and ren
 does not answer, and one that is gone. `broker/remote`: the frames for a 2.17 peer and for an older one, which `test/conformance` has as they are sent. `cmd/latem`
 `TestReleaseEnvironments_…`: the questions, the exits, what is named, and a file that changes during a question;
 `TestWorkflowsCheck_AJobThatNoReleaseCovers`.
+
+### Amendment from a job that failed for having waited
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A133 | §6, §10 gates 15 and 16, §11, §14.3, §16, §20, A12, A14, A124, A129, A132 | **A run whose runner is full waits in the queue, as `queued`, and not in a worker. It is never failed for that wait, its time limit does not run, and it is not claimed again before the runner has a place. Runs for one runner start in the order they came. Gate 16 asks for the place and the concurrency group together, before the release is used and the first secret is read** | On a Mac with one macOS place and two Docker ones, three macOS jobs kept a Linux job waiting beside a free Docker runner. In 30 days that machine failed 11 jobs with `E_EXECUTOR`, `waited 10m0s for a slot`, for nothing but their place in line |
+
+**What was wrong.** The pool has a worker for each place its runners have, and a worker learns which runner a run needs
+only after claiming it (A12). It then waited for that runner's place, as a worker, in `preparing`. So the runs of a busy
+runner took the workers of an idle one. After ten minutes the wait was a failure, although a native runner has one place
+and a build there takes longer than that. The minutes were part of the job's own time limit, and were shown as build time.
+
+**1. The turn.** Gate 16 takes the group and then the place, or gives back what it took. Nothing blocks. A run that can't
+have both is torn down, workspace and all, and is `queued` again. It holds nothing while it waits: no worker, group, warm
+workspace, cache or environment. So no two runs can wait for each other. With its turn it can still wait for a cache or
+for its warm workspace, which only a run on the same runner has.
+
+It is asked before the second half of gate 15. A run can come through the gates twice now, and a release is used once
+(A129), so it is used by the attempt that has its turn. A missing secret is therefore found when the turn comes, and not
+before. A warm job takes its place before it stands in line for its workspace. A run that installs tools (A124) takes its
+turn the same way.
+
+**2. Not looked at again for nothing.** The agent remembers for each run that it sent back which runner and which group it
+waits for, and the claim leaves that run while the runner is full or dark, or the group is held. So there is one fetch and
+one checkout to learn it, and one line in the log. It is remembered in memory and dropped when a config is applied: the
+labels may lead to another runner by the new one. A run that nothing is remembered of is looked at once more, which costs a checkout
+and can't be wrong. A place that is given back wakes the pool at once.
+
+**3. The order.** A run goes back with the priority and the time that it was queued with. A run that is claimed again has
+its place from the claim on, so one that arrives in the meantime comes after it. A run that is looked at for the first
+time leaves a place for each older run that is known to wait for that runner. What is known of a run is known from its
+first look: runs that are looked at in the same moment take places as they get there, so a run can be passed by as many as there are
+other workers, and once.
+
+**4. How long.** `queue_ttl`, from the time the run was first queued, and nothing else ends the wait. The sweep looks at
+start and daily, as it did. A released run ends at its signed end (A132).
+
+**5. What is seen.** The state is `queued`, the run's record names the runner, and the log says why:
+`runner "macos" runs 1 at a time, and r_… has it; waiting in the queue`. Nothing changes on the wire. A control plane is
+sent `queued` after `preparing`, as A14 has it, and `started_at` with every state after that, so the job's time is the
+time it was built. A control plane that keeps the first of each state shows the run as `queued` until it is `running`.
+
+| Case | What happens |
+|---|---|
+| Cancelled while it waits | `cancelled` at once, as any queued run. Also when the cancel comes in the moment that it goes back |
+| The agent drains, stops or crashes | The run is in the queue, on the disk. The next agent looks at it once and has it in its place |
+| Self-update waits until nothing runs (§20) | A run that waits is not running. The new latem finds it |
+| The runner goes dark | The run waits until it is back. A run that gets its turn on a dark runner fails as before |
+| The control plane is away meanwhile | The log's first part is kept, and both arrive as one, with one count |
+| The wait is longer than a token lasts | A workflow job's GitHub token is good for an hour from when it was sent. The fetch then goes by the machine's own access. A step that uses the token gets GitHub's refusal |
+
+**What was not done.** *More workers.* That moves the number of waiting runs at which it happens. *Workers per runner.*
+The runner is not known before the claim (A12), and a control plane's word for it would be one that decides what a machine
+does. *Remember the runner on the disk.* It would have to be made void with each config, and saves one checkout per run
+and restart. *A longer limit.* There is no length of a wait in line at which a job has failed.
+
+**The tests that hold it up.** `agent` `waiting_test.go`: three jobs for one runner and one for a free one, a wait past the job's own
+time limit, the order, a cancel, a restart, a reload, a dark runner, and the limits under the race detector. `run`
+`TestTurn_…`: the place in the queue, the deadline, what is reported, the release and the secrets, both moments of a
+cancel, the group, a warm workspace and an install. `store` `TestRequeue_…` and `TestClaimNext_LeavesWhatWaits`.
+`logstream` `TestFileSink_GoesOnAfterWhatTheLogHolds`, `broker/remote` `TestSink_ARunThatWaitedHasOneStream`.

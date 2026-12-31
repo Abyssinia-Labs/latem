@@ -202,7 +202,7 @@ func (o *Orchestrator) EndLateReleases(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("run: ending %s: %w", r.ID, err))
 		case ended:
 			o.reporter.enqueue(r.ID, u)
-			o.reporter.forget(r.ID)
+			o.forget(r.ID)
 		}
 	}
 	return errors.Join(errs...)

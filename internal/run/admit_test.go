@@ -39,7 +39,7 @@ func TestAdmit_QueuesAnAllowedRequest(t *testing.T) {
 	}
 
 	// Queued means claimable.
-	claimed, err := h.db.ClaimNext(t.Context(), o.RunnerNames())
+	claimed, err := h.db.ClaimNext(t.Context(), nil)
 	if err != nil || claimed.ID != "run1" {
 		t.Fatalf("ClaimNext = %+v, %v", claimed, err)
 	}

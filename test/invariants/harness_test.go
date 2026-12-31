@@ -383,7 +383,6 @@ concurrency = 1
 		PreflightInterval:   time.Hour,
 		MaintenanceInterval: time.Hour,
 		ClaimInterval:       20 * time.Millisecond,
-		SlotWait:            30 * time.Second,
 		PreflightTimeout:    10 * time.Second,
 		TeardownGrace:       10 * time.Second,
 	}

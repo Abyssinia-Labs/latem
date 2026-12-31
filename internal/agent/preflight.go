@@ -113,17 +113,14 @@ func (a *Agent) availableRunners() int {
 	return n
 }
 
-// runnerNames lists the slots for store.ClaimNext.
-//
-// Every configured runner is named, available or not, because the names are a
-// pinning filter and not a capability claim: ClaimNext takes runs that are
-// unpinned or pinned to one of these (amendment A12), and withholding an
-// unavailable runner's name would strand a run gate 16 had already pinned to
-// it rather than leaving it queued for the daemon's return.
-func (a *Agent) runnerNames() []string {
-	out := make([]string, 0, len(a.runners))
+// darkRunners lists the runners that can execute nothing now. What waits for
+// one stays in the queue until it is back (§20).
+func (a *Agent) darkRunners() []string {
+	var out []string
 	for _, r := range a.runners {
-		out = append(out, r.name)
+		if !r.usable() || !r.isAvailable() {
+			out = append(out, r.name)
+		}
 	}
 	return out
 }

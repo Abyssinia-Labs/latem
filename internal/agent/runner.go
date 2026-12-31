@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
+	"strings"
 	"sync"
-	"time"
 
 	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/executor"
+	"github.com/Abyssinia-Labs/latem/internal/run"
+	"github.com/Abyssinia-Labs/latem/internal/store"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
@@ -32,7 +35,6 @@ type runnerState struct {
 	mu        sync.Mutex
 	available bool
 	reason    string
-	active    int
 }
 
 func newRunnerState(c *config.Runner, ex executor.Executor, buildErr error) *runnerState {
@@ -91,16 +93,10 @@ func (r *runnerState) unavailableReason() string {
 	return r.reason
 }
 
-func (r *runnerState) addActive(n int) {
-	r.mu.Lock()
-	r.active += n
-	if r.active < 0 {
-		r.active = 0
-	}
-	r.mu.Unlock()
-}
-
-func (r *runnerState) info() protocol.RunnerInfo {
+// info is the runner as a heartbeat has it, with active runs on it: every run
+// with a place, whether or not its environment exists yet, since that is what
+// leaves no room for another.
+func (r *runnerState) info(active int) protocol.RunnerInfo {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return protocol.RunnerInfo{
@@ -108,7 +104,7 @@ func (r *runnerState) info() protocol.RunnerInfo {
 		Executor:    r.executor,
 		Labels:      append([]string(nil), r.labels...),
 		Concurrency: r.limit,
-		Active:      r.active,
+		Active:      active,
 		Available:   r.available,
 		Unavailable: r.reason,
 	}
@@ -120,110 +116,130 @@ func (r *runnerState) info() protocol.RunnerInfo {
 // itself.
 var ErrRunnerUnavailable = errors.New("agent: runner is unavailable")
 
-// slots enforces per-runner concurrency, and it lives here rather than in the
-// pool because of where the decision is actually made.
+// slots counts how many runs each runner has, and never lets one have more
+// than its concurrency. On a Tart runner that is no tuning parameter: two guest
+// VMs is Apple's licence ceiling (§13.2).
 //
-// A worker cannot know which runner a queued run needs. Amendment A12 says why:
-// a job's runs_on lives in jobs.yaml at the resolved commit, which is not on
-// disk until after the claim, so store.ClaimNext deliberately does not match
-// labels and gate 13 picks the runner deep inside Execute. By the time the
-// answer exists the run is already claimed and already checked out, and the
-// only remaining seam is [executor.Executor.Prepare].
-//
-// So the limit is taken there. A run whose runner is full waits — the same
-// shape as gate 18's cache lock, which also blocks during preparing under the
-// job's own wall clock — and gives up after [Options.SlotWait] rather than
-// hanging. The alternative, letting the pool run more work on a runner than
-// its concurrency allows, is not available on a Tart runner at all: two guest
-// VMs is Apple's licence ceiling, not a tuning parameter (§13.2).
+// Nothing here waits. A run that finds its runner full goes back to the queue
+// (A133), where it costs no worker, and [Agent.claimOne] leaves it there until
+// the runner has a place free. Waiting here instead, as this did until A133,
+// kept a worker from every other runner's work, and what waited was failed
+// after ten minutes.
 type slots struct {
-	wait time.Duration
+	// freed is told of each place that is given back.
+	freed func()
 
 	mu    sync.Mutex
-	free  map[string]int
+	limit map[string]int
 	held  map[string]string // run id → runner name
-	waits map[string]chan struct{}
 }
 
-func newSlots(runners []*runnerState, wait time.Duration) *slots {
-	s := &slots{
-		wait:  wait,
-		free:  make(map[string]int, len(runners)),
-		held:  map[string]string{},
-		waits: make(map[string]chan struct{}, len(runners)),
-	}
+func newSlots(runners []*runnerState, freed func()) *slots {
+	s := &slots{freed: freed, limit: make(map[string]int, len(runners)), held: map[string]string{}}
 	for _, r := range runners {
-		s.free[r.name] = r.limit
-		s.waits[r.name] = make(chan struct{}, 1)
+		s.limit[r.name] = r.limit
 	}
 	return s
 }
 
-// acquire takes a slot on runner for runID, waiting up to the configured
-// budget. It is idempotent per run: a run already holding a slot on this
-// runner takes no second one.
-func (s *slots) acquire(ctx context.Context, runner, runID string) error {
-	deadline := time.NewTimer(s.wait)
-	defer deadline.Stop()
-
-	for {
-		s.mu.Lock()
-		if s.held[runID] == runner {
-			s.mu.Unlock()
-			return nil
-		}
-		if n, ok := s.free[runner]; !ok {
-			s.mu.Unlock()
-			return fmt.Errorf("agent: no such runner %q", runner)
-		} else if n > 0 {
-			s.free[runner] = n - 1
-			s.held[runID] = runner
-			s.mu.Unlock()
-			return nil
-		}
-		ch := s.waits[runner]
+// take gives runID a place on runner, if there is one beyond the spare that
+// are left for others. A run has one place at most: the one it had on another
+// runner is given back with it.
+func (s *slots) take(runner, runID string, spare int) bool {
+	s.mu.Lock()
+	had, moved := s.held[runID]
+	if moved && had == runner {
 		s.mu.Unlock()
-
-		select {
-		case <-ch:
-			// A slot was released; loop and try to take it. Losing the race to
-			// another waiter is fine — the next release wakes this one again.
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-deadline.C:
-			return fmt.Errorf("agent: waited %s for a slot on runner %q (concurrency %d)",
-				s.wait, runner, s.capacity(runner))
-		}
+		return true
 	}
+	ok := s.limit[runner]-len(s.on(runner)) > spare
+	if ok {
+		s.held[runID] = runner
+	}
+	s.mu.Unlock()
+	if ok && moved {
+		s.freed()
+	}
+	return ok
 }
 
-// release returns the slot held by runID, if any. It is idempotent, and it is
-// called from two places on purpose: the environment's Close, which is where
-// the resource actually goes away, and the pool once Execute returns, which is
-// the only place guaranteed to run even if an executor forgets.
+// release gives back the place runID has, if any. It is idempotent, and it is
+// called from two places on purpose: the run's own teardown, once what it had
+// on the runner is gone, and the pool once Execute returns, which is the only
+// place guaranteed to run.
 func (s *slots) release(runID string) {
 	s.mu.Lock()
-	runner, ok := s.held[runID]
-	if !ok {
-		s.mu.Unlock()
-		return
-	}
+	_, ok := s.held[runID]
 	delete(s.held, runID)
-	s.free[runner]++
-	ch := s.waits[runner]
 	s.mu.Unlock()
-
-	select {
-	case ch <- struct{}{}:
-	default:
+	if ok {
+		s.freed()
 	}
 }
 
-func (s *slots) capacity(runner string) int {
+// on lists the runs with a place on runner. The caller holds mu.
+func (s *slots) on(runner string) []string {
+	var out []string
+	for id, r := range s.held {
+		if r == runner {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s *slots) holders(runner string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.free[runner]
+	return s.on(runner)
 }
+
+// full lists the runners with no place free.
+func (s *slots) full() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for name, limit := range s.limit {
+		if len(s.on(name)) >= limit {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// Take is [run.Slots]: a place on runner for a run that has just learned it
+// needs one. Runs that wait for the runner and came first go first. A freed
+// place is theirs from the moment they are claimed, and this closes the moment
+// before that.
+func (a *Agent) Take(ctx context.Context, r store.Run, runner string) (why string, ok bool) {
+	a.claiming.Lock()
+	defer a.claiming.Unlock()
+
+	ahead, err := a.db.Ahead(ctx, r, runner, a.leftAlone())
+	if err != nil {
+		a.log.Warn("reading who waits for a runner; this run goes first", "run_id", r.ID, "runner", runner, "err", err)
+	}
+	if a.slots.take(runner, r.ID, ahead) {
+		return "", true
+	}
+	limit, holders := a.slots.limit[runner], a.slots.holders(runner)
+	switch {
+	case limit == 0:
+		return fmt.Sprintf("this machine has no runner %q", runner), false
+	case len(holders) < limit:
+		return fmt.Sprintf("runner %q runs %d at a time, and a run that came first is next", runner, limit), false
+	case len(holders) == 1:
+		return fmt.Sprintf("runner %q runs %d at a time, and %s has it", runner, limit, holders[0]), false
+	default:
+		return fmt.Sprintf("runner %q runs %d at a time, and %s have it", runner, limit, strings.Join(holders, ", ")), false
+	}
+}
+
+// Free is [run.Slots].
+func (a *Agent) Free(runID string) { a.slots.release(runID) }
+
+var _ run.Slots = (*Agent)(nil)
 
 // gatedExecutor wraps a runner's executor with the two things §20 requires of
 // every runner and no executor implements for itself: never accept a run onto
@@ -269,33 +285,10 @@ func (g *gatedExecutor) Prepare(ctx context.Context, spec executor.Spec) (execut
 	if !g.state.isAvailable() {
 		return nil, fmt.Errorf("%w: %s: %s", ErrRunnerUnavailable, g.state.name, g.state.unavailableReason())
 	}
-	if err := g.slots.acquire(ctx, g.state.name, spec.RunID); err != nil {
-		return nil, err
+	// It has its place since gate 16. This is what holds the limit whatever
+	// the way here was, and it does not wait.
+	if !g.slots.take(g.state.name, spec.RunID, 0) {
+		return nil, fmt.Errorf("agent: run %s has no place on runner %q, which is full", spec.RunID, g.state.name)
 	}
-
-	env, err := g.inner.Prepare(ctx, spec)
-	if err != nil {
-		g.slots.release(spec.RunID)
-		return nil, err
-	}
-	g.state.addActive(1)
-	return &gatedEnv{Env: env, runID: spec.RunID, state: g.state, slots: g.slots}, nil
-}
-
-// gatedEnv releases the slot when the environment goes away.
-type gatedEnv struct {
-	executor.Env
-	runID string
-	state *runnerState
-	slots *slots
-	once  sync.Once
-}
-
-func (e *gatedEnv) Close(ctx context.Context) error {
-	err := e.Env.Close(ctx)
-	e.once.Do(func() {
-		e.state.addActive(-1)
-		e.slots.release(e.runID)
-	})
-	return err
+	return g.inner.Prepare(ctx, spec)
 }

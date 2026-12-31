@@ -65,6 +65,10 @@ type execution struct {
 	refNormalized string
 	sha           string
 	runner        *Runner
+	// hasSlot is whether the run has a place on it, and decidedBy the config
+	// it was chosen under (A133).
+	hasSlot   bool
+	decidedBy *config.Config
 	// releaseRef is whether refNormalized is in release_refs, as gate 8 found
 	// it, release what the owner signed for this very run, or nil, and
 	// releaseSpent whether that is written down as used (A129). releaseReads
@@ -152,7 +156,7 @@ type teardownStep struct {
 // that refused the first transition. Everything a build can do to itself,
 // including failing, timing out and being cancelled, comes back as a [Result].
 // A caller that treats a failed build as an error ends up retrying it.
-func (o *Orchestrator) Execute(ctx context.Context, r store.Run) (Result, error) {
+func (o *Orchestrator) Execute(ctx context.Context, r store.Run) (res Result, err error) {
 	if err := protocol.ValidateID(r.ID); err != nil {
 		return Result{}, fmt.Errorf("run: execute: %w", err)
 	}
@@ -165,7 +169,19 @@ func (o *Orchestrator) Execute(ctx context.Context, r store.Run) (Result, error)
 		return Result{}, err
 	}
 	defer o.end(h)
-	defer o.reporter.forget(r.ID)
+	defer func() {
+		// One that waits reports again, and in order: its next `preparing`
+		// must not overtake this `queued`.
+		if !res.Requeued {
+			o.forget(r.ID)
+		}
+	}()
+	waited, again := o.waiting.take(r.ID)
+	if waited.group != "" && o.groups.acquire(waited.group, r.ID) {
+		// The group it was sent back for is its own from here on, and not only
+		// once it is as far as it was: what came later doesn't get it first.
+		defer o.groups.release(waited.group, r.ID)
+	}
 
 	if r.Setup != nil {
 		x := &execution{o: o, req: protocol.RunRequest{ID: r.ID, Job: r.Job}, run: r, h: h, started: o.now()}
@@ -182,7 +198,7 @@ func (o *Orchestrator) Execute(ctx context.Context, r store.Run) (Result, error)
 		defer x.clock.stop()
 		runCtx = x.clock
 	}
-	if req.Token == "" && req.FetchToken == "" && o.restored(r) {
+	if req.Token == "" && req.FetchToken == "" && !again && o.restored(r) {
 		x.awaitTokens(runCtx)
 	}
 	return x.drive(runCtx), nil
@@ -249,6 +265,9 @@ func (x *execution) drive(ctx context.Context) Result {
 	// Gates 6-11: fetch, normalize, policy, resolve, clone, and read the
 	// registry off the workspace at the pinned commit (INV-5).
 	reg, dec, err := x.acquire(ctx)
+	if w, ok := waits(err); ok {
+		return x.sendBack(ctx, w)
+	}
 	switch {
 	case err != nil:
 		return x.finish(ctx, fail(err, protocol.ErrSource))
@@ -305,6 +324,15 @@ func (x *execution) drive(ctx context.Context) Result {
 		}
 		return x.finish(ctx, fromDecision(dec))
 	}
+
+	// Gate 16: the run's turn, on its runner and in its concurrency group.
+	// Queued, not rejected. It is here and not after the secrets because a run
+	// can come this far more than once: a release is spent once (A132), and a
+	// secret has no business in memory while a run waits.
+	if err := x.takeTurn(jobCtx); err != nil {
+		w, _ := waits(err)
+		return x.sendBack(ctx, w)
+	}
 	if out, ok := x.useRelease(jobCtx); !ok {
 		return x.finish(ctx, out)
 	}
@@ -315,17 +343,6 @@ func (x *execution) drive(ctx context.Context) Result {
 	// before it returns one (INV-4).
 	if out, ok := x.resolveSecrets(jobCtx); !ok {
 		return x.finish(ctx, out)
-	}
-
-	// Gate 16: concurrency group. Queued, not rejected.
-	if group := resolved.ConcurrencyGroup; group != "" {
-		if !x.o.groups.acquire(group, x.run.ID) {
-			return x.requeue(ctx, group)
-		}
-		x.onTeardown("concurrency group "+group, func(context.Context) error {
-			x.o.groups.release(group, x.run.ID)
-			return nil
-		})
 	}
 
 	// Gate 17: this runner's own disk floor, which gate 5 could not know.
@@ -386,6 +403,7 @@ func (x *execution) drive(ctx context.Context) Result {
 // never from anything a broker said. A control plane supplies the job's name;
 // this is where the name becomes something executable, or does not.
 func (x *execution) acquire(ctx context.Context) (*registry.Registry, registry.Decision, error) {
+	x.decidedBy = x.o.config()
 	x.githubRepository() // from the config that lets it in, once for the whole run
 	policy, repoCfg, ok := x.o.repoPolicy(x.req.Repo)
 	if !ok {
@@ -622,40 +640,6 @@ func (x *execution) awaitApproval(ctx context.Context, dec registry.Decision) Re
 	}
 }
 
-// requeue is gate 16's "wait, do not fail" (amendment A14).
-//
-// preparing → queued is a legal edge that the §11 diagram does not draw. A run
-// gets as far as preparing, discovers its concurrency group is occupied, and
-// goes back to the queue with a fresh queue_ttl. Its workspace is torn down by
-// the deferred teardown and cloned again on the next attempt, which costs a few
-// hundred kilobytes and keeps the model — one disposable clone per attempt —
-// with no special case.
-func (x *execution) requeue(ctx context.Context, group string) Result {
-	holder, _ := x.o.groups.holder(group)
-	x.note("concurrency group %q is held by run %s; returning to the queue", group, holder)
-
-	expires := x.o.now().Add(x.o.queueTTL())
-	u := protocol.Update{ExpiresAt: &expires}
-	if x.runner != nil {
-		u.Runner = x.runner.Name
-	}
-	if err := x.to(ctx, protocol.StateQueued, u); err != nil {
-		return x.raced(err)
-	}
-
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
-	defer cancel()
-	if err := x.o.store.Enqueue(sctx, x.run.ID, 0); err != nil {
-		x.note("could not re-enqueue: %v", err)
-	}
-	return Result{
-		RunID:    x.run.ID,
-		State:    protocol.StateQueued,
-		Runner:   u.Runner,
-		Requeued: true,
-	}
-}
-
 // finish takes a run through collecting to its terminal state.
 //
 // `collecting` always runs once a workspace exists and the run ended in a way
@@ -854,6 +838,12 @@ func (x *execution) to(ctx context.Context, to protocol.RunState, u protocol.Upd
 	}
 	if u.SHA == "" {
 		u.SHA = x.sha
+	}
+	// So is when the run started: a control plane that has heard of one start
+	// keeps to it, and a run that waited after its first look started when its
+	// turn came (A133).
+	if u.StartedAt == nil && !to.IsWaiting() {
+		u.StartedAt = &x.started
 	}
 
 	if err := x.o.transition(sctx, x.run.ID, to, u); err != nil {
