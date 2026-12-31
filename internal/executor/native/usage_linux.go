@@ -72,10 +72,15 @@ func parseStat(data []byte) (proc, time.Duration, bool) {
 	if err != nil || len(f) < 20 {
 		return proc{}, 0, false
 	}
+	ppid, err := strconv.Atoi(f[1])
+	pgid, err2 := strconv.Atoi(f[2])
+	if err != nil || err2 != nil {
+		return proc{}, 0, false
+	}
 	n := func(i int) int64 { v, _ := strconv.ParseInt(f[i], 10, 64); return v }
 	// utime, stime, and cutime and cstime, which are of the children waited for.
 	ticks := n(11) + n(12) + n(13) + n(14)
-	return proc{pid: pid, ppid: int(n(1)), pgid: int(n(2)), start: n(19), name: string(data[open+1 : end])},
+	return proc{pid: pid, ppid: ppid, pgid: pgid, start: n(19), name: string(data[open+1 : end])},
 		time.Duration(ticks) * time.Second / userHZ, true
 }
 
