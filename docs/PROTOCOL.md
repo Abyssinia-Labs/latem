@@ -255,7 +255,7 @@ flight at once.
 ### 2.2 `protocol_version`
 
 `encode` sets `f.Version = protocol.Version` unconditionally, so **every frame
-in both directions carries it**. The current value is `"2.17"`.
+in both directions carries it**. The current value is `"2.18"`.
 
 **2.0 (amendment A52)** added the `plan` command and the `plan` frame that
 answers it, the workflow-run fields of `run` (§3.2), `update.outputs` (§4.2),
@@ -406,6 +406,11 @@ with a release. A run's terminal `update` got `release_used` and `began` (§4.2)
 plane is upgraded first**: it decodes both frames strictly, so the agent sends these only to one
 whose `hello` said 2.17 or later. A machine whose frames say less has no such list and refuses
 no job for it.
+
+**2.18 (amendment A134)** added `usage` to a run's terminal `update` (§4.2): the CPU and
+memory that the job used. It explains and decides nothing. **The control plane is upgraded
+first**: it decodes an update strictly, so the agent sends the field only to one whose
+`hello` said 2.18 or later. A control plane answers a 2.18 agent's hello with 2.18.
 
 The agent's own test control plane fails a test if an inbound frame arrives
 without it, so a server that omits it is non-conformant against the suite that
@@ -839,6 +844,7 @@ is the second recorded contract defect.
 | SHA | `sha` | string | A21. The commit it resolved to. |
 | Outputs | `outputs` | object, string → string | 2.0, A52. A workflow job's `outputs:`, evaluated as it ended, on its **terminal** update only. One holding a value the redactor knows is dropped and named in the run's log. |
 | ReleaseUsed, Began | `release_used`, `began` | booleans | 2.17, A132. On every **terminal** update, also one made again after a restart, and `false` is written out. `release_used`: the run used the owner's release it came with. `began`: its first step was let through. `began: false` proves that nothing of the job ran; `true` proves nothing. Both absent when an older agent took the run on, which is not known. Sent only to a control plane that said 2.17. |
+| Usage | `usage` | object | 2.18, A134. On the **terminal** update of a job that ran a step: the CPU and memory it used. Below. Absent when the machine cannot tell, and on an update made again after a restart, like `versions`. Sent only to a control plane that said 2.18. |
 | Versions | `versions` | array | 2.13, A127. On the `running` update of a job on a native runner: one for each tool of latem's list that has version files and that the job uses. Below. |
 | Tools | `tools` | array of `{name, result, version}` | 2.14, A124. What came of each tool a `setup` asked for, on its **terminal** update only: one entry for each name. `result` is `installed`, `present` (it was here already), `yours` (its next step is a person's, which the log says), `failed` or `not_tried`. `version` is what the tool says it is, and is absent when it was not asked. Absent when the setup was refused, or its agent died. |
 
@@ -860,6 +866,26 @@ a file's own text. A `running` that a restarted agent replays (§6)
 is made from the stored run and has no `versions`: they are in the run's log all
 the same. Take an unknown `from` or `tool` as it is, since a newer agent
 has a longer list.
+
+A `usage` object (2.18, A134) has numbers alone: no process, command or path. **A field
+that is absent was not measured, and never means none.**
+
+| JSON | Type | Notes |
+|---|---|---|
+| `method` | string | What was read. `container`: the job's own containers, which is all of the job and nothing else. `processes`: what the job's steps started and, on a Mac, the simulators that booted while it ran. |
+| `measured_ms`, `samples` | numbers | The time from the first step to the last that the numbers cover, and how many times the job was looked at in it. |
+| `cpu_ms` | number, omitted when unknown | CPU time used, of all cores together. Over `measured_ms` it is the average number of cores. |
+| `cpu_p95` | number, omitted when unknown | Cores, to two decimals. For 95% of the time the job kept this many busy or fewer, in windows of a second. |
+| `cpu_wait_ms` | number, omitted when unknown | For how much of `measured_ms` at least one of the job's processes had work and no CPU to do it on. `0` is a job that never waited. Containers only. |
+| `cpus` | number, omitted when unknown | How many cores the job could have used: its runner's limit, or all that Docker or the machine has. |
+| `memory_peak_bytes`, `memory_p95_bytes` | numbers, omitted when unknown | The most the job held, and what it held or less for 95% of the time. Files that the system keeps cached are not in it. |
+| `memory_total_bytes` | number, omitted when unknown | How much the job could have held, as `cpus` is. |
+| `others`, `shared_ms` | numbers | The most other jobs that this agent ran steps for at one moment meanwhile, and for how long there was one. `0` says nothing of the rest of the machine: a Mac can be somebody's desk. |
+| `simulators`, `simulators_left_out` | numbers, omitted when 0 | Simulators that are in the numbers, and those that are not because they ran before the job did. With one left out, the job may have used more than this says. |
+
+A job with fewer than 3 samples has `cpu_ms` and no `cpu_p95` or memory. `cpu_p95` and the memory of
+a `container` are the job's own also when `shared_ms` is not 0, but a job that had to wait for a CPU
+would have used more: `cpu_wait_ms` says so.
 
 An `installs` entry (2.15, A128). There is one for each tool that the job surely needs
 and that a step would not find, or not in the version the commit asks for. The list is

@@ -13,7 +13,8 @@
 // does, read by `latem result`, and returned by `latem mcp` with a run that
 // has settled. It is made from the log's own frames, after the redactor, so
 // it holds nothing the log does not (INV-4), and like the log it stays on the
-// machine: no transport carries it.
+// machine: no transport carries it. The exception is [Usage], which is numbers
+// and goes with the run's end as well (A134).
 package result
 
 import (
@@ -91,6 +92,10 @@ type Result struct {
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 	DurationMs int64      `json:"durationMs,omitempty"`
 
+	// Usage is the CPU and memory the steps used, once the run has ended (A134).
+	// Absent when no step ran or the machine cannot tell.
+	Usage *Usage `json:"usage,omitempty"`
+
 	Steps []Step `json:"steps"`
 	// Problems are what the steps' output named as broken, errors first, in
 	// the order they were printed.
@@ -102,6 +107,25 @@ type Result struct {
 	// Note says what a reader should know about this result that its fields
 	// do not: that it was put together from the run's row, say.
 	Note string `json:"note,omitempty"`
+}
+
+// Usage is [protocol.ResourceUsage] in this document's spelling, field for
+// field: what each one means is said there.
+type Usage struct {
+	Method            protocol.UsageMethod `json:"method"`
+	MeasuredMs        int64                `json:"measuredMs"`
+	Samples           int                  `json:"samples"`
+	CPUMs             int64                `json:"cpuMs,omitempty"`
+	CPUP95            float64              `json:"cpuP95,omitempty"`
+	CPUWaitMs         *int64               `json:"cpuWaitMs,omitempty"`
+	CPUs              float64              `json:"cpus,omitempty"`
+	MemoryPeakBytes   int64                `json:"memoryPeakBytes,omitempty"`
+	MemoryP95Bytes    int64                `json:"memoryP95Bytes,omitempty"`
+	MemoryTotalBytes  int64                `json:"memoryTotalBytes,omitempty"`
+	Others            int                  `json:"others"`
+	SharedMs          int64                `json:"sharedMs"`
+	Simulators        int                  `json:"simulators,omitempty"`
+	SimulatorsLeftOut int                  `json:"simulatorsLeftOut,omitempty"`
 }
 
 // Step is how one step ended.

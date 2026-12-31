@@ -459,6 +459,22 @@ tool gave one: a file a formatter would change has only the file. A problem a
 step names with `::error` and its tool also prints is shown once (A93). It
 exits 0 whatever the run's state, as `latem logs` does (amendment A92).
 
+**Once a run has ended, it also says what its steps used** (amendment A134):
+
+```console
+CPU     3.2 cores on average, 5.8 at its busiest, of 6; waited for one 14% of the time
+memory  1.8 GB at its peak, 1.7 GB or less for 95% of the time, of 12 GB
+  measured on its containers, 28 times in 13.2s; up to 2 other job(s) ran beside it for 9.1s
+```
+
+On a Docker runner the numbers are the job's containers' and nothing else's. On a native
+Mac runner they are of the processes its steps started and of the simulators that booted
+meanwhile. A simulator that was up before is not counted, and the last line says so. A
+service that ran before the job, such as a Gradle daemon an earlier one left, or a container
+that a native step starts, is not counted and not known of. On a native Linux runner there is
+CPU and no memory. A job of less than a second has its average alone. Nothing is
+decided by any of this: which jobs run, where and when is as it was. In `--json` it is `usage`.
+
 ## `latem mcp`: an agent on another machine
 
 **An agent working on your laptop can watch and drive the builds on a build

@@ -255,3 +255,36 @@ func TestMCPWaitForRunSaysWhatHappensWhileItWaits(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A134: what the steps used, and what a reader has to know of the numbers.
+func TestPrintUsage(t *testing.T) {
+	waited := int64(1300)
+	for name, c := range map[string]struct {
+		used *result.Usage
+		want string
+	}{
+		"nothing": {},
+		"a container": {&result.Usage{Method: protocol.UsageContainer, MeasuredMs: 13000, Samples: 27, CPUMs: 41600, CPUP95: 5.8,
+			CPUWaitMs: &waited, CPUs: 6, MemoryPeakBytes: 1800 << 20, MemoryP95Bytes: 900 << 20, MemoryTotalBytes: 12 << 30, Others: 2, SharedMs: 9100}, `
+CPU     3.2 cores on average, 5.8 at its busiest, of 6; waited for one 10% of the time
+memory  1.8 GB at its peak, 900 MB or less for 95% of the time, of 12 GB
+  measured on its containers, 27 times in 13.0s; up to 2 other job(s) ran beside it for 9.1s
+`},
+		"processes on a Mac": {&result.Usage{Method: protocol.UsageProcesses, MeasuredMs: 2000, Samples: 8, CPUMs: 1000,
+			MemoryPeakBytes: 7 << 30, Simulators: 2, SimulatorsLeftOut: 1}, `
+CPU     0.5 cores on average
+memory  7.0 GB at its peak
+  measured on the processes its steps started and 2 simulator(s), 8 times in 2.0s; 1 simulator(s) ran before it did and are not counted
+`},
+		"CPU alone": {&result.Usage{Method: protocol.UsageContainer, MeasuredMs: 400, Samples: 1, CPUMs: 100}, `
+CPU     0.2 cores on average
+  measured on its containers, 1 times in 400ms
+`},
+	} {
+		var out strings.Builder
+		printUsage(&out, styler{}, c.used)
+		if out.String() != c.want {
+			t.Errorf("%s:\n%s\nwant:\n%s", name, out.String(), c.want)
+		}
+	}
+}

@@ -269,6 +269,24 @@ func TestConformance_AgentEmissions(t *testing.T) {
 		t.Fatalf("report: %v", err)
 	}
 
+	// --- what a job used (A134): in a container, and as processes on a Mac ---
+	waited, never := int64(1840), int64(0)
+	for id, u := range map[string]protocol.ResourceUsage{
+		"r-used-container": {Method: protocol.UsageContainer, MeasuredMs: 13204, Samples: 28, CPUMs: 41870, CPUP95: 5.82,
+			CPUWaitMs: &waited, CPUs: 6, MemoryPeakBytes: 1913520128, MemoryP95Bytes: 1822425088, MemoryTotalBytes: 12514791424,
+			Others: 2, SharedMs: 9120},
+		"r-used-processes": {Method: protocol.UsageProcesses, MeasuredMs: 158310, Samples: 173, CPUMs: 512400, CPUP95: 9.4,
+			CPUs: 18, MemoryPeakBytes: 7859790151, MemoryP95Bytes: 7602092113, MemoryTotalBytes: 68719476736,
+			Simulators: 2, SimulatorsLeftOut: 1},
+		// Over before it was looked at often enough to say more.
+		"r-used-short": {Method: protocol.UsageContainer, MeasuredMs: 412, Samples: 2, CPUMs: 120, CPUWaitMs: &never, CPUs: 1.5},
+	} {
+		if err := b.Report(ctx, id, protocol.Update{State: protocol.StateSucceeded, StartedAt: &at, FinishedAt: &fin,
+			Runner: "mac", Usage: &u}); err != nil {
+			t.Fatalf("report: %v", err)
+		}
+	}
+
 	// --- the end of a setup (A124): every result a tool can come to ---------
 	for id, u := range map[string]protocol.Update{
 		"s-done": {State: protocol.StateSucceeded, StartedAt: &at, FinishedAt: &fin, Runner: "mac", Tools: []protocol.ToolResult{

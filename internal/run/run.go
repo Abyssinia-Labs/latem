@@ -75,6 +75,7 @@ import (
 	"github.com/Abyssinia-Labs/latem/internal/repovars"
 	"github.com/Abyssinia-Labs/latem/internal/secrets"
 	"github.com/Abyssinia-Labs/latem/internal/system"
+	"github.com/Abyssinia-Labs/latem/internal/usage"
 	"github.com/Abyssinia-Labs/latem/internal/workflow"
 	"github.com/Abyssinia-Labs/latem/internal/workflow/actions"
 	"github.com/Abyssinia-Labs/latem/pkg/protocol"
@@ -267,6 +268,8 @@ type Orchestrator struct {
 	groups   *groups
 	slots    Slots
 	waiting  waiting
+	// measuring is every job whose steps run now (A134).
+	measuring usage.Machine
 
 	mu   sync.Mutex
 	live map[string]*handle
