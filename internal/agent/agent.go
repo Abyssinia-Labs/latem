@@ -132,11 +132,6 @@ const (
 	// at all.
 	DefaultClaimInterval = 2 * time.Second
 
-	// DefaultSlotWait bounds how long a run waits for a slot on the runner
-	// that gate 13 selected for it. It mirrors the cache lock timeout in
-	// §14.3: waiting is normal, waiting forever is a build nobody can explain.
-	DefaultSlotWait = 10 * time.Minute
-
 	// DefaultPreflightTimeout bounds one runner's preflight probe. Docker's
 	// ping is milliseconds; a hung daemon is not, and a preflight that blocks
 	// stalls the availability of every other runner behind it.
@@ -251,7 +246,6 @@ type Options struct {
 	VarsInterval        time.Duration
 	WatchInterval       time.Duration
 	ClaimInterval       time.Duration
-	SlotWait            time.Duration
 	PreflightTimeout    time.Duration
 	TeardownGrace       time.Duration
 	UpdateInterval      time.Duration
@@ -308,6 +302,11 @@ type Agent struct {
 
 	runners []*runnerState
 	slots   *slots
+	// claiming is held from the look at which runners have room until the run
+	// that was claimed for one has its place (A133).
+	claiming sync.Mutex
+	// pool is set as it starts, before anything claims.
+	pool *pool
 
 	// machineToken is §16's redactor content that no declared secret covers. It
 	// is held so every per-run redactor can be given it; it is never logged and
@@ -785,7 +784,7 @@ func (a *Agent) health(ctx context.Context) protocol.MachineHealth {
 		Runners:   make([]protocol.RunnerInfo, 0, len(a.runners)),
 	}
 	for _, r := range a.runners {
-		h.Runners = append(h.Runners, r.info())
+		h.Runners = append(h.Runners, r.info(len(a.slots.holders(r.name))))
 	}
 	// A61: what it has for builds, once the background probe has landed.
 	// The remote broker sends it only to a control plane that says 2.2.

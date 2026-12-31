@@ -223,7 +223,6 @@ allowed_refs = ["%s"]
 		PreflightInterval:   time.Hour,
 		MaintenanceInterval: time.Hour,
 		ClaimInterval:       50 * time.Millisecond,
-		SlotWait:            2 * time.Minute,
 		PreflightTimeout:    60 * time.Second,
 		TeardownGrace:       2 * time.Minute,
 	}

@@ -78,7 +78,6 @@ func newInstallMachine(t *testing.T) *installMachine {
 	}
 	h.opts.Setups = &SetupRuns{
 		Install: m.install,
-		Slot:    func(context.Context, string, string) error { return nil },
 		Allowed: func(context.Context) error {
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -597,10 +596,7 @@ func TestJobInstall_WhyNot(t *testing.T) {
 			// It fills up after gate 17 looked.
 			m.opts.Setups.Allowed = func(context.Context) error { m.caches.free = 1; return nil }
 		}, protocol.ToolNotTried, protocol.InstallDisk, "free"},
-		"busy": {func(m *installMachine) { m.busy = true }, protocol.ToolNotTried, protocol.InstallBusy, "has not finished in 30 minutes"},
-		"no room": {func(m *installMachine) {
-			m.opts.Setups.Slot = func(context.Context, string, string) error { return errors.New("waited 10m for a slot") }
-		}, protocol.ToolNotTried, protocol.InstallBusy, "waited 10m"},
+		"busy":     {func(m *installMachine) { m.busy = true }, protocol.ToolNotTried, protocol.InstallBusy, "has not finished in 30 minutes"},
 		"a person": {func(m *installMachine) { m.yours["go"] = "sudo true" }, protocol.ToolYours, protocol.InstallPerson, "sudo true"},
 		"on Linux it is a person's": {func(m *installMachine) { m.tc.Host = system.Host{OS: "Linux", Family: "debian", Arch: "amd64"} },
 			protocol.ToolYours, protocol.InstallPerson, "sudo apt"},

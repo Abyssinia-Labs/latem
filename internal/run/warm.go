@@ -89,6 +89,13 @@ func (x *execution) warmCheckout(ctx context.Context, mirror Mirror, normalized,
 		return nil, nil
 	}
 
+	// Its place on the runner first, so that no run waits for a workspace
+	// while the run that has it waits for a place (A133).
+	x.runner = runner
+	if err := x.takeSlot(ctx, runner); err != nil {
+		return nil, err
+	}
+
 	// Runs of one job take turns on its workspace. The job's own wall clock
 	// bounds the wait: it started when this run did (§9).
 	wctx, cancel := context.WithDeadline(ctx, x.started.Add(reg.JobTimeout(job)))

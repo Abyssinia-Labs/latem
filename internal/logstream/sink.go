@@ -3,6 +3,7 @@ package logstream
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -22,9 +23,13 @@ type FileSink struct {
 	mu sync.Mutex
 	f  *os.File
 	w  *bufio.Writer
+	// before is how many lines the file held when it was opened.
+	before uint64
 }
 
-// NewFileSink creates or truncates the log for a run.
+// NewFileSink opens the log for a run, and goes on after what it holds: a run
+// that was sent back to the queue, or waited to be approved, is one run with
+// one log, and who follows it is not sent back to the start (A133).
 //
 // The run id is validated here as well as at the trust boundary
 // ([protocol.ValidateID]). That is deliberate duplication: run ids arrive from
@@ -50,12 +55,38 @@ func NewFileSink(dir, runID string) (*FileSink, error) {
 	// #nosec G304 -- path is filepath.Join(dir, <validated id>+".log"); the id
 	// is checked against protocol.ValidateID above and the result is asserted
 	// to remain directly inside dir.
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("logstream: opening %s: %w", path, err)
 	}
-	return &FileSink{f: f, w: bufio.NewWriterSize(f, 32*1024)}, nil
+	before, err := countLines(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("logstream: reading %s: %w", path, err)
+	}
+	return &FileSink{f: f, w: bufio.NewWriterSize(f, 32*1024), before: before}, nil
 }
+
+func countLines(r io.Reader) (n uint64, err error) {
+	buf := make([]byte, 32*1024)
+	for {
+		c, err := r.Read(buf)
+		for _, b := range buf[:c] {
+			if b == '\n' {
+				n++
+			}
+		}
+		if err == io.EOF {
+			return n, nil
+		} else if err != nil {
+			return 0, err
+		}
+	}
+}
+
+// Before is how many lines the log held when it was opened, for
+// [Emitter.ContinueFrom].
+func (s *FileSink) Before() uint64 { return s.before }
 
 func (s *FileSink) Write(frames []protocol.LogFrame) error {
 	s.mu.Lock()

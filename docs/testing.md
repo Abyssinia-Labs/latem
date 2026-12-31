@@ -115,6 +115,15 @@ serialises across jobs, not merely across runners (§9). They must not run
 concurrently: parallel Xcode builds contend on DerivedData and the keychain and
 produce failures that look like code bugs.
 
+### M1.6 — A full runner beside a free one
+
+1. On a machine with a macOS runner and a Docker runner, start more macOS jobs
+   than the machine has runs at once, then one Linux job.
+
+**Expected:** the Linux job starts at once. The macOS jobs that wait are
+`queued`, `latem logs` says for which run, and they start in the order they were
+sent, however long the wait (A133).
+
 ---
 
 ## M2. Tart VM lifecycle
@@ -314,6 +323,7 @@ Fill in per execution of the matrix. A row with no date has not been run.
 | M1.3 step timeout | | | |
 | M1.4 cancel mid-build | | | |
 | M1.5 concurrency group | | | |
+| M1.6 full runner beside a free one | | | |
 | M2.1 clean VM lifecycle | | | |
 | M2.2 forced VM kill | | | |
 | M2.3 forced agent kill | | | |

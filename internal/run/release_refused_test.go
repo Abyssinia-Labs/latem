@@ -134,8 +134,8 @@ func TestRelease_IsGoodForOneRunWhateverCameOfIt(t *testing.T) {
 	refused(t, h, h.start(o, again, shipWorkflow), "it was used already")
 }
 
-// It went back to the queue for its concurrency group, with its release
-// written down as used. It is the same run, and runs once.
+// Its release is written down as used and the run comes this far a second
+// time. It is the same run, and runs once.
 func TestRelease_TheSameRunMayUseItsOwnAgain(t *testing.T) {
 	h := newReleaseHarness(t, "docker")
 	o := h.build()

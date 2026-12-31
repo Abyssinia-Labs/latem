@@ -829,10 +829,10 @@ is the second recorded contract defect.
 | ExitCode | `exit_code` | number \| absent | Pointer on the Go side. A real run sends it only on failure; see §5. |
 | ErrorCode | `error_code` | string | One of §21's codes. |
 | ErrorMsg | `error_message` | string | Already redacted. |
-| StartedAt | `started_at` | RFC 3339 | |
+| StartedAt | `started_at` | RFC 3339 | When the attempt that builds began. Sent with every state but the waiting ones, and later than what `preparing` said first when the run went back to `queued` in between (A133): take the latest. |
 | FinishedAt | `finished_at` | RFC 3339 | |
 | Artifacts | `artifacts` | array | §4.4. |
-| Runner | `runner` | string | A8. The slot that claimed the run; not known at create time. |
+| Runner | `runner` | string | A8. The slot that claimed the run; not known at create time. With `queued`, the one it waits for (A133). |
 | ExpiresAt | `expires_at` | RFC 3339 | A8. The `approval_ttl` / `queue_ttl` deadline. Set on entering a waiting state; **a transition out of one clears it.** |
 | CancelReason | `cancel_reason` | string | A8. Echo of `CancelRequest.Reason`, redacted and truncated. |
 | RefNormalized | `ref_normalized` | string | A21. The fully-qualified ref policy matched (INV-5). |

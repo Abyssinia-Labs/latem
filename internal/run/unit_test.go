@@ -94,7 +94,7 @@ func TestExecute_ConcurrencyGroupRequeues(t *testing.T) {
 		t.Fatalf("stored state = %s", row.State)
 	}
 	if row.ExpiresAt == nil {
-		t.Error("the requeued run has no fresh queue_ttl deadline")
+		t.Error("the requeued run has no queue_ttl deadline")
 	}
 	// Back in the queue and claimable again.
 	if _, err := h.db.ClaimNext(t.Context(), nil); err != nil {

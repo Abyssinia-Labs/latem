@@ -183,6 +183,9 @@ type Options struct {
 
 	// Setups carries out runs that install tools (A124). Nil fails them.
 	Setups *SetupRuns
+
+	// Slots is how many runs each runner has at once (A133). Nil is no limit.
+	Slots Slots
 }
 
 // Runner is one execution slot: an executor plus the configuration that
@@ -262,6 +265,8 @@ type Orchestrator struct {
 
 	reporter *reporter
 	groups   *groups
+	slots    Slots
+	waiting  waiting
 
 	mu   sync.Mutex
 	live map[string]*handle
@@ -313,10 +318,14 @@ func New(opts Options) (*Orchestrator, error) {
 		now:             opts.Now,
 		toolchains:      opts.Toolchains,
 		groups:          newGroups(),
+		slots:           opts.Slots,
 		live:            map[string]*handle{},
 	}
 	if o.now == nil {
 		o.now = time.Now
+	}
+	if o.slots == nil {
+		o.slots = noSlots{}
 	}
 	o.startedAt = o.now()
 	if o.started = opts.Started; o.started == nil {
@@ -345,9 +354,9 @@ type Result struct {
 	Runner    string
 	Artifacts []protocol.ArtifactRef
 
-	// Requeued reports that gate 16 sent the run back to the queue because its
-	// concurrency group was occupied — "queued, not rejected". Nothing ran and
-	// the caller should claim it again later.
+	// Requeued reports that the run went back to the queue because its runner
+	// was full or its concurrency group occupied — "queued, not rejected".
+	// Nothing ran and the caller should claim it again once that has changed.
 	Requeued bool
 }
 
@@ -373,6 +382,7 @@ func (o *Orchestrator) Apply(c *config.Config, record func() error) error {
 	if err := record(); err != nil {
 		return err
 	}
+	o.waiting.clear()
 	o.liveCfg.Store(c)
 	return nil
 }
@@ -530,7 +540,7 @@ func hasAllLabels(have, required []string) bool {
 	return true
 }
 
-// RunnerNames lists the configured slots, for store.ClaimNext.
+// RunnerNames lists the configured slots.
 func (o *Orchestrator) RunnerNames() []string {
 	out := make([]string, 0, len(o.runners))
 	for _, r := range o.runners {

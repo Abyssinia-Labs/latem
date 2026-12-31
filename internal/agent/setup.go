@@ -135,7 +135,6 @@ func (a *Agent) setupRuns() *run.SetupRuns {
 	}
 	return &run.SetupRuns{
 		Install: a.opts.InstallTools,
-		Slot:    a.slots.acquire,
 		Allowed: func(context.Context) error {
 			if !a.installToolsNow() {
 				return errors.New("this machine no longer lets latem.dev install tools: it was turned off")

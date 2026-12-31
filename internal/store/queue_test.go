@@ -88,53 +88,24 @@ func TestClaimNext_ClearsDeadlineAndDequeues(t *testing.T) {
 	}
 }
 
-// TestClaimNext_RunnerFilter documents what the filter can and cannot do. It
-// matches runs.runner, which is NULL until gate 13 pins a run to a runner —
-// after the claim — so an unpinned run is claimable by anyone.
-func TestClaimNext_RunnerFilter(t *testing.T) {
+// TestClaimNext_LeavesWhatWaits documents what a claim can and cannot tell. A
+// runner on a queued run is the one that was found for it at its last look, and
+// nothing a claim goes by: whether that still holds is the caller's to know.
+func TestClaimNext_LeavesWhatWaits(t *testing.T) {
 	d := newTestDB(t)
-
-	pin := func(id, runner string) {
-		t.Helper()
-		mustCreate(t, d, testRun(id, protocol.StateQueued))
-		if err := d.SetRunner(t.Context(), id, runner); err != nil {
-			t.Fatal(err)
-		}
-		if err := d.Enqueue(t.Context(), id, 0); err != nil {
-			t.Fatal(err)
-		}
+	for _, id := range []string{"mac1", "mac2", "linux"} {
+		enqueue(t, d, id, 0)
 	}
-	pin("mac-only", "mac-tart")
-	pin("linux-only", "docker")
-	enqueue(t, d, "unpinned", 0)
-
-	got, err := d.ClaimNext(t.Context(), []string{"docker"})
-	if err != nil {
+	if err := d.SetRunner(t.Context(), "mac1", "mac"); err != nil {
 		t.Fatal(err)
 	}
-	if got.ID != "linux-only" && got.ID != "unpinned" {
-		t.Fatalf("a docker runner claimed %s", got.ID)
-	}
-
-	// Only the mac run and whichever of the two above is left remain; a runner
-	// name nobody is pinned to still gets the unpinned work.
-	if _, err := d.ClaimNext(t.Context(), []string{"nonexistent-runner"}); err != nil {
-		if !errors.Is(err, ErrNotFound) {
-			t.Fatal(err)
-		}
-	}
-
-	// A mac run is never handed to a docker-only agent.
-	for {
-		got, err := d.ClaimNext(t.Context(), []string{"docker"})
-		if errors.Is(err, ErrNotFound) {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.ID == "mac-only" {
-			t.Fatal("a run pinned to mac-tart was claimed by a docker runner")
+	for _, step := range []struct {
+		except []string
+		want   string
+	}{{[]string{"mac1", "mac2"}, "linux"}, {[]string{"mac2"}, "mac1"}, {[]string{"mac2"}, ""}, {nil, "mac2"}} {
+		got, err := d.ClaimNext(t.Context(), step.except)
+		if got.ID != step.want || (err != nil) != (step.want == "") {
+			t.Errorf("without %q claimed %q, want %q (%v)", step.except, got.ID, step.want, err)
 		}
 	}
 }
@@ -381,5 +352,86 @@ func TestQueueDepthAndDequeue(t *testing.T) {
 	// Removing something that is not there is the outcome the caller asked for.
 	if err := d.Dequeue(t.Context(), "ghost"); err != nil {
 		t.Errorf("Dequeue of an unknown run = %v, want nil", err)
+	}
+}
+
+// A run that goes back to wait keeps its priority and its turn, however often
+// it was looked at and whatever came meanwhile (A133).
+func TestRequeue_KeepsItsPlace(t *testing.T) {
+	d := newTestDB(t)
+	enqueue(t, d, "first", 0)
+	enqueue(t, d, "second", 0)
+	enqueue(t, d, "urgent", 5)
+
+	deadline := time.Now().Add(time.Hour).Truncate(time.Second)
+	started := time.Now()
+	for range 3 {
+		var except []string
+		for _, id := range []string{"urgent", "first"} {
+			r, err := d.ClaimNext(t.Context(), except)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.ID != id {
+				t.Fatalf("claimed %s, want %s", r.ID, id)
+			}
+			if err := d.Transition(t.Context(), id, protocol.StatePreparing, protocol.Update{StartedAt: &started}); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.Requeue(t.Context(), r, protocol.Update{Runner: "mac", ExpiresAt: &deadline}); err != nil {
+				t.Fatal(err)
+			}
+			except = append(except, id)
+			got, err := d.Get(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.State != protocol.StateQueued || got.Runner != "mac" || got.StartedAt != nil ||
+				got.ExpiresAt == nil || !got.ExpiresAt.Equal(deadline) {
+				t.Errorf("%s waits as %+v", id, got)
+			}
+		}
+		// Who came first for the runner, for one that was claimed.
+		r, err := d.ClaimNext(t.Context(), except)
+		if err != nil || r.ID != "second" {
+			t.Fatalf("claimed %s, %v", r.ID, err)
+		}
+		for want, except := range [][]string{2: nil, 1: except[:1], 0: except} {
+			if n, err := d.Ahead(t.Context(), r, "mac", except); err != nil || n != want {
+				t.Errorf("%d ahead of the second without %q, want %d (%v)", n, except, want, err)
+			}
+		}
+		if err := d.Transition(t.Context(), "second", protocol.StatePreparing, protocol.Update{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Requeue(t.Context(), r, protocol.Update{ExpiresAt: &deadline}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"urgent", "first", "second"} {
+		if r, err := d.ClaimNext(t.Context(), nil); err != nil || r.ID != id {
+			t.Fatalf("claimed %s, want %s (%v)", r.ID, id, err)
+		}
+	}
+}
+
+// A cancel that came first stands: the run does not go back to the queue.
+func TestRequeue_NotAfterACancel(t *testing.T) {
+	d := newTestDB(t)
+	enqueue(t, d, "run", 0)
+	r, err := d.ClaimNext(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []protocol.RunState{protocol.StatePreparing, protocol.StateCancelled} {
+		if err := d.Transition(t.Context(), "run", s, protocol.Update{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Requeue(t.Context(), r, protocol.Update{Runner: "mac"}); !errors.Is(err, ErrIllegalTransition) {
+		t.Errorf("Requeue of a cancelled run = %v", err)
+	}
+	if _, err := d.ClaimNext(t.Context(), nil); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a cancelled run can be claimed: %v", err)
 	}
 }

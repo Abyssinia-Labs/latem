@@ -441,12 +441,21 @@ func (s *sink) persist(seq uint64) {
 // still in it is not, whatever the run's state — those frames are the reason
 // the reconnect flush exists.
 func (s *sink) retireIfDone() {
-	s.mu.Lock()
-	done := s.closed && (len(s.buf) == 0 && s.dropped == 0 || s.decided && !s.ship)
-	s.mu.Unlock()
-	if done {
-		s.b.dropSink(s.runID)
+	if s.finished() {
+		s.b.dropSink(s)
 	}
+}
+
+func (s *sink) finished() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed && (len(s.buf) == 0 && s.dropped == 0 || s.decided && !s.ship)
+}
+
+func (s *sink) reopen() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = false
 }
 
 // resetSession re-offers everything unacknowledged. Called when a connection

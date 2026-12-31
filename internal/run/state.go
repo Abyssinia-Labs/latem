@@ -103,7 +103,7 @@ func (o *Orchestrator) SweepExpired(ctx context.Context, now time.Time) ([]proto
 		// The sweep is a write the orchestrator did not make, so the store has
 		// already persisted it; only the report is outstanding.
 		o.reporter.enqueue(r.ID, u)
-		o.reporter.forget(r.ID)
+		o.forget(r.ID)
 		updates = append(updates, u)
 	}
 	return updates, nil

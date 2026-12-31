@@ -759,6 +759,9 @@ func (b *Broker) Logs(ctx context.Context, runID string) (broker.LogSink, error)
 		return nil, errors.New("remote: Logs on a closed broker")
 	}
 	if s, ok := b.sinks[runID]; ok {
+		// Closed, and kept for what is still to be acknowledged: the run waited
+		// in the queue, and this is its next attempt (A133).
+		s.reopen()
 		// A second sink for one run would be a second sequence of acks against
 		// one resume point, and the lower of the two would win at the next
 		// reconnect — losing exactly the frames covering the outage.
@@ -809,10 +812,15 @@ func (b *Broker) resolveSink(ctx context.Context, runID string, state protocol.R
 
 // dropSink removes a sink that has nothing left to deliver. It is called by the
 // sink itself, which is the only thing that knows when that is true.
-func (b *Broker) dropSink(runID string) {
+//
+// It is asked again under b.mu, which [Broker.Logs] holds as it opens a sink
+// for a run's next attempt: that one is not finished any more.
+func (b *Broker) dropSink(s *sink) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	delete(b.sinks, runID)
+	if s.finished() {
+		delete(b.sinks, s.runID)
+	}
 }
 
 // liveSinks returns the sinks that still hold frames, for the reconnect flush.

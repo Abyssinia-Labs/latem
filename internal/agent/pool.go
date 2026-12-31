@@ -23,7 +23,8 @@ import (
 // approve`), and a run gate 16 sent back to the queue because its concurrency
 // group was busy. A pool that only reacted to Commands would sit idle beside a
 // full queue in all three cases, which is the single most expensive mistake
-// available in this file.
+// available in this file. A run that waits for a full runner is no fourth: the
+// place it waits for rings as it is freed (A133).
 //
 // So every worker waits on three things: the doorbell, a short ticker, and its
 // own shutdown. The doorbell makes a locally submitted run start immediately;
@@ -33,10 +34,14 @@ import (
 //
 // A worker cannot know which runner a queued run needs. Amendment A12 is
 // explicit: a job's runs_on lives in jobs.yaml at the resolved commit, which is
-// not on disk until after the claim, so store.ClaimNext matches pinning and not
-// labels, and gate 13 chooses the runner deep inside Execute. The pool is
-// therefore sized to the sum of the runners' concurrencies and the per-runner
-// limit is enforced where the answer exists — see [slots].
+// not on disk until after the claim, so gate 13 chooses the runner deep inside
+// Execute. The pool is therefore sized to the sum of the runners' concurrencies
+// and the per-runner limit is enforced where the answer exists — see [slots].
+//
+// That sum is enough because no worker waits for a runner (A133). A run that
+// finds its runner full goes back to the queue, and the claim leaves it there
+// until the runner has room. So a worker either has a place, or is a few
+// seconds from learning which it needs.
 type pool struct {
 	a       *Agent
 	workers int
@@ -76,6 +81,7 @@ func (a *Agent) startPool(ctx context.Context) *pool {
 		accepting: true,
 		finished:  make(chan struct{}),
 	}
+	a.pool = p
 	for range workers {
 		p.wg.Add(1)
 		go func() {
@@ -99,9 +105,9 @@ func (p *pool) work(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-p.a.wake:
-			// One doorbell wakes one worker. That is enough: a worker that
-			// finds more than one claimable run drains them all, and a worker
-			// that finds none costs a single query.
+			// One doorbell wakes one worker, which rings again when it finds
+			// something: it is busy with that, and the next worker looks for
+			// more. One that finds nothing costs a single query.
 		case <-t.C:
 		}
 	}
@@ -123,6 +129,7 @@ func (p *pool) drain(ctx context.Context) {
 			}
 			return
 		}
+		p.a.ring()
 		p.execute(ctx, r)
 	}
 }
@@ -138,13 +145,34 @@ func (a *Agent) claimOne(ctx context.Context) (store.Run, error) {
 	if a.availableRunners() == 0 {
 		return store.Run{}, store.ErrNotFound
 	}
-	return a.db.ClaimNext(ctx, a.runnerNames())
+	a.claiming.Lock()
+	defer a.claiming.Unlock()
+	r, err := a.db.ClaimNext(ctx, a.leftAlone())
+	if err != nil {
+		return store.Run{}, err
+	}
+	// Active from here, not from when a worker gets to it: until it ends here
+	// it can't be claimed again, and a run sent back is queued a moment before
+	// this attempt at it is over.
+	a.pool.begin(r)
+	if r.Runner != "" {
+		// It waited for this runner. If a place there is free it is this run's
+		// from here on: what arrives while the run is looked at again comes
+		// after it.
+		a.slots.take(r.Runner, r.ID, 0)
+	}
+	return r, nil
+}
+
+// leftAlone is the runs a claim leaves: those a worker still has, and those that
+// wait for what they can't have yet.
+func (a *Agent) leftAlone() []string {
+	return append(a.pool.activeIDs(), a.orch.Waiting(a.slots.full(), a.darkRunners())...)
 }
 
 // execute drives one run to a terminal state and records what happened.
 func (p *pool) execute(ctx context.Context, r store.Run) {
 	started := p.a.now()
-	p.begin(r)
 	defer p.end(r.ID)
 
 	p.a.log.Info("run claimed", "run_id", r.ID, "repo", r.Repo, "job", r.Job, "ref", r.Ref)
@@ -161,9 +189,8 @@ func (p *pool) execute(ctx context.Context, r store.Run) {
 
 	switch {
 	case res.Requeued:
-		p.a.log.Info("run returned to the queue", "run_id", r.ID, "runner", res.Runner)
-		// Something else holds its concurrency group. Ringing the doorbell now
-		// would spin; the ticker picks it up when the group is free.
+		// Its log says what for. The claim leaves it until that has changed.
+		p.a.log.Info("run waits in the queue", "run_id", r.ID, "runner", res.Runner)
 	case res.State.IsTerminal():
 		p.a.log.Info("run finished",
 			"run_id", r.ID, "state", res.State, "runner", res.Runner,
@@ -185,10 +212,11 @@ func (p *pool) begin(r store.Run) {
 
 // end releases everything the run held.
 //
-// The slot is released here as well as in the environment's Close, and the
-// duplication is the point: Close is where the resource actually goes away,
+// The slot is released here as well as in the run's teardown, and the
+// duplication is the point: teardown is where the resource actually goes away,
 // and this is the only place guaranteed to run whatever an executor does. Both
-// are idempotent.
+// are idempotent. It rings although it may have released nothing: a run that
+// went back to the queue can be claimed from now on.
 func (p *pool) end(runID string) {
 	p.a.slots.release(runID)
 	p.a.forgetActive(runID)
@@ -201,6 +229,7 @@ func (p *pool) end(runID string) {
 	if empty {
 		p.closeOnce.Do(func() { close(p.finished) })
 	}
+	p.a.ring()
 }
 
 // accepts reports whether the pool may still claim.

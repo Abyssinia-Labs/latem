@@ -72,6 +72,15 @@ func NewEmitter(runID string, red Redactor, sinks ...Sink) *Emitter {
 	}
 }
 
+// ContinueFrom numbers the next line seq + 1. A run that waited in the queue
+// has a log already, and what holds it takes a number it has for the same line
+// sent twice (A133). Set it before the first line.
+func (e *Emitter) ContinueFrom(seq uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.seq = max(e.seq, seq)
+}
+
 // Emit redacts, sequences, and fans out one line. It returns the frame it
 // produced, which is already safe to transmit.
 //

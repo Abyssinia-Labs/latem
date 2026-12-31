@@ -54,6 +54,10 @@ func (x *execution) openLogs(ctx context.Context) error {
 	})
 	sinks = append(sinks, x.res)
 
+	// The lines go on from the last number given, which the file knows. What a
+	// broker has acknowledged can be behind that, for as long as the control
+	// plane is away, and is only for a file that is gone.
+	logged := file.Before()
 	for _, brk := range x.o.brks {
 		ls, lerr := brk.Logs(ctx, x.run.ID)
 		if lerr != nil {
@@ -63,12 +67,14 @@ func (x *execution) openLogs(ctx context.Context) error {
 			x.emitLater("broker log sink unavailable, continuing locally: %v", lerr)
 			continue
 		}
+		logged = max(logged, ls.Acked())
 		sinks = append(sinks, logstream.NewBatchSink(
 			&brokerSink{ctx: context.WithoutCancel(ctx), inner: ls},
 			logstream.DefaultBatchFrames, logstream.DefaultBatchDelay))
 	}
 
 	x.emitter = logstream.NewEmitter(x.run.ID, x.red, sinks...)
+	x.emitter.ContinueFrom(logged)
 	x.emitter.OnAnnotation(x.res.Annotate)
 	x.flushDeferred()
 	return nil

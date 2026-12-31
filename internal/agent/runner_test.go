@@ -4,10 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/executor"
@@ -23,110 +22,59 @@ func testRunnerState(name string, concurrency int) *runnerState {
 	return r
 }
 
+// quiet is slots that tell nobody when a place is freed.
+func quiet(runners ...*runnerState) *slots { return newSlots(runners, func() {}) }
+
 // A slot limit that is not enforced is not a limit, and on a Tart runner it is
 // Apple's licence ceiling rather than a tuning parameter: two guest VMs per
-// host, full stop (§13.2). This pins that a third acquire waits.
+// host, full stop (§13.2). This pins that a third has to wait.
 func TestSlotsEnforceTheRunnerConcurrencyLimit(t *testing.T) {
-	s := newSlots([]*runnerState{testRunnerState("tart", 2)}, 50*time.Millisecond)
-	ctx := context.Background()
-
+	s := quiet(testRunnerState("tart", 2), testRunnerState("docker", 1))
 	for _, id := range []string{"r_a", "r_b"} {
-		if err := s.acquire(ctx, "tart", id); err != nil {
-			t.Fatalf("acquiring for %s: %v", id, err)
+		if !s.take("tart", id, 0) {
+			t.Fatalf("no place for %s", id)
 		}
 	}
-
-	err := s.acquire(ctx, "tart", "r_c")
-	if err == nil {
+	if s.take("tart", "r_c", 0) {
 		t.Fatal("a third run took a slot on a runner with concurrency 2")
 	}
-
-	// Releasing one lets the waiter through, so the limit is a queue and not a
-	// wall: a run that waits for a slot is normal, and one that fails forever
-	// after a busy morning is not.
+	if got := s.full(); !slices.Equal(got, []string{"tart"}) {
+		t.Errorf("full: %q", got)
+	}
 	s.release("r_a")
-	if err := s.acquire(ctx, "tart", "r_c"); err != nil {
-		t.Fatalf("after a release, acquiring should succeed: %v", err)
+	if s.take("tart", "r_c", 1) {
+		t.Error("a run took the place that is left for one that came first")
+	}
+	if !s.take("tart", "r_c", 0) {
+		t.Error("the slot was not returned")
+	}
+	if s.take("nope", "r_x", 0) {
+		t.Error("a run has a place on a runner that does not exist")
 	}
 }
 
-// A waiter must be woken by a release rather than time out beside a free slot.
-func TestSlotsWakeAWaiterOnRelease(t *testing.T) {
-	s := newSlots([]*runnerState{testRunnerState("one", 1)}, 5*time.Second)
-	ctx := context.Background()
-
-	if err := s.acquire(ctx, "one", "r_first"); err != nil {
-		t.Fatal(err)
-	}
-
-	var wg sync.WaitGroup
-	wg.Add(1)
-	got := make(chan error, 1)
-	go func() {
-		defer wg.Done()
-		got <- s.acquire(ctx, "one", "r_second")
-	}()
-
-	time.Sleep(50 * time.Millisecond)
-	s.release("r_first")
-
-	select {
-	case err := <-got:
-		if err != nil {
-			t.Fatalf("the waiter should have been woken: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("a released slot did not wake the waiter")
-	}
-	wg.Wait()
-}
-
-// Acquire is idempotent per run, because the pool releases by run id as well
-// as the environment doing it on Close. Double accounting would leak the slot
-// on every run.
+// Taking is idempotent per run, because the pool releases by run id as well as
+// the run's own teardown. Double accounting would leak the slot on every run.
+// Each place given back is told once, and moving to another runner gives one
+// back.
 func TestSlotsAreIdempotentPerRun(t *testing.T) {
-	s := newSlots([]*runnerState{testRunnerState("one", 1)}, 50*time.Millisecond)
-	ctx := context.Background()
-
+	freed := 0
+	s := newSlots([]*runnerState{testRunnerState("one", 1), testRunnerState("two", 1)}, func() { freed++ })
 	for range 3 {
-		if err := s.acquire(ctx, "one", "r_same"); err != nil {
-			t.Fatalf("re-acquiring for the same run should be free: %v", err)
+		if !s.take("one", "r_same", 0) {
+			t.Fatal("re-acquiring for the same run should be free")
 		}
+	}
+	if !s.take("two", "r_same", 0) || !s.take("one", "r_next", 0) {
+		t.Error("a run that moved kept both places")
 	}
 	s.release("r_same")
-	s.release("r_same") // the pool's belt to the environment's braces
-
-	if err := s.acquire(ctx, "one", "r_next"); err != nil {
-		t.Fatalf("the slot was not returned: %v", err)
+	s.release("r_same") // the pool's belt to the teardown's braces
+	if freed != 2 {
+		t.Errorf("told of %d places freed, want 2", freed)
 	}
-}
-
-func TestSlotsRejectAnUnknownRunner(t *testing.T) {
-	s := newSlots([]*runnerState{testRunnerState("one", 1)}, time.Second)
-	if err := s.acquire(context.Background(), "nope", "r_x"); err == nil {
-		t.Error("acquiring on a runner that does not exist should fail loudly")
-	}
-}
-
-func TestSlotAcquireHonoursContextCancellation(t *testing.T) {
-	s := newSlots([]*runnerState{testRunnerState("one", 1)}, time.Minute)
-	ctx, cancel := context.WithCancel(context.Background())
-	if err := s.acquire(ctx, "one", "r_first"); err != nil {
-		t.Fatal(err)
-	}
-
-	done := make(chan error, 1)
-	go func() { done <- s.acquire(ctx, "one", "r_second") }()
-	time.Sleep(30 * time.Millisecond)
-	cancel()
-
-	select {
-	case err := <-done:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("waiting for a slot should end with the context: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("cancelling the run did not release its wait for a slot")
+	if got := s.holders("two"); len(got) != 0 {
+		t.Errorf("%q has the place still", got)
 	}
 }
 
@@ -140,7 +88,7 @@ func TestGatedExecutorRefusesAnUnavailableRunner(t *testing.T) {
 	fx := newFakeExecutor(t, "docker")
 	state := testRunnerState("docker-1", 1)
 	state.ex = fx
-	g := &gatedExecutor{inner: fx, state: state, slots: newSlots([]*runnerState{state}, time.Second)}
+	g := &gatedExecutor{inner: fx, state: state, slots: quiet(state)}
 
 	state.setAvailable(false, "docker daemon unreachable")
 	_, err := g.Prepare(context.Background(), executor.Spec{RunID: "r_x"})
@@ -185,50 +133,24 @@ func TestGatedExecutorAsksForTools(t *testing.T) {
 	}
 }
 
-// A failed Prepare must not keep the slot, or one broken run costs the runner
-// a permanent unit of concurrency.
-func TestGatedExecutorReleasesTheSlotWhenPrepareFails(t *testing.T) {
-	fx := newFakeExecutor(t, "docker")
-	fx.prepareErr = errBoom
-	state := testRunnerState("docker-1", 1)
-	state.ex = fx
-	s := newSlots([]*runnerState{state}, 50*time.Millisecond)
-	g := &gatedExecutor{inner: fx, state: state, slots: s}
-
-	if _, err := g.Prepare(context.Background(), executor.Spec{RunID: "r_fail"}); err == nil {
-		t.Fatal("Prepare should have failed")
-	}
-	if err := s.acquire(context.Background(), "docker-1", "r_next"); err != nil {
-		t.Errorf("the slot was not returned after a failed Prepare: %v", err)
-	}
-}
-
-// Closing the environment returns the slot and the active count, so the
-// heartbeat's view of the machine does not drift up over a day of building.
-func TestGatedEnvReleasesOnceOnClose(t *testing.T) {
+// Whatever way a run came to a full runner, no environment is made for it.
+func TestGatedExecutorRefusesARunWithoutAPlace(t *testing.T) {
 	fx := newFakeExecutor(t, "docker")
 	state := testRunnerState("docker-1", 1)
 	state.ex = fx
-	s := newSlots([]*runnerState{state}, 50*time.Millisecond)
+	s := quiet(state)
 	g := &gatedExecutor{inner: fx, state: state, slots: s}
-
-	env, err := g.Prepare(context.Background(), executor.Spec{RunID: "r_x"})
-	if err != nil {
+	if !s.take("docker-1", "r_has", 0) {
+		t.Fatal("no place on an empty runner")
+	}
+	if _, err := g.Prepare(t.Context(), executor.Spec{RunID: "r_has"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := state.info().Active; got != 1 {
-		t.Errorf("Active = %d while a run holds the environment, want 1", got)
+	if _, err := g.Prepare(t.Context(), executor.Spec{RunID: "r_not"}); err == nil {
+		t.Error("a second environment on a runner for one")
 	}
-	for range 3 {
-		if err := env.Close(context.Background()); err != nil {
-			t.Fatalf("Close must be idempotent: %v", err)
-		}
-	}
-	if got := state.info().Active; got != 0 {
-		t.Errorf("Active = %d after Close, want 0", got)
-	}
-	if err := s.acquire(context.Background(), "docker-1", "r_next"); err != nil {
-		t.Errorf("the slot was not returned on Close: %v", err)
+	if got := fx.order(); !slices.Equal(got, []string{"r_has"}) {
+		t.Errorf("prepared %q", got)
 	}
 }
 
@@ -240,7 +162,7 @@ func TestGatedExecutorDoesNotGateReapOrPreflight(t *testing.T) {
 	state := testRunnerState("docker-1", 1)
 	state.ex = fx
 	state.setAvailable(false, "down")
-	g := &gatedExecutor{inner: fx, state: state, slots: newSlots([]*runnerState{state}, time.Second)}
+	g := &gatedExecutor{inner: fx, state: state, slots: quiet(state)}
 
 	if err := g.Preflight(context.Background()); err != nil {
 		t.Errorf("Preflight on an unavailable runner should still run: %v", err)

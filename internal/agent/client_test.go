@@ -78,7 +78,7 @@ func TestApproveQueuesAParkedRun(t *testing.T) {
 	}
 
 	// And it is actually claimable, which is the whole point.
-	claimed, err := db.ClaimNext(ctx, []string{"test"})
+	claimed, err := db.ClaimNext(ctx, nil)
 	if err != nil {
 		t.Fatalf("an approved run was not enqueued: %v", err)
 	}

@@ -294,6 +294,64 @@ func TestSink_OneSinkPerRun(t *testing.T) {
 	}
 }
 
+// TestSink_ARunThatWaitedHasOneStream: it closes its log as it goes back to the
+// queue and opens it again when its turn comes (A133), whether or not the
+// control plane was there to take the first part meanwhile.
+func TestSink_ARunThatWaitedHasOneStream(t *testing.T) {
+	for _, away := range []bool{false, true} {
+		h := newHarness(t, nil)
+		seedRun(t, h.DB, "r_waits", protocol.StatePreparing)
+		h.AwaitConnected(t)
+		h.CP.WithholdLogAcks(away)
+
+		for from := uint64(1); from <= 3; from += 2 {
+			s, err := h.Logs(t.Context(), "r_waits")
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFrames(t, s, "r_waits", from, from+1, "line")
+			if from == 3 {
+				h.CP.WithholdLogAcks(false)
+			}
+			if err := s.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !away {
+				h.CP.Await(t, "the sink to be let go of", func() bool { return h.sinkFor("r_waits") == nil })
+			}
+		}
+		h.CP.Await(t, "both parts", func() bool { return len(h.CP.Frames("r_waits")) == 4 })
+		for i, f := range h.CP.Frames("r_waits") {
+			if f.Seq != uint64(i+1) {
+				t.Errorf("away %t: line %d has number %d", away, i+1, f.Seq)
+			}
+		}
+	}
+}
+
+// A sink that is about to be let go of when its run opens it again is kept.
+func TestSink_OpenedAgainAsItIsLetGoOf(t *testing.T) {
+	h := newHarness(t, nil)
+	seedRun(t, h.DB, "r_waits", protocol.StatePreparing)
+	if _, err := h.Logs(t.Context(), "r_waits"); err != nil {
+		t.Fatal(err)
+	}
+	s := h.sinkFor("r_waits")
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	if !s.finished() {
+		t.Fatal("a closed sink with nothing in it is not finished")
+	}
+	if _, err := h.Logs(t.Context(), "r_waits"); err != nil {
+		t.Fatal(err)
+	}
+	h.dropSink(s)
+	if h.sinkFor("r_waits") != s {
+		t.Error("the run writes to a sink that the broker has forgotten")
+	}
+}
+
 // TestSink_RejectsUnknownRunAndBadIDs keeps a traversal id from becoming a
 // buffer keyed on a path (INV-3, amendment A6), and keeps a sink for a run that
 // does not exist from failing halfway through a build instead of at the start.
