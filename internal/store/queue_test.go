@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"strconv"
 	"sync"
@@ -107,6 +109,29 @@ func TestClaimNext_LeavesWhatWaits(t *testing.T) {
 		if got.ID != step.want || (err != nil) != (step.want == "") {
 			t.Errorf("without %q claimed %q, want %q (%v)", step.except, got.ID, step.want, err)
 		}
+	}
+}
+
+// TestClaimNext_WritesNothingWhenThereIsNothingToClaim: an agent looks for work
+// as long as it runs. A look that takes the write lock stands in the way of a
+// run that has something to write, and sqlite lets waiting writers wait in no
+// order: one that others keep passing gives up after ten seconds.
+func TestClaimNext_WritesNothingWhenThereIsNothingToClaim(t *testing.T) {
+	d := newTestDB(t)
+	enqueue(t, d, "waits", 0)
+	err := d.tx(t.Context(), func(*sql.Tx) error { // somebody writes
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		if _, err := d.ClaimNext(ctx, []string{"waits"}); !errors.Is(err, ErrNotFound) {
+			t.Errorf("looking for work while somebody writes: %v, want that there is none", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := d.ClaimNext(t.Context(), nil); err != nil || r.ID != "waits" {
+		t.Errorf("claimed %q, %v", r.ID, err)
 	}
 }
 
