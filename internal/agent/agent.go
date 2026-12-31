@@ -303,7 +303,8 @@ type Agent struct {
 	runners []*runnerState
 	slots   *slots
 	// claiming is held from the look at which runners have room until the run
-	// that was claimed for one has its place (A133).
+	// that was claimed for one has its place (A133), and as the agent stops
+	// taking work, which is then between two claims and not inside one (A135).
 	claiming sync.Mutex
 	// pool is set as it starts, before anything claims.
 	pool *pool
@@ -616,12 +617,22 @@ func (a *Agent) awaitDrain(pool *pool) {
 // so a control plane sees the transition immediately rather than up to fifteen
 // seconds later.
 func (a *Agent) beginDrain() {
-	if a.draining.Swap(true) {
+	if a.hold(&a.draining) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	a.publishHealth(ctx)
+}
+
+// hold sets draining or paused, and reports whether it was set. Once it
+// returns, no claim is under way: each run that was claimed is active, and none
+// that has yet to have its turn gets one ([Agent.Take]). So what is active from
+// here on only becomes less, and an agent that is idle stays idle (A135).
+func (a *Agent) hold(flag *atomic.Bool) (was bool) {
+	a.claiming.Lock()
+	defer a.claiming.Unlock()
+	return flag.Swap(true)
 }
 
 // Draining reports whether the agent has stopped accepting new runs.

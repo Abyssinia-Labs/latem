@@ -143,7 +143,7 @@ func TestHomebrew_MovesOntoWhatBrewUpgradeInstalled(t *testing.T) {
 	if err := os.RemoveAll(filepath.Dir(filepath.Dir(f.keg("0.3.1")))); err != nil {
 		t.Fatal(err)
 	}
-	f.expectExec(t, f.keg("0.3.2"), claimSettle+2*time.Second)
+	f.expectExec(t, f.keg("0.3.2"), settle+2*time.Second)
 }
 
 // An upgrade is not a reason to hold work back: the agent takes runs as it
@@ -159,13 +159,13 @@ func TestHomebrew_WaitsForTheRunInFlightWithoutRefusingWork(t *testing.T) {
 	f.watch(t)
 
 	f.point(t, "0.3.2")
-	f.expectNoExec(t, claimSettle+500*time.Millisecond)
+	f.expectNoExec(t, settle+500*time.Millisecond)
 	if !p.accepts() {
 		t.Error("the agent stopped taking work to move onto a Homebrew upgrade")
 	}
 
 	f.a.forgetActive("r_busy")
-	f.expectExec(t, f.keg("0.3.2"), claimSettle+2*time.Second)
+	f.expectExec(t, f.keg("0.3.2"), settle+2*time.Second)
 }
 
 // `brew reinstall` pours the same version into a new keg: nothing to move for.
@@ -174,7 +174,7 @@ func TestHomebrew_TheSameVersionIsNothingToMoveFor(t *testing.T) {
 	f.versions[f.keg("0.3.1_1")] = "v0.3.1"
 	f.watch(t)
 	f.point(t, "0.3.1_1")
-	f.expectNoExec(t, claimSettle+300*time.Millisecond)
+	f.expectNoExec(t, settle+300*time.Millisecond)
 }
 
 // SIGUSR2 asks the link, not the keg this process came from: that is where
@@ -183,7 +183,7 @@ func TestHomebrew_SIGUSR2MovesWhereTheLinkLeads(t *testing.T) {
 	f := newBrewFixture(t, "v0.3.1", "0.3.1", "0.3.2")
 	f.point(t, "0.3.2")
 	f.a.Switch(context.Background())
-	f.expectExec(t, f.keg("0.3.2"), claimSettle+2*time.Second)
+	f.expectExec(t, f.keg("0.3.2"), settle+2*time.Second)
 }
 
 // The keg is Homebrew's. auto_update must neither ask the feed nor write a

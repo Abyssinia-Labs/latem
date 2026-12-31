@@ -116,7 +116,7 @@ func (p *pool) work(ctx context.Context) {
 // drain claims and executes until there is nothing claimable.
 func (p *pool) drain(ctx context.Context) {
 	for {
-		if ctx.Err() != nil || !p.accepts() {
+		if ctx.Err() != nil {
 			return
 		}
 		r, err := p.a.claimOne(ctx)
@@ -136,6 +136,11 @@ func (p *pool) drain(ctx context.Context) {
 
 // claimOne takes the next claimable run, or reports [store.ErrNotFound].
 //
+// Whether the pool takes work is asked under claiming, and [Agent.hold] says
+// that it doesn't under the same lock. Asked before it, the answer can be out
+// of date by the time of the claim, and an agent that is stopping has then
+// begun a build (A135).
+//
 // It refuses to claim at all when no runner can execute anything. §20 says
 // never accept a run onto a runner that cannot execute it, and the honest
 // reading on a machine where every runner is dark is to leave the work queued:
@@ -147,6 +152,9 @@ func (a *Agent) claimOne(ctx context.Context) (store.Run, error) {
 	}
 	a.claiming.Lock()
 	defer a.claiming.Unlock()
+	if !a.pool.accepts() {
+		return store.Run{}, store.ErrNotFound
+	}
 	r, err := a.db.ClaimNext(ctx, a.leftAlone())
 	if err != nil {
 		return store.Run{}, err
@@ -234,8 +242,7 @@ func (p *pool) end(runID string) {
 
 // accepts reports whether the pool may still claim.
 func (p *pool) accepts() bool {
-	// Two flags rather than one, and both are checked here because this is the
-	// only place a run is taken on. draining is final; paused is self-update
+	// Two flags rather than one. draining is final; paused is self-update
 	// holding the door for a few minutes (§20).
 	if p.a.draining.Load() || p.a.paused.Load() {
 		return false
