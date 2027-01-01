@@ -123,7 +123,7 @@ func (f *updateFixture) installed(t *testing.T) string {
 func TestSelfUpdate_ReplacesTheBinaryAndReExecs(t *testing.T) {
 	f := newUpdateFixture(t, true)
 
-	f.a.updateOnce(context.Background(), f.src, f.target)
+	f.a.updateOnce(context.Background(), f.src, f.target, false)
 
 	if got := f.installed(t); got != "the new binary" {
 		t.Errorf("the binary on disk is %q, want the downloaded one", got)
@@ -155,7 +155,7 @@ func TestSelfUpdate_WillNotReplaceTheBinaryUnderARunningBuild(t *testing.T) {
 	f.a.noteActive("r_busy", "app")
 
 	start := time.Now()
-	f.a.updateOnce(context.Background(), f.src, f.target)
+	f.a.updateOnce(context.Background(), f.src, f.target, false)
 	waited := time.Since(start)
 
 	if got := f.installed(t); got != "the old binary" {
@@ -192,7 +192,7 @@ func TestSelfUpdate_WaitsForTheRunToFinish(t *testing.T) {
 		f.a.forgetActive("r_finishing")
 	}()
 
-	f.a.updateOnce(context.Background(), f.src, f.target)
+	f.a.updateOnce(context.Background(), f.src, f.target, false)
 
 	if got := f.installed(t); got != "the new binary" {
 		t.Errorf("the update did not happen once the run finished: on disk is %q", got)
@@ -222,7 +222,7 @@ func TestSelfUpdate_StopsClaimingWhileItWaits(t *testing.T) {
 		time.Sleep(250 * time.Millisecond)
 		paused <- !p.accepts()
 	}()
-	f.a.updateOnce(context.Background(), f.src, f.target)
+	f.a.updateOnce(context.Background(), f.src, f.target, false)
 
 	if !<-paused {
 		t.Error("the pool was still claiming runs while self-update waited for it to go idle")
@@ -245,7 +245,7 @@ func TestSelfUpdate_WaitsForAClaimUnderWay(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		f.a.updateOnce(context.Background(), f.src, f.target)
+		f.a.updateOnce(context.Background(), f.src, f.target, false)
 	}()
 	select {
 	case <-done:
@@ -268,7 +268,7 @@ func TestSelfUpdate_NothingToDo(t *testing.T) {
 	f := newUpdateFixture(t, true)
 	f.src.checkErr = selfupdate.ErrUpToDate
 
-	f.a.updateOnce(context.Background(), f.src, f.target)
+	f.a.updateOnce(context.Background(), f.src, f.target, false)
 
 	if _, fetches := f.src.counts(); fetches != 0 {
 		t.Errorf("an up-to-date agent downloaded %d asset(s)", fetches)
@@ -288,7 +288,7 @@ func TestSelfUpdate_ARefusedReleaseChangesNothing(t *testing.T) {
 	f := newUpdateFixture(t, true)
 	f.src.fetchErr = errors.New("checksums file is not signed by the key this build trusts")
 
-	f.a.updateOnce(context.Background(), f.src, f.target)
+	f.a.updateOnce(context.Background(), f.src, f.target, false)
 
 	if got := f.installed(t); got != "the old binary" {
 		t.Errorf("a refused release was installed: %q", got)

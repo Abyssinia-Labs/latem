@@ -1,6 +1,7 @@
 package native
 
 import (
+	"math"
 	"os/exec"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ func (t *table) now() int64                       { return t.clock }
 func (t *table) set(ps []proc, u map[int]procUse) { t.procs, t.uses = ps, u }
 
 func sec(cpu float64, held int64) procUse {
-	return procUse{cpu: time.Duration(cpu * float64(time.Second)), held: held}
+	return procUse{cpu: time.Duration(math.Round(cpu * float64(time.Second))), held: held}
 }
 
 func looked(t *testing.T, tr *tracker, cpu float64, held int64) {
@@ -29,7 +30,7 @@ func looked(t *testing.T, tr *tracker, cpu float64, held int64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := time.Duration(cpu * float64(time.Second)); u.CPU != want || u.Memory != held {
+	if want := time.Duration(math.Round(cpu * float64(time.Second))); u.CPU != want || u.Memory != held {
 		t.Errorf("used %s and holds %d, want %s and %d", u.CPU, u.Memory, want, held)
 	}
 }

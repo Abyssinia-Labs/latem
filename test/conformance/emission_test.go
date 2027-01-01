@@ -81,6 +81,7 @@ func TestConformance_AgentEmissions(t *testing.T) {
 		LogMode:        remote.LogsAlways,
 		RequestTimeout: 20 * time.Second,
 		Setup:          answerSetup,
+		SelfUpdate:     answerSelfUpdate,
 		// A132: this machine's clock, and when its agent started by it.
 		Clock: func() (now, started time.Time) {
 			started = time.Date(2026, 12, 30, 9, 12, 44, 103926000, time.UTC)
@@ -108,6 +109,7 @@ func TestConformance_AgentEmissions(t *testing.T) {
 	}
 
 	yes, no := true, false
+	updatesAt := time.Date(2026, 12, 31, 9, 15, 0, 0, time.UTC)
 	// --- heartbeat (§4.5) ---------------------------------------------------
 	if err := b.Heartbeat(ctx, protocol.MachineHealth{
 		MachineID: "mac-mini-01", AgentVer: "0.4.1", OS: "darwin", Arch: "arm64",
@@ -174,6 +176,11 @@ func TestConformance_AgentEmissions(t *testing.T) {
 		InstallTools: &yes,
 		// A129: whose release it takes, and the page that one is signed on.
 		ReleaseKey: "2DA4-5F2C-D1F9-C8E6", ReleaseOrigin: "https://gatherd.dev",
+		// A136: its own updates, and the one it waits to install.
+		SelfUpdate: &protocol.SelfUpdateStatus{
+			Automatic: true, Web: true, Installer: protocol.SelfUpdateByLatem, CheckedAt: updatesAt,
+			State: protocol.SelfUpdateWaiting, To: "v0.22.0", Since: updatesAt, Runs: 1,
+		},
 	}); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
@@ -189,8 +196,33 @@ func TestConformance_AgentEmissions(t *testing.T) {
 		Tools: &protocol.Tools{Have: []protocol.Tool{}},
 		// And no is said: absent is an agent from before A124.
 		InstallTools: &no,
+		// A136: both settings are said when they are off, too.
+		SelfUpdate: &protocol.SelfUpdateStatus{Installer: protocol.SelfUpdateByHomebrew},
 	}); err != nil {
 		t.Fatalf("heartbeat: %v", err)
+	}
+	// A136: every other place an update can stand. Why is a word of the list.
+	for _, s := range []protocol.SelfUpdateStatus{
+		{Installer: protocol.SelfUpdateByHand, Web: true},
+		{Installer: protocol.SelfUpdateByLatem, State: protocol.SelfUpdateDownloading, To: "v0.22.0"},
+		{Installer: protocol.SelfUpdateByLatem, State: protocol.SelfUpdateInstalling, To: "v0.22.0"},
+		{Installer: protocol.SelfUpdateByLatem, State: protocol.SelfUpdateHeld, To: "v0.22.0"},
+		{Installer: protocol.SelfUpdateByLatem, State: protocol.SelfUpdateLate, To: "v0.22.0"},
+		{Installer: protocol.SelfUpdateByLatem, State: protocol.SelfUpdateRefused, To: "v0.22.0"},
+		{Installer: protocol.SelfUpdateByLatem, State: protocol.SelfUpdateFailed, Why: protocol.SelfUpdateWhyFeed},
+		{Installer: protocol.SelfUpdateByLatem, State: protocol.SelfUpdateFailed, To: "v0.22.0", Why: protocol.SelfUpdateWhyDownload},
+		{Installer: protocol.SelfUpdateByLatem, State: protocol.SelfUpdateFailed, To: "v0.22.0", Why: protocol.SelfUpdateWhyInstall},
+		{Installer: protocol.SelfUpdateByLatem, State: protocol.SelfUpdateFailed, To: "v0.22.0", Why: protocol.SelfUpdateWhyRestart},
+		{Installer: protocol.SelfUpdateByLatem, State: protocol.SelfUpdateFailed, To: "v0.22.0", Why: protocol.SelfUpdateWhyConfig},
+	} {
+		if s.Installer == protocol.SelfUpdateByLatem {
+			s.Automatic, s.Web, s.CheckedAt, s.Since = true, true, updatesAt, updatesAt
+		}
+		if err := b.Heartbeat(ctx, protocol.MachineHealth{
+			MachineID: "mac-mini-01", AgentVer: "0.21.0", OS: "linux", Arch: "amd64", SelfUpdate: &s,
+		}); err != nil {
+			t.Fatalf("heartbeat: %v", err)
+		}
 	}
 
 	// --- claim (§4.6) -------------------------------------------------------
@@ -452,6 +484,14 @@ func TestConformance_AgentEmissions(t *testing.T) {
 		t.Fatalf("id_token: got %v, want the recorder's E_ID_TOKEN_PERMISSION", err)
 	}
 
+	// --- self_update, agent → server (§4.11, A136) --------------------------
+	//
+	// Sent because the hello said 2.19. The recorder says another machine goes
+	// first.
+	if ok, why, err := b.MaySelfUpdate(ctx, "v0.22.0"); err != nil || ok || why != "another machine goes first" {
+		t.Fatalf("self_update: got %v, %q, %v; want the recorder's E_UPDATE_HELD", ok, why, err)
+	}
+
 	// --- ack, agent → server (§4.7) -----------------------------------------
 	//
 	// The agent only produces one in answer to a command, so a command has to
@@ -469,7 +509,10 @@ func TestConformance_AgentEmissions(t *testing.T) {
 	// And one that is a refusal with its code (A124).
 	rec.push(t, []byte(`{"kind":"command","id":"s57abc","protocol_version":"2.14","command":{`+
 		`"kind":"setup","setup":{"id":"s-off","tools":["go"],"origin":{"kind":"manual","requested_at":"2026-12-29T10:15:00Z"}}}}`))
-	waitFor(t, "the refusal's ack", 20*time.Second, func() bool { return ackCode(rec, "s57abc") == string(protocol.ErrSetupOff) })
+	waitFor(t, "the refusal's ack", 20*time.Second, func() bool {
+		code, _ := ackCode(rec, "s57abc")
+		return code == string(protocol.ErrSetupOff)
+	})
 
 	// --- the second resume shape: a machine with nothing in flight ----------
 	//
@@ -543,13 +586,13 @@ func compareCorpus(t *testing.T, want, got []string) {
 }
 
 // agentKinds is docs/PROTOCOL.md §2.4's agent-to-server half.
-var agentKinds = []string{"resume", "update", "logs", "heartbeat", "claim", "ack", "plan", "id_token"}
+var agentKinds = []string{"resume", "update", "logs", "heartbeat", "claim", "ack", "plan", "id_token", "self_update"}
 
 // assertEveryAgentKindIsCovered stops the corpus from silently shrinking.
 //
 // A golden-file test that compares a set against a set is exactly as good as
 // the set it was given: delete the heartbeat call above and both sides agree
-// on five kinds, forever. The eight kinds are named in the protocol document,
+// on five kinds, forever. The nine kinds are named in the protocol document,
 // so they are named here too.
 func assertEveryAgentKindIsCovered(t *testing.T, got []string) {
 	t.Helper()
@@ -571,7 +614,7 @@ func assertEveryAgentKindIsCovered(t *testing.T, got []string) {
 	}
 	for _, k := range agentKinds {
 		if seen[k] == 0 {
-			t.Errorf("the corpus covers no %q frame; docs/PROTOCOL.md §2.4 lists eight kinds the "+
+			t.Errorf("the corpus covers no %q frame; docs/PROTOCOL.md §2.4 lists nine kinds the "+
 				"agent emits and this test must drive all of them", k)
 		}
 	}
@@ -586,14 +629,15 @@ func assertEveryAgentKindIsCovered(t *testing.T, got []string) {
 // never advance a resume point.
 func TestConformance_EnvelopeIDsMatchTheDocumentedTable(t *testing.T) {
 	wantsID := map[string]bool{
-		"resume":    false,
-		"heartbeat": false,
-		"claim":     true,
-		"update":    true,
-		"logs":      true,
-		"ack":       true,
-		"plan":      true,
-		"id_token":  true,
+		"resume":      false,
+		"heartbeat":   false,
+		"claim":       true,
+		"update":      true,
+		"logs":        true,
+		"ack":         true,
+		"plan":        true,
+		"id_token":    true,
+		"self_update": true,
 	}
 
 	for _, line := range readCorpus(t, agentCorpus) {

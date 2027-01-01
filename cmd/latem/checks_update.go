@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
+	"github.com/Abyssinia-Labs/latem/internal/config"
 	"github.com/Abyssinia-Labs/latem/internal/selfupdate"
 )
 
@@ -97,4 +99,12 @@ func (d *doctor) checkSelfUpdate(ctx context.Context) []check {
 			fmt.Sprintf("on; %s is available and this machine is on %s", rel.Version, version),
 			"# nothing to do: the agent installs it when no run is in flight")}
 	}
+}
+
+// setAutoUpdate writes [agent] auto_update.
+func setAutoUpdate(paths config.Paths, on bool) error {
+	_, err := editConfig(paths, func(body string) (string, error) {
+		return setTableKey(body, []string{"agent"}, []string{"machine"}, "auto_update", strconv.FormatBool(on))
+	})
+	return err
 }

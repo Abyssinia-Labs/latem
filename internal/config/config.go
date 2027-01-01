@@ -289,7 +289,14 @@ type Agent struct {
 	// **A build with no embedded signing key refuses the value at load**
 	// rather than accepting it and declining every release in a log nobody
 	// reads. See validateAgent.
+	//
+	// The agent acts on the file and not on the value it holds in memory, with
+	// [Config.UpdatesNow], so a change needs no reload.
 	AutoUpdate bool `toml:"auto_update"`
+	// WebUpdates lets a control plane turn AutoUpdate on and off, and have the
+	// agent look for a release now (A136). On unless the file says false. It
+	// can say nothing else about an update: see [protocol.SelfUpdateRequest].
+	WebUpdates bool `toml:"web_updates"`
 	// InstallTools lets something that is not a person at this machine have
 	// it install tools of latem's own list, by name: a control plane's
 	// `setup` (A124). Off unless a person said yes to it at this machine's

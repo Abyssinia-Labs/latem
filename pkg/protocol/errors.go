@@ -80,6 +80,23 @@ const (
 	ErrAgentDown ErrorCode = "E_AGENT_DOWN"
 )
 
+// Answers about the agent's own updates (2.19, A136). None is a run outcome, so
+// none appears in [Update.ErrorCode], and [ErrorCode.Valid] reports false for
+// each. The first three refuse a self_update; the last answers a
+// [SelfUpdateAsk].
+const (
+	// ErrUpdateOff is a machine whose config says [agent] web_updates = false.
+	ErrUpdateOff ErrorCode = "E_UPDATE_OFF"
+	// ErrUpdateUnavailable is an agent that cannot replace itself: Homebrew
+	// installed it, or it is a build that trusts no release key.
+	ErrUpdateUnavailable ErrorCode = "E_UPDATE_UNAVAILABLE"
+	// ErrUpdateConfig is a config.toml the agent could not change, or that
+	// does not load.
+	ErrUpdateConfig ErrorCode = "E_UPDATE_CONFIG"
+	// ErrUpdateHeld is a control plane saying that another machine goes first.
+	ErrUpdateHeld ErrorCode = "E_UPDATE_HELD"
+)
+
 // Denials of an identity token (2.11, A121). These answer an
 // [IDTokenRequest] in a refusing [Ack]'s Code; none is a run outcome, so none
 // appears in [Update.ErrorCode], and [ErrorCode.Valid] reports false for each.

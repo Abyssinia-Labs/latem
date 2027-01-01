@@ -131,6 +131,9 @@ func (b *Broker) dispatch(ctx context.Context, conn net.Conn, cmd protocol.Comma
 		// a person's rules and a person's config (A124).
 		b.respond(conn, errReply("the local socket does not take setup; at this machine there is `latem setup apply <tool>`"))
 		return false
+	case protocol.CommandSelfUpdate:
+		b.respond(conn, errReply("the local socket does not take self_update; at this machine there is `latem update`, and [agent] auto_update in config.toml"))
+		return false
 	default:
 		// Unreachable: the decoder closes the kind set (INV-2). It is here so
 		// that a third kind added to pkg/protocol without a handler is a

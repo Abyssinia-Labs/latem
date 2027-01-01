@@ -245,6 +245,16 @@ A latem from before it refuses a config.toml with the line in it. Before you go
 back to an older version, run `latem setup apply install-tools --off`, which takes
 the line out.
 
+**`auto_update = true` under `[agent]` has latem update itself**, once a day and only
+while no job runs. The machine's page on latem.dev has the same switch, and writes this
+line. It can also ask the machine to look now. It can't say which version: the machine
+takes only a newer release signed with latem's key (A136).
+
+**`web_updates = false` under `[agent]` keeps that to the machine**: latem.dev then shows
+the setting and can't change it. Both lines are read from the file when they count, so
+neither needs a reload. A latem from before `web_updates` refuses a config.toml with the line
+in it, so take it out before you go back to an older version.
+
 **`[docker] host` is where this machine's Docker daemon is** (A111), for an
 engine that does not answer at `/var/run/docker.sock`: Colima, OrbStack, Kiri,
 Rancher Desktop.

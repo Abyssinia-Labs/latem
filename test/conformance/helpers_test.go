@@ -169,6 +169,10 @@ func (r *recorder) maybeAck(ctx context.Context, conn *websocket.Conn, data []by
 		ack := fmt.Sprintf(`{"kind":"ack","id":%q,"protocol_version":"2.14","ack":{"ok":false,"code":"E_ID_TOKEN_PERMISSION"}}`, env.ID)
 		_ = conn.Write(ctx, websocket.MessageText, []byte(ack))
 		return
+	case "self_update":
+		ack := fmt.Sprintf(`{"kind":"ack","id":%q,"protocol_version":"2.19","ack":{"ok":false,"code":"E_UPDATE_HELD","error":"another machine goes first"}}`, env.ID)
+		_ = conn.Write(ctx, websocket.MessageText, []byte(ack))
+		return
 	default:
 		return // resume, heartbeat and ack want no answer (PROTOCOL §2.1)
 	}

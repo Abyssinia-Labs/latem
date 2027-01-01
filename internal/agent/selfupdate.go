@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Abyssinia-Labs/latem/internal/selfupdate"
+	"github.com/Abyssinia-Labs/latem/pkg/protocol"
 )
 
 // Self-update, RUNNER_SPEC §20: check a release feed daily, verify a minisign
@@ -51,6 +52,10 @@ const (
 	// today happens tomorrow. A machine that is never idle for ten minutes is
 	// a machine whose operator would rather have the builds.
 	DefaultUpdateIdleWait = 10 * time.Minute
+
+	// DefaultUpdateRetry is how long a machine that was told to let another go
+	// first waits before it asks again (A136).
+	DefaultUpdateRetry = time.Hour
 )
 
 // releaseSource is the seam over internal/selfupdate. A test supplies one that
@@ -60,85 +65,153 @@ type releaseSource interface {
 	Fetch(ctx context.Context, rel selfupdate.Release, dir string) (string, error)
 }
 
-// updateLoop is the daily check. It exists only when auto_update is on.
+// updateLoop checks once a day while auto_update is on, and whenever a control
+// plane asks (A136).
 func (a *Agent) updateLoop(ctx context.Context) {
-	if !a.cfg.Agent.AutoUpdate {
-		return
-	}
+	automatic, _, _ := a.current().UpdatesNow()
 	if link, ok := a.homebrew(); ok {
 		// Homebrew's keg is Homebrew's to replace; [Agent.homebrewLoop]
 		// follows what it installs instead (A78). Said once, at start, and by
 		// doctor whenever it runs.
-		a.log.Warn("agent.auto_update is on, and this binary is Homebrew's, so it does not replace itself; "+
-			"`brew upgrade latem` updates it, and the agent moves onto what that installs",
-			"link", link)
+		if automatic {
+			a.log.Warn("agent.auto_update is on, and this binary is Homebrew's, so it does not replace itself; "+
+				"`brew upgrade latem` updates it, and the agent moves onto what that installs",
+				"link", link)
+		}
 		return
 	}
 	src, err := a.releases()
 	if err != nil {
 		// The config loader refuses auto_update on a build with no trusted
-		// key, so reaching this is either a test or a build whose embedded key
-		// is malformed. Say so once rather than daily.
-		a.log.Error("self-update is enabled and cannot run", "err", err)
+		// key, so reaching this with it on is either a test or a build whose
+		// embedded key is malformed. Say so once rather than daily.
+		if automatic {
+			a.log.Error("self-update is enabled and cannot run", "err", err)
+		}
 		return
 	}
 
 	t := time.NewTicker(a.updateEvery)
 	defer t.Stop()
+	// Set while another machine goes first: looked at again sooner than
+	// tomorrow.
+	var retry <-chan time.Time
 	// Not at startup. A machine that has just been restarted — by a service
 	// manager, by a reboot, or by the previous update — is the worst moment to
 	// replace its own binary, and the operator watching that restart did not
 	// ask for a second one.
 	for {
+		asked := false
 		select {
 		case <-ctx.Done():
 			return
+		case <-a.updates.now:
+			asked = true
+		case <-a.updates.look:
 		case <-t.C:
-			// Resolved every cycle rather than once. An agent can outlive a
-			// reinstall that moved its binary, and a path cached at startup
-			// would rename a new release over a file nothing executes.
-			target, err := runningBinary()
-			if err != nil {
-				a.log.Error("self-update: cannot locate the running binary", "err", err)
+		case <-retry:
+		}
+		if !asked {
+			// The file and not the config in memory: it may have been turned
+			// off since, here or from the web.
+			if on, _, err := a.current().UpdatesNow(); err != nil || !on {
+				retry = nil
 				continue
 			}
-			a.updateOnce(ctx, src, target)
+		}
+		// Resolved every cycle rather than once. An agent can outlive a
+		// reinstall that moved its binary, and a path cached at startup
+		// would rename a new release over a file nothing executes.
+		target, err := runningBinary()
+		if err != nil {
+			a.log.Error("self-update: cannot locate the running binary", "err", err)
+			if asked {
+				a.sayUpdate(protocol.SelfUpdateFailed, "", protocol.SelfUpdateWhyInstall)
+			}
+			continue
+		}
+		retry = nil
+		if a.updateOnce(ctx, src, target, asked) {
+			retry = time.After(a.updateRetry)
 		}
 	}
 }
 
 // updateOnce performs one check-and-maybe-replace cycle against the binary at
-// target.
-func (a *Agent) updateOnce(ctx context.Context, src releaseSource, target string) {
+// target. asked is one a person asked for, which no other machine goes before.
+// It reports whether to look again sooner than tomorrow.
+func (a *Agent) updateOnce(ctx context.Context, src releaseSource, target string, asked bool) (soon bool) {
 	if a.switching.Load() {
 		// A SIGUSR2 is already moving this agent onto the binary on disk,
 		// and a second pause-and-swap would race it (A56).
 		a.log.Debug("self-update: a move onto the binary on disk is pending; skipping this check")
-		return
+		return false
 	}
+	ctx, over := a.updates.begin(ctx, asked)
+	defer over()
+
 	rel, err := src.Check(ctx)
 	switch {
 	case errors.Is(err, selfupdate.ErrUpToDate):
 		a.log.Debug("self-update: already current", "version", a.version)
-		return
+		a.updates.checked(a.now())
+		a.sayUpdate("", "", "")
+		return false
+	case ctx.Err() != nil:
+		a.stoppedUpdate("")
+		return false
 	case err != nil:
 		// A feed that is unreachable, rate-limited, or answering nonsense is
 		// not a failure of this machine, and a daily Error would train an
-		// operator to ignore the log. It is still worth saying.
+		// operator to ignore the log. It is still worth saying, and worth
+		// saying to the person who is waiting for it.
 		a.log.Warn("self-update: could not check for a release", "err", err)
-		return
+		if asked {
+			a.sayUpdate(protocol.SelfUpdateFailed, "", protocol.SelfUpdateWhyFeed)
+		}
+		return false
+	}
+	a.updates.checked(a.now())
+
+	if !asked && a.mayUpdate != nil {
+		ok, why, err := a.mayUpdate(ctx, rel.Version)
+		switch {
+		case ctx.Err() != nil:
+			a.stoppedUpdate(rel.Version)
+			return false
+		case err != nil:
+			// No answer is not a yes: the answer may be that this release
+			// stopped the machine before this one (A136).
+			a.log.Warn("self-update: could not ask whether another machine goes first; asking again later",
+				"release", rel.Version, "err", err)
+			return true
+		case !ok:
+			a.log.Info("self-update: another machine updates first", "release", rel.Version, "why", why)
+			a.sayUpdate(protocol.SelfUpdateHeld, rel.Version, "")
+			return true
+		}
 	}
 
 	a.log.Info("self-update: a newer release is available",
 		"release", rel.Version, "running", a.version, "target", target)
+	a.sayUpdate(protocol.SelfUpdateDownloading, rel.Version, "")
 
 	// Staged beside the binary it replaces, because the rename that makes the
 	// swap atomic cannot cross a filesystem — and ~/.latem is frequently not
 	// on the same one as ~/.local/bin.
 	staged, err := src.Fetch(ctx, rel, filepath.Dir(target))
-	if err != nil {
+	switch {
+	case err != nil && ctx.Err() != nil:
+		a.stoppedUpdate(rel.Version)
+		return false
+	case errors.Is(err, selfupdate.ErrUnsigned):
 		a.log.Error("self-update: refusing this release", "release", rel.Version, "err", err)
-		return
+		a.sayUpdate(protocol.SelfUpdateRefused, rel.Version, "")
+		return false
+	case err != nil:
+		a.log.Error("self-update: refusing this release", "release", rel.Version, "err", err)
+		a.sayUpdate(protocol.SelfUpdateFailed, rel.Version, protocol.SelfUpdateWhyDownload)
+		return false
 	}
 
 	// Everything above is reversible. From here it is not, so the ordering is
@@ -146,17 +219,48 @@ func (a *Agent) updateOnce(ctx context.Context, src releaseSource, target string
 	a.pauseClaims()
 	defer a.resumeClaims()
 
-	if !a.awaitIdle(ctx, a.updateIdleWait) {
+	if a.activeRuns() > 0 {
+		a.sayUpdate(protocol.SelfUpdateWaiting, rel.Version, "")
+	}
+	idle := a.awaitIdle(ctx, a.updateIdleWait)
+	switch {
+	case !a.updates.commit(ctx):
+		_ = os.Remove(staged)
+		a.stoppedUpdate(rel.Version)
+		return false
+	case !idle:
 		_ = os.Remove(staged)
 		a.log.Info("self-update: still busy, leaving this release for the next check",
 			"release", rel.Version, "waited", a.updateIdleWait)
-		return
+		a.sayUpdate(protocol.SelfUpdateLate, rel.Version, "")
+		return false
+	}
+	// The new binary reads config.toml as it starts. One that does not load
+	// would leave a machine whose agent cannot start, and nobody near it.
+	if on, _, err := a.current().UpdatesNow(); err != nil || (!on && !asked) {
+		_ = os.Remove(staged)
+		if err != nil {
+			a.log.Error("self-update: config.toml does not load, so the new latem could not start; not installing it",
+				"release", rel.Version, "err", err)
+			a.sayUpdate(protocol.SelfUpdateFailed, rel.Version, protocol.SelfUpdateWhyConfig)
+			return false
+		}
+		a.stoppedUpdate(rel.Version)
+		return false
 	}
 
+	a.sayUpdate(protocol.SelfUpdateInstalling, rel.Version, "")
+	if len(a.brokers) > 0 {
+		// Now and not by the beat this rings: the process ends before that.
+		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		a.publishHealth(hctx)
+		cancel()
+	}
 	if err := selfupdate.Install(staged, target); err != nil {
 		_ = os.Remove(staged)
 		a.log.Error("self-update: could not replace the binary", "err", err)
-		return
+		a.sayUpdate(protocol.SelfUpdateFailed, rel.Version, protocol.SelfUpdateWhyInstall)
+		return false
 	}
 	a.log.Info("self-update: installed", "release", rel.Version, "path", target)
 
@@ -169,7 +273,9 @@ func (a *Agent) updateOnce(ctx context.Context, src releaseSource, target string
 		a.log.Error("self-update: installed but could not re-exec; "+
 			"this process keeps running the old binary until it restarts",
 			"version", a.version, "installed", rel.Version, "err", err)
+		a.sayUpdate(protocol.SelfUpdateFailed, rel.Version, protocol.SelfUpdateWhyRestart)
 	}
+	return false
 }
 
 // releases builds the real release source.

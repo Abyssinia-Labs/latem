@@ -279,6 +279,8 @@ type machineOptions struct {
 	// install_tools (A124).
 	remoteURL    string
 	installTools bool
+	// agent is more lines of [agent].
+	agent string
 	// repoLines are more lines of [repos.app], and tables more tables.
 	repoLines, tables string
 	// mutate adjusts the agent options after the defaults are applied.
@@ -333,6 +335,7 @@ id   = "mch_invariants"
 [agent]
 shutdown_grace = "5s"
 install_tools  = %v
+%s
 queue_ttl      = %q
 
 [broker.local]
@@ -354,7 +357,7 @@ concurrency = 1
 
   [runner.native]
   min_free_gb = 0.001
-`, opts.installTools, opts.queueTTL, remote, repo, opts.allowedRefs, opts.approvalTTL, opts.repoLines, opts.tables)
+`, opts.installTools, opts.agent, opts.queueTTL, remote, repo, opts.allowedRefs, opts.approvalTTL, opts.repoLines, opts.tables)
 
 	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)

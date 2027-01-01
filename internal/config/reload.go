@@ -82,6 +82,21 @@ func (c *Config) InstallToolsNow() bool {
 	return err == nil && now.Agent.InstallTools
 }
 
+// UpdatesNow is [agent] auto_update and web_updates as config.toml has them on
+// disk now (A136). A file that is gone or does not load says neither: an agent
+// that replaced itself then would not start again. A config that came from no
+// file says what it holds.
+func (c *Config) UpdatesNow() (automatic, web bool, err error) {
+	if c.source == nil {
+		return c.Agent.AutoUpdate, c.Agent.WebUpdates, nil
+	}
+	now, err := Load(*c.source)
+	if err != nil {
+		return false, false, err
+	}
+	return now.Agent.AutoUpdate, now.Agent.WebUpdates, nil
+}
+
 // RequiresRestart describes the differences between two configs that a SIGHUP
 // cannot apply.
 //
@@ -101,9 +116,8 @@ func (c *Config) InstallToolsNow() bool {
 //     at startup and keeps both for its life. Rotating the token's *contents*
 //     needs nothing: it is re-read on every dial. Pointing it at a different
 //     file, or a different control plane, does (A54).
-//   - agent.queue_ttl, agent.remote_logs, agent.shutdown_grace and
-//     agent.auto_update — each is handed to a broker, the drain timer or the
-//     update loop as it starts (A54).
+//   - agent.queue_ttl, agent.remote_logs and agent.shutdown_grace — each is
+//     handed to a broker or the drain timer as it starts (A54).
 //   - [secrets] — the resolution chain is built once, with its commands
 //     parsed, and every run resolves through that chain (A54).
 //
@@ -156,9 +170,6 @@ func RequiresRestart(old, next *Config) []string {
 	if old.Agent.ShutdownGrace != next.Agent.ShutdownGrace {
 		note("agent.shutdown_grace changed from %s to %s",
 			old.Agent.ShutdownGrace.Duration(), next.Agent.ShutdownGrace.Duration())
-	}
-	if old.Agent.AutoUpdate != next.Agent.AutoUpdate {
-		note("agent.auto_update changed from %v to %v", old.Agent.AutoUpdate, next.Agent.AutoUpdate)
 	}
 	if old.Docker.Host != next.Docker.Host {
 		// The docker runners and the volume caches dial it once, at start.
@@ -236,10 +247,12 @@ func merge(old, next *Config) *Config {
 
 	// [agent] is restart-only but for log retention, which the daily
 	// maintenance pass reads afresh each time it runs, and install_tools,
-	// which is read from the file itself wherever it counts (A124).
-	retention, installTools := merged.Agent.LogRetention, merged.Agent.InstallTools
+	// auto_update and web_updates, which are read from the file itself wherever
+	// they count (A124, A136).
+	said := merged.Agent
 	merged.Agent = old.Agent
-	merged.Agent.LogRetention, merged.Agent.InstallTools = retention, installTools
+	merged.Agent.LogRetention, merged.Agent.InstallTools = said.LogRetention, said.InstallTools
+	merged.Agent.AutoUpdate, merged.Agent.WebUpdates = said.AutoUpdate, said.WebUpdates
 
 	// Paths derive from the config directory, which cannot change under a
 	// reload, and from work_dir, the socket and the token file, which are

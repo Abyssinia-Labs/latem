@@ -403,21 +403,23 @@ func (a *Agent) startRemoteBroker() error {
 		return nil
 	}
 	brk, err := remote.Open(remote.Options{
-		URL:       a.cfg.Broker.Remote.URL,
-		TokenFile: a.cfg.Paths.TokenFile,
-		MachineID: a.cfg.Machine.ID,
-		Store:     a.db,
-		Artifacts: artifact.Source{DB: a.db, Root: a.cfg.Paths.Artifacts},
-		Setup:     a.acceptSetup,
-		QueueTTL:  a.queueTTL(),
-		LogMode:   remote.LogMode(a.cfg.Agent.RemoteLogs),
-		Clock:     func() (now, started time.Time) { return a.now(), a.began() },
-		Logger:    a.log,
+		URL:        a.cfg.Broker.Remote.URL,
+		TokenFile:  a.cfg.Paths.TokenFile,
+		MachineID:  a.cfg.Machine.ID,
+		Store:      a.db,
+		Artifacts:  artifact.Source{DB: a.db, Root: a.cfg.Paths.Artifacts},
+		Setup:      a.acceptSetup,
+		SelfUpdate: a.acceptSelfUpdate,
+		QueueTTL:   a.queueTTL(),
+		LogMode:    remote.LogMode(a.cfg.Agent.RemoteLogs),
+		Clock:      func() (now, started time.Time) { return a.now(), a.began() },
+		Logger:     a.log,
 	})
 	if err != nil {
 		return wrapStartup("remote broker", err)
 	}
 	a.remoteBrk = brk
+	a.mayUpdate = brk.MaySelfUpdate
 	a.brokers = append(a.brokers, transport{name: store.BrokerRemote, b: brk})
 	a.log.Info("remote broker configured", "url", a.cfg.Broker.Remote.URL, "remote_logs", a.cfg.Agent.RemoteLogs)
 	return nil

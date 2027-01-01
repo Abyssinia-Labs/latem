@@ -40,6 +40,9 @@ const (
 	// (2.11, A121). Sent only to a control plane whose hello said 2.11, and
 	// answered by an ack that carries the token or a denial.
 	kindIDToken frameKind = protocol.IDTokenFrameKind
+	// kindSelfUpdate asks whether this machine may install a release it found
+	// by itself (2.19, A136). Sent only to a control plane whose hello said 2.19.
+	kindSelfUpdate frameKind = protocol.SelfUpdateFrameKind
 
 	// Either direction: a reply, never a verb.
 	kindAck frameKind = "ack"
@@ -88,6 +91,8 @@ type frame struct {
 	Claim     *claimRequest            `json:"claim,omitempty"`
 	Plan      *protocol.PlanResult     `json:"plan,omitempty"`
 	IDToken   *protocol.IDTokenRequest `json:"id_token,omitempty"`
+
+	SelfUpdate *protocol.SelfUpdateAsk `json:"self_update,omitempty"`
 }
 
 // helloFrame is the control plane's first message. It is how a machine learns
@@ -169,6 +174,10 @@ func (f frame) validate() error {
 		// back, on any kind, is echoing or probing, and its frame is refused
 		// whole rather than read around the field (A121).
 		return fmt.Errorf("remote: a control plane may not send an %s payload", kindIDToken)
+	}
+	if f.SelfUpdate != nil {
+		// Likewise (A136): what a control plane says of updates is a command.
+		return fmt.Errorf("remote: a control plane may not send a %s payload", kindSelfUpdate)
 	}
 	switch f.Kind {
 	case kindCommand:

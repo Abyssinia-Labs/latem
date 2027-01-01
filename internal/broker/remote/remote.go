@@ -193,6 +193,10 @@ type Options struct {
 	// refuses every one.
 	Setup func(ctx context.Context, req protocol.SetupRequest) error
 
+	// SelfUpdate takes a `self_update` (A136), and returns a [*Refusal] for one
+	// this machine does not obey. Nil refuses every one.
+	SelfUpdate func(ctx context.Context, req protocol.SelfUpdateRequest) error
+
 	// QueueTTL sets expires_at on a run accepted from the control plane (§11,
 	// §22). Zero means no deadline. It is configuration, so it lives here and
 	// not on the wire (INV-2).
@@ -263,6 +267,8 @@ type Broker struct {
 	st        Store
 	artifacts ArtifactSource
 	setup     func(ctx context.Context, req protocol.SetupRequest) error
+	// selfUpdate is [Options.SelfUpdate].
+	selfUpdate func(ctx context.Context, req protocol.SelfUpdateRequest) error
 	// streams holds a slot for each artifact being sent (MaxArtifactStreams).
 	streams chan struct{}
 	// life ends when the broker closes; an artifact stream outlives the
@@ -414,6 +420,7 @@ func Open(opts Options) (*Broker, error) {
 		st:             opts.Store,
 		artifacts:      opts.Artifacts,
 		setup:          opts.Setup,
+		selfUpdate:     opts.SelfUpdate,
 		streams:        make(chan struct{}, MaxArtifactStreams),
 		queueTTL:       opts.QueueTTL,
 		mode:           opts.LogMode,
@@ -975,6 +982,14 @@ func (b *Broker) speaksSetup() bool {
 	return versionAtLeast(b.peerVersion, 2, 14)
 }
 
+// speaksSelfUpdate reports whether the control plane said 2.19, so takes a
+// heartbeat's self_update (A136).
+func (b *Broker) speaksSelfUpdate() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return protocol.SupportsSelfUpdate(b.peerVersion)
+}
+
 // speaksReleases reports whether the control plane said 2.16, so takes a
 // heartbeat's release_key and each repository's release_refs (A129).
 func (b *Broker) speaksReleases() bool {
@@ -1135,6 +1150,10 @@ func (b *Broker) healthForPeer(h protocol.MachineHealth, version string) protoco
 	}
 	if !b.speaksSetup() {
 		h.InstallTools = nil
+	}
+	// And 2.19's updates.
+	if !b.speaksSelfUpdate() {
+		h.SelfUpdate = nil
 	}
 	// And 2.16's releases, copied for the reason the digests are.
 	if !b.speaksReleases() {

@@ -119,6 +119,10 @@ type controlPlane struct {
 	// Unset answers every one with a denial, E_ID_TOKEN_DISABLED.
 	idTokens      []protocol.IDTokenRequest
 	answerIDToken func(conn *websocket.Conn, req protocol.IDTokenRequest) (protocol.Ack, bool)
+	// updateAsks is each version a self_update asked about (A136), and
+	// updateAnswer the ack each got; nil sends none.
+	updateAsks   []string
+	updateAnswer *protocol.Ack
 }
 
 type recordedUpdate struct {
@@ -411,6 +415,16 @@ func (cp *controlPlane) handle(conn *websocket.Conn, data []byte) {
 		}
 		if send {
 			cp.push(conn, frame{Kind: kindAck, ID: f.ID, Ack: &ack})
+		}
+
+	case kindSelfUpdate:
+		cp.mu.Lock()
+		cp.updateAsks = append(cp.updateAsks, f.SelfUpdate.Version)
+		ack := cp.updateAnswer
+		cp.mu.Unlock()
+		cp.notify()
+		if ack != nil {
+			cp.push(conn, frame{Kind: kindAck, ID: f.ID, Ack: ack})
 		}
 
 	case kindAck:
@@ -945,6 +959,8 @@ type harnessOptions struct {
 	clock func() (now, started time.Time)
 	// setup takes a setup (A124); nil is an agent that installs nothing.
 	setup func(ctx context.Context, req protocol.SetupRequest) error
+	// selfUpdate takes a self_update (A136); nil refuses every one.
+	selfUpdate func(ctx context.Context, req protocol.SelfUpdateRequest) error
 }
 
 func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
@@ -985,6 +1001,7 @@ func newHarness(t *testing.T, mutate func(*harnessOptions)) *harness {
 		Store:          st,
 		Artifacts:      ho.artifacts,
 		Setup:          ho.setup,
+		SelfUpdate:     ho.selfUpdate,
 		LogMode:        ho.logMode,
 		MaxBufferBytes: ho.maxBuf,
 		QueueTTL:       ho.queueTTL,

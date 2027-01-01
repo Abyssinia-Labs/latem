@@ -379,3 +379,37 @@ func TestRequiresRestart_DockerHost(t *testing.T) {
 		t.Errorf("RequiresRestart = %q", got)
 	}
 }
+
+// A136: what the agent goes by is the file, as it is now. Neither line needs a
+// restart, and a file that does not load says neither.
+func TestUpdatesNow_IsTheFile(t *testing.T) {
+	prev := haveTrustedKey
+	t.Cleanup(func() { haveTrustedKey = prev })
+	haveTrustedKey = func() bool { return true }
+
+	f := newFixture(t, minimalValid)
+	cfg, err := Load(f.Opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(content string, automatic, web bool) {
+		t.Helper()
+		f.rewrite(t, content)
+		if a, w, err := cfg.UpdatesNow(); err != nil || a != automatic || w != web {
+			t.Errorf("says %v, %v (%v); want %v, %v for\n%s", a, w, err, automatic, web, content)
+		}
+	}
+	check(minimalValid, false, true)
+	check(minimalValid+"\n[agent]\nauto_update = true\n", true, true)
+	check(minimalValid+"\n[agent]\nauto_update = true\nweb_updates = false\n", true, false)
+
+	next, deferred, err := NewReloader(cfg).Reload()
+	if err != nil || len(deferred) != 0 || !next.Agent.AutoUpdate || next.Agent.WebUpdates {
+		t.Errorf("a reload: %+v, %v, %v", next, deferred, err)
+	}
+
+	f.rewrite(t, "not toml")
+	if a, w, err := cfg.UpdatesNow(); err == nil || a || w {
+		t.Errorf("a file that does not load says %v, %v, %v", a, w, err)
+	}
+}

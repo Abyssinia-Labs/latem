@@ -115,6 +115,8 @@ to do it.`,
 				},
 				// Tools latem.dev asks for by name (A124).
 				InstallTools: unaskedInstaller(realToolchainDeps()),
+				// The one line of config.toml the web may change (A136).
+				SetAutoUpdate: func(on bool) error { return setAutoUpdate(cfg.Paths, on) },
 				// What the heartbeat's capacity is worked out from (A63).
 				MeasureMachine: func(ctx context.Context) capacity.Machine {
 					return measureMachine(ctx, system.New(system.Options{}), cfg.Docker.Host)
