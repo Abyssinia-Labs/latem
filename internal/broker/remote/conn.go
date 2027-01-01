@@ -668,6 +668,9 @@ func (b *Broker) handleCommand(ctx context.Context, id string, cmd protocol.Comm
 	case protocol.CommandSetup:
 		b.handleSetup(ctx, id, cmd)
 
+	case protocol.CommandSelfUpdate:
+		b.handleSelfUpdate(ctx, id, *cmd.SelfUpdate)
+
 	case protocol.CommandFetch:
 		// A fetch is the broker's own to answer (A120): the agent's command
 		// loop runs builds, and this runs none. It opens a file the run

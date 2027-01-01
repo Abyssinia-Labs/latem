@@ -208,7 +208,7 @@ payload field is populated, and it is the one matching `kind`.
 
 | Field | JSON | Type | Direction | Required |
 |---|---|---|---|---|
-| Kind | `kind` | string, one of ten below | both | **yes** |
+| Kind | `kind` | string, one of eleven below | both | **yes** |
 | ID | `id` | string | both | when a reply is wanted — see §2.1 |
 | Version | `protocol_version` | string | both | stamped on every frame by `encode`; see §2.2 |
 | Hello | `hello` | object | server → agent | with `kind: "hello"` |
@@ -221,6 +221,7 @@ payload field is populated, and it is the one matching `kind`.
 | Claim | `claim` | object | agent → server | with `kind: "claim"` |
 | Plan | `plan` | object | agent → server | with `kind: "plan"` — 2.0, A52 |
 | IDToken | `id_token` | object | agent → server | with `kind: "id_token"` — 2.11, A121 |
+| SelfUpdate | `self_update` | object | agent → server | with `kind: "self_update"` — 2.19, A136 |
 
 All payload fields are `omitempty`. Unset fields are **absent**, not `null` —
 with the exceptions in §5.
@@ -251,11 +252,12 @@ flight at once.
 | `ack` | **yes** | Echoes the `id` of the `command` being answered. |
 | `plan` | **yes** | `ReportPlan` blocks on the answer. Nothing replays it: the control plane, which is waiting for it, asks again. |
 | `id_token` | **yes** | The answer is the token, or its denial (§4.10). Nothing replays it: an answer lost to a dropped link is an error to the job, which asks again. |
+| `self_update` | **yes** | The answer is go ahead or not yet (§4.11). Nothing replays it: the agent asks again an hour later. |
 
 ### 2.2 `protocol_version`
 
 `encode` sets `f.Version = protocol.Version` unconditionally, so **every frame
-in both directions carries it**. The current value is `"2.18"`.
+in both directions carries it**. The current value is `"2.19"`.
 
 **2.0 (amendment A52)** added the `plan` command and the `plan` frame that
 answers it, the workflow-run fields of `run` (§3.2), `update.outputs` (§4.2),
@@ -412,6 +414,14 @@ memory that the job used. It explains and decides nothing. **The control plane i
 first**: it decodes an update strictly, so the agent sends the field only to one whose
 `hello` said 2.18 or later. A control plane answers a 2.18 agent's hello with 2.18.
 
+**2.19 (amendment A136)** added the inbound `self_update` command (§3.2), the agent's own
+`self_update` frame (§4.11), a heartbeat's `self_update` (§4.5), and the codes `E_UPDATE_OFF`,
+`E_UPDATE_UNAVAILABLE`, `E_UPDATE_CONFIG` and `E_UPDATE_HELD`. **The control plane is upgraded
+first**: it decodes strictly, so the agent sends its frame and the heartbeat's field only to one
+whose `hello` said 2.19 or later. A control plane sends the command only to an agent whose frames
+say 2.19 or later and whose last heartbeat said `web: true` and `installer: "latem"`. An older agent
+refuses it as an unknown command kind and answers nothing. An agent that hears less than 2.19 asks nobody before it updates itself, as before.
+
 The agent's own test control plane fails a test if an inbound frame arrives
 without it, so a server that omits it is non-conformant against the suite that
 exists.
@@ -443,7 +453,7 @@ refusal beats a quiet misinterpretation. Practically, for a control plane:
 
 ```
 server → agent:   hello   command   ack
-agent → server:   resume  update    logs   heartbeat   claim   ack   plan   id_token
+agent → server:   resume  update    logs   heartbeat   claim   ack   plan   id_token   self_update
 ```
 
 `frame.validate()` on the agent accepts **only** `hello`, `command`, and `ack`
@@ -456,6 +466,10 @@ mirror image.
 row. A control plane never asks for a token and never sends one unasked: it
 answers the agent's request in an `ack`. The server's vocabulary is still
 `hello`, `command` and `ack`, and the command set is unchanged (INV-2).
+
+`self_update` (2.19, A136) is two things with one name. As a frame it is the agent's question, in the
+second row, and a control plane that sends one is refused. As a command it is a control plane's, inside
+`command`.
 
 ---
 
@@ -518,13 +532,13 @@ report nothing.
 }
 ```
 
-**The inbound command set is closed at five kinds, `run`, `cancel`, `plan`,
-`fetch` and `setup`** (INV-2; `plan` is 2.0's, A52, `fetch` 2.10's, A120, and
-`setup` 2.14's, A124). A sixth is a
+**The inbound command set is closed at six kinds, `run`, `cancel`, `plan`,
+`fetch`, `setup` and `self_update`** (INV-2; `plan` is 2.0's, A52, `fetch` 2.10's, A120,
+`setup` 2.14's, A124, and `self_update` 2.19's, A136). A seventh is a
 RUNNER_SPEC §5 change requiring a written threat model, not a feature; the
 decoder rejects an unknown kind rather than zero-valuing it. Our negative
 control confirms: `{"kind":"deploy"}` is refused with *"the inbound set is
-closed to \"run\", \"cancel\", \"plan\" and \"fetch\" (INV-2)"*.
+closed to \"run\", \"cancel\", \"plan\", \"fetch\", \"setup\" and \"self_update\" (INV-2)"*.
 
 #### `run` — `protocol.RunRequest`
 
@@ -667,6 +681,23 @@ has no field for anything else. The setup is a run on the machine: it has
 `update` says what came of each tool (§4.2). It carries no repository, ref or
 commit. The local broker refuses it.
 
+#### `self_update` — `protocol.SelfUpdateRequest` (2.19, A136)
+
+```json
+{ "kind": "self_update", "self_update": { "id": "u7k9m2p4", "action": "on",
+  "origin": { "kind": "manual", "actor": "Dana", "requested_at": "2027-01-01T10:15:00Z" } } }
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `id` | string | **yes** | For the log and the ack. Same validation as `run.id`. It is no run. |
+| `action` | string | **yes** | `on` and `off` write `[agent] auto_update`. `now` looks for a release and installs it. `stop` ends an update that has not installed anything. |
+| `origin` | object | **yes** | As a run's. Display only. |
+
+It says nothing of what would be installed, and has no field to: the agent finds the release
+in its own feed, and takes only a newer one signed with the key it was built with. Each action done twice
+is the same as done once, so a control plane that lost the ack sends it again. The local broker refuses it.
+
 #### What the agent answers
 
 `handleCommand` makes an inbound run durable **before** it acknowledges, then
@@ -695,6 +726,11 @@ for the owner, and an `update` with `rejected` and the same code follows. It is
 idempotent by `id`, as a `run` is: one the machine has is not installed again.
 A frame that is not of this shape is malformed, and has no answer (§2.3).
 
+A `self_update` is answered once it is done for `on` and `off`, and once the agent has begun for `now` and
+`stop`: how it went is in the next heartbeats (§4.5). `ok: false` carries the code of the first check that
+failed: `E_UPDATE_CONFIG` (config.toml does not load), `E_UPDATE_OFF` (`web_updates = false`),
+`E_UPDATE_UNAVAILABLE` (Homebrew's, or built by hand), `E_UPDATE_CONFIG` (it could not be written).
+
 A `plan` is answered the same way — delivery, not the plan. Fetching and reading
 a repository takes longer than an acknowledgement should, so the plan itself
 follows as a `plan` frame (§4.8). A plan is durable nowhere on the agent; if the
@@ -710,7 +746,7 @@ answer does not come, ask again, here or of another machine with the repository.
 |---|---|---|---|
 | `ok` | bool | **yes** | No `omitempty` on the Go side, so `false` is present, not absent. |
 | `run_id` | string | no | Echo, for logging. |
-| `code` | string | no | One of §21's codes, set when `ok` is false. For an `id_token`, one of the `E_ID_TOKEN_*` codes (§4.10). |
+| `code` | string | no | One of §21's codes, set when `ok` is false. For an `id_token`, one of the `E_ID_TOKEN_*` codes (§4.10). For a `self_update`, `E_UPDATE_HELD` (§4.11). |
 | `error` | string | no | Human-facing, already redacted. |
 | `id_token` | string | no | 2.11, A121. The signed token answering an `id_token` frame: one printable word, at most 8192 bytes. **Only when `ok` is true, and always with `expires_at`.** |
 | `expires_at` | string, RFC 3339 | no | 2.11, A121. When the token stops being valid, its `exp`. **Only with `id_token`.** |
@@ -742,6 +778,8 @@ Per frame kind:
   `ok: false` with an `E_ID_TOKEN_*` code is a denial, and the agent tells the
   job which. Either is final for that request. No answer is not a denial: the
   agent does not replay the request, and the job asks again (§4.10).
+- **`self_update`** — `ok: true` is go ahead. `ok: false` with `E_UPDATE_HELD` is not yet,
+  and `error` may say why. Anything else is no answer (§4.11).
 
 An `ack` for an unknown `id` is discarded silently by `resolve`. An `ack` with an
 empty `id` is discarded.
@@ -1078,6 +1116,26 @@ an agent from before 2.14 or, briefly, one that has not heard this control plane
 `hello`. No frame changes it: `latem setup apply install-tools`, typed at the
 machine's terminal, does. Sent only to a control plane that said 2.14.
 
+`self_update` (2.19, A136) is what the agent says of its own updates. Sent only to a control plane that
+said 2.19, so absent means an older agent or, briefly, one that has not heard the `hello`.
+
+```json
+"self_update": { "automatic": true, "web": true, "installer": "latem", "state": "waiting",
+                 "to": "v0.22.0", "since": "2027-01-01T09:12:44Z", "runs": 1, "checked_at": "2027-01-01T09:12:41Z" }
+```
+
+| JSON | Type | Notes |
+|---|---|---|
+| `automatic` | boolean, always there | `[agent] auto_update`, as config.toml says at this beat. `false` too when the file does not load. |
+| `web` | boolean, always there | Whether a `self_update` would be obeyed: `[agent] web_updates`. |
+| `installer` | string, always there | Who replaces this binary: `latem`, `homebrew`, or `hand` for a build that cannot tell a newer release. Only `latem` takes a `self_update`. |
+| `state` | string | Absent when there is nothing to say. `downloading`; `waiting` for `runs` jobs, taking no new ones; `installing`, and the next heartbeat is the new version's; `held`, another machine goes first; `late`, a job outlasted the wait, and it takes jobs again; `failed`; `refused`, not signed with latem's key. |
+| `to` | string | The release that is about, `v0.22.0`. Absent when the feed gave none. |
+| `since` | string | When `state` began. RFC 3339. |
+| `runs` | number | With `waiting`. |
+| `why` | string | With `failed`: `feed`, `download`, `install`, `restart` (installed, and the old process still runs) or `config` (config.toml does not load). The error itself is in the machine's log. |
+| `checked_at` | string | When the feed last answered. |
+
 `release_key` and `release_origin` (2.16, A129) are the passkey this machine takes a
 `release` from: its fingerprint, the first 8 bytes of the SHA-256 of its COSE key as
 `2DA4-5F2C-D1F9-C8E6`, and the page it signs on. Both are absent when none is pinned, and then
@@ -1334,6 +1392,24 @@ why, and never receives them.
 token answers a request this agent made, for a job it is running; with nobody
 waiting on its `id` it is discarded, as any `ack` is. A control plane cannot use
 it to start, change or name work.
+
+### 4.11 `self_update` (2.19, A136)
+
+```json
+{ "kind": "self_update", "id": "13", "protocol_version": "2.19", "self_update": { "version": "v0.22.0" } }
+```
+
+The agent found a newer release by itself and asks whether it may install it, so that one machine
+of an owner's can go before the others. `version` is the release's tag, `v` and three numbers. An update that a person
+asked for, at the machine or with a `self_update` command, is not asked about.
+
+**The answer** is an `ack` echoing the `id` (§3.3). `ok: true`: go ahead. `ok: false` with
+`E_UPDATE_HELD`: not yet. The agent says `held` in its heartbeats and asks again each hour. Any other
+refusal, and no answer, is not a yes: it asks again in an hour. A control plane can only put
+an update off. Nothing in an `ack` names another release, and the agent would not read it.
+
+Send it only to a control plane whose `hello` said 2.19 or later. To one that said less, or that
+revoked this machine's token, there is nothing to ask, and the agent goes ahead.
 
 ## 5. Encoding traps
 

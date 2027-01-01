@@ -74,7 +74,9 @@ The installer verifies a sha256 against the release's manifest and, when
 that proves who produced it. An agent with `auto_update = true` performs both
 for itself against the key compiled into the binary already running (§20), and a
 build from a tree with no signing key refuses that setting at load rather than
-declining every update into a log nobody reads.
+declining every update into a log nobody reads. latem.dev can turn that setting on and
+off and have the machine look now. It can't name a release or where one comes from, and
+`web_updates = false` takes even that away (RUNNER_SPEC A136).
 
 If you believe a published artefact does not match its signature, treat that as a
 vulnerability report rather than a bug report.

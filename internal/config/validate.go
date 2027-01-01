@@ -145,6 +145,10 @@ func validateAgent(cfg *Config, md *toml.MetaData, opts Options) []error {
 			"signed build from a release")
 	}
 
+	if !md.IsDefined("agent", "web_updates") {
+		cfg.Agent.WebUpdates = true
+	}
+
 	// Absent means the documented default; an explicit "" disables metrics.
 	// Deleting the line is how an operator gets §20's default, not how they
 	// turn the listener off, and conflating the two would silently open a

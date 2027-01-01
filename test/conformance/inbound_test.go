@@ -75,6 +75,7 @@ func TestConformance_ServerFrames(t *testing.T) {
 		RequestTimeout: 20 * time.Second,
 		Logger:         slog.New(logs),
 		Setup:          answerSetup,
+		SelfUpdate:     answerSelfUpdate,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -210,7 +211,7 @@ func TestConformance_ServerCorpusCoversTheDocumentedCases(t *testing.T) {
 				"plane may send", k)
 		}
 	}
-	for _, k := range []string{"resume", "update", "logs", "heartbeat", "claim", "plan", "id_token"} {
+	for _, k := range []string{"resume", "update", "logs", "heartbeat", "claim", "plan", "id_token", "self_update"} {
 		if !kinds[k] {
 			t.Errorf("the corpus never tries to send %q back at the agent; PROTOCOL §2.4 says "+
 				"that must be refused by name", k)
@@ -236,6 +237,17 @@ func answerSetup(_ context.Context, req protocol.SetupRequest) error {
 	code, refused := map[string]protocol.ErrorCode{
 		"s-off": protocol.ErrSetupOff, "s-unknown": protocol.ErrSetupUnknownTool, "s-busy": protocol.ErrSetupBusy,
 		"s-limit": protocol.ErrSetupLimit, "s-docker": protocol.ErrNoRunner,
+	}[req.ID]
+	if refused {
+		return &remote.Refusal{Code: code, Msg: "why, for a person"}
+	}
+	return nil
+}
+
+// answerSelfUpdate is the agent's part of a self_update (A136), likewise.
+func answerSelfUpdate(_ context.Context, req protocol.SelfUpdateRequest) error {
+	code, refused := map[string]protocol.ErrorCode{
+		"u-off": protocol.ErrUpdateOff, "u-unavailable": protocol.ErrUpdateUnavailable, "u-config": protocol.ErrUpdateConfig,
 	}[req.ID]
 	if refused {
 		return &remote.Refusal{Code: code, Msg: "why, for a person"}

@@ -118,6 +118,20 @@ type Release struct {
 // failure.
 var ErrUpToDate = errors.New("already running the latest release")
 
+// ErrUnsigned is a release whose checksums are not signed by the key this build
+// trusts.
+var ErrUnsigned = errors.New("not signed by the key this build trusts")
+
+// Comparable reports whether a build of this version can tell that a release is
+// newer than itself: [Updater.Check] refuses any other.
+func Comparable(version string) bool {
+	if version == DevVersion {
+		return false
+	}
+	_, err := parseVersion(version)
+	return err == nil
+}
+
 // AssetName is the per-platform archive name. install.sh builds the same
 // string in sh, and a test in test/scripts asserts the two agree — the day
 // they drift, half the installs fail and the other half self-update into
@@ -285,10 +299,10 @@ func (u *Updater) Fetch(ctx context.Context, rel Release, dir string) (string, e
 	}
 	sig, err := ParseSignature(string(sigRaw))
 	if err != nil {
-		return "", fmt.Errorf("%s.minisig: %w", sumsName, err)
+		return "", fmt.Errorf("%s.minisig: %w: %w", sumsName, ErrUnsigned, err)
 	}
 	if err := u.Key.Verify(sums, sig); err != nil {
-		return "", fmt.Errorf("%s is not signed by the key this build trusts: %w", sumsName, err)
+		return "", fmt.Errorf("%s is %w: %w", sumsName, ErrUnsigned, err)
 	}
 	// Everything from here reads a verified file. The trusted comment carries
 	// the version the signer meant, which is worth logging and is *not* what

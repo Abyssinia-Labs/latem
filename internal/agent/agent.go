@@ -236,6 +236,10 @@ type Options struct {
 	// asked for (A124). Nil refuses every `setup`.
 	InstallTools install.Func
 
+	// SetAutoUpdate writes [agent] auto_update to config.toml, for a control
+	// plane's `self_update` (A136). Nil refuses on and off.
+	SetAutoUpdate func(on bool) error
+
 	// Intervals. Zero takes the corresponding Default above.
 	HeartbeatInterval   time.Duration
 	ReleasesInterval    time.Duration
@@ -250,6 +254,7 @@ type Options struct {
 	TeardownGrace       time.Duration
 	UpdateInterval      time.Duration
 	UpdateIdleWait      time.Duration
+	UpdateRetry         time.Duration
 	HomebrewInterval    time.Duration
 
 	// ShutdownGrace overrides agent.shutdown_grace. Zero uses the config
@@ -278,6 +283,7 @@ type Agent struct {
 	claimEvery       time.Duration
 	updateEvery      time.Duration
 	updateIdleWait   time.Duration
+	updateRetry      time.Duration
 	homebrewEvery    time.Duration
 	preflightTimeout time.Duration
 	shutdownGrace    time.Duration
@@ -361,6 +367,12 @@ type Agent struct {
 	// SIGUSR2, or the daily self-update, does not start another.
 	switching atomic.Bool
 
+	// updates is the agent's own update, and what is asked of it (A136).
+	updates *updates
+	// mayUpdate asks a control plane whether this machine may install a release
+	// it found by itself. Nil without one.
+	mayUpdate func(ctx context.Context, version string) (ok bool, why string, err error)
+
 	// toolchains is what ProbeToolchains last found (A59), every
 	// toolchainsEvery or sooner when reprobe rings.
 	toolchains      atomic.Pointer[system.Toolchains]
@@ -440,6 +452,8 @@ func New(opts Options) (*Agent, error) {
 		claimEvery:       orDuration(opts.ClaimInterval, DefaultClaimInterval),
 		updateEvery:      orDuration(opts.UpdateInterval, DefaultUpdateInterval),
 		updateIdleWait:   orDuration(opts.UpdateIdleWait, DefaultUpdateIdleWait),
+		updateRetry:      orDuration(opts.UpdateRetry, DefaultUpdateRetry),
+		updates:          newUpdates(),
 		homebrewEvery:    orDuration(opts.HomebrewInterval, DefaultHomebrewInterval),
 		preflightTimeout: orDuration(opts.PreflightTimeout, DefaultPreflightTimeout),
 		teardownGrace:    orDuration(opts.TeardownGrace, DefaultTeardownGrace),
@@ -841,6 +855,8 @@ func (a *Agent) health(ctx context.Context) protocol.MachineHealth {
 	// plane that says 2.14.
 	allowed := a.installToolsNow()
 	h.InstallTools = &allowed
+	// A136: its own updates. Sent only to a control plane that says 2.19.
+	h.SelfUpdate = a.updatesAdvert()
 	// A129: whose release this machine takes, beside each repository's
 	// release_refs. Sent only to a control plane that says 2.16.
 	if key, err := cfg.ReleaseKey.Key(); err == nil && key != nil {

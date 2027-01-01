@@ -180,7 +180,7 @@ The agent MUST NOT bind a TCP listener on any non-loopback interface. The local 
 
 ### INV-2 — The broker supplies names, never definitions
 
-The inbound command set is **closed at five kinds**: `run`, `cancel`, `plan` (A52), `fetch` (A120) and `setup` (A124) (§7). A sixth kind is a §5 change requiring a written threat model, not a feature.
+The inbound command set is **closed at six kinds**: `run`, `cancel`, `plan` (A52), `fetch` (A120), `setup` (A124) and `self_update` (A136) (§7). A seventh kind is a §5 change requiring a written threat model, not a feature.
 
 A `run` carries `{id, repo, job, ref, inputs, origin}`. It MUST NOT carry commands, scripts, images, environment definitions, file paths, executor selection, cache configuration, timeouts, or label overrides. `RunRequest` has no field capable of expressing any of those.
 
@@ -192,11 +192,13 @@ A `fetch` carries `{id, run_id, path}` and asks for one artifact the agent itsel
 
 A `setup` carries `{id, tools, repo, origin}` and asks for tools by the names in a list compiled into the agent (A124). It MUST NOT carry a command, a package, a source, an option or a path. The agent refuses the whole command if a name is not on its list, and refuses every one unless a person at this machine's terminal has set `[agent] install_tools`, which no inbound command can change or ask to change. `repo` and `origin` are display-only. What runs is the list's own argv.
 
-An `ack` may carry an identity token (A121). That is not a sixth kind: it answers an `id_token` request the agent itself sent, for a job it is running, and a control plane still sends only `hello`, `command` and `ack`. An `ack` with nobody waiting on it is discarded, so a control plane cannot use one to start, change or name work. A121 records the threat model.
+A `self_update` carries `{id, action, origin}`, and its `action` is `on`, `off`, `now` or `stop` (A136). It MUST NOT carry a version, an address, a key, a checksum, a path or an option. What there is to install the agent reads from the feed compiled into it, and installs only a newer release that the key compiled into it signed (§20). `on` and `off` change one line of config.toml, `[agent] auto_update`, which is the only byte of it an inbound command can change. The agent refuses every one where the file says `web_updates = false`. `origin` is display-only.
+
+An `ack` may carry an identity token (A121). That is not a seventh kind: it answers an `id_token` request the agent itself sent, for a job it is running, and a control plane still sends only `hello`, `command` and `ack`. An `ack` with nobody waiting on it is discarded, so a control plane cannot use one to start, change or name work. A121 records the threat model.
 
 The agent resolves `job` against the registry it read from disk. An unknown name is rejected with `E_UNKNOWN_JOB` before any process starts.
 
-*Test:* fuzz every field of every command kind with hostile values, a fetch's path with traversals, absolute paths and paths the run did not report, a setup's names with options, paths, URLs and taps, and both fields of a release, among them; assert no execution occurs outside the registry-declared command set, and assert the JSON decoder rejects any `kind` outside the closed set rather than defaulting.
+*Test:* fuzz every field of every command kind with hostile values, a fetch's path with traversals, absolute paths and paths the run did not report, a setup's names with options, paths, URLs and taps, a self_update with a version, an address and a key, and both fields of a release, among them; assert no execution occurs outside the registry-declared command set, and assert the JSON decoder rejects any `kind` outside the closed set rather than defaulting.
 
 ### INV-3 — Broker-supplied values are never interpolated into a shell
 
@@ -361,7 +363,7 @@ type LogSink interface {
 
 ### 7.1 Inbound — the complete trust boundary
 
-Five command kinds: `run` and `cancel` below, `plan` (A52), `fetch` (A120) and `setup` (A124). This is a closed set (INV-2); the decoder rejects anything else rather than zero-valuing it.
+Six command kinds: `run` and `cancel` below, `plan` (A52), `fetch` (A120), `setup` (A124) and `self_update` (A136). This is a closed set (INV-2); the decoder rejects anything else rather than zero-valuing it.
 
 ```go
 package protocol
@@ -423,6 +425,14 @@ type SetupRequest struct {
     Tools  []string `json:"tools"`          // 1 to 16, no name twice
     Repo   string   `json:"repo,omitempty"` // display only
     Origin Origin   `json:"origin"`         // display only
+}
+
+// SelfUpdateRequest is about the agent's own updates (A136). It has no field
+// for what to install. CommandSelfUpdate is "self_update".
+type SelfUpdateRequest struct {
+    ID     string           `json:"id"`     // ValidateID
+    Action SelfUpdateAction `json:"action"` // "on" | "off" | "now" | "stop"
+    Origin Origin           `json:"origin"` // display only
 }
 
 type Origin struct {
@@ -539,6 +549,7 @@ log_retention  = "14d"
 warm_retention = "7d"               # a warm workspace unused this long is removed (A90)
 queue_ttl      = "72h"              # queued longer than this → rejected
 auto_update    = false   # true needs a build with an embedded signing key (§20)
+web_updates    = true    # false keeps auto_update, and when to look, to this machine: latem.dev can then only show them (A136)
 install_tools  = false   # true lets latem.dev have tools of latem's own list installed here; a person's, at a terminal: `latem setup apply install-tools` (A124)
 remote_logs    = "always"           # "always" | "on_failure"
 metrics_addr   = "127.0.0.1:9838"   # loopback only; "" disables (INV-1)
@@ -1499,6 +1510,8 @@ The five things that turn that sentence into something implementable, each recor
 
 **Homebrew's.** A binary in a Homebrew keg is Homebrew's to replace. `latem update` and `auto_update` write nothing into the keg, and the notice names `brew upgrade latem`; the agent moves onto what that installs by itself, at the first moment no run is in flight. Amendment A78.
 
+**From the web, and one machine first.** A control plane can turn `auto_update` on and off and have the agent look now, and cannot say what it installs. Before the agent installs a release it found by itself, it asks the control plane whether another machine of the owner's goes first. Right before it replaces the binary it reads config.toml once more, and installs nothing if the file doesn't load. Amendment A136.
+
 **Metrics.** INV-1 forbids binding a non-loopback listener; it does not forbid loopback. `metrics_addr` (default `127.0.0.1:9838`, empty to disable) serves counters and gauges — runs by terminal state, run duration, queue depth, cache volume sizes, disk free per runner, broker connection state, log frames dropped. The config loader rejects a non-loopback value, so the invariant is enforced where it cannot be forgotten. Anyone wanting these off-machine points a local Prometheus at it or tunnels; the agent does not grow a remote surface for observability.
 
 ---
@@ -1560,6 +1573,15 @@ Twelve codes answer a request rather than end a run, and never appear in `Update
 | `E_ID_TOKEN_FORK` | control plane | The event is a pull request, from a fork or not, or the ref is neither a branch nor a tag |
 | `E_ID_TOKEN_ENVIRONMENT` | control plane | The job's environment no longer allows its ref, or lacks a required approval |
 | `E_ID_TOKEN_LIMIT` | control plane | The job has had as many tokens as one job may |
+
+Four more answer a request about the agent's own updates (A136), and never appear in `Update.ErrorCode`. The agent refuses a `self_update` with the first three, and the control plane answers the agent's own question with the last:
+
+| Code | Decided by | Meaning |
+|---|---|---|
+| `E_UPDATE_CONFIG` | agent | config.toml does not load, or could not be written |
+| `E_UPDATE_OFF` | agent | The machine keeps its updates to itself: `[agent] web_updates = false` |
+| `E_UPDATE_UNAVAILABLE` | agent | Homebrew installed this latem, or it was built by hand |
+| `E_UPDATE_HELD` | control plane | Another machine of the same owner takes this release first |
 
 One code never appears in `Update.ErrorCode` because it never belongs to a run: `E_AGENT_DOWN` is what a `latem run` that follows or waits exits with (exit 3) when no agent is listening (§7.3, A81). It is a CLI condition, not a run outcome. So is exit 4, `latem approve`, `latem release-key set` or `latem repo release-refs` with no terminal on stdin or stdout (A89, A129), and `latem setup apply` naming an item that is a person's to do (A94).
 
@@ -7264,3 +7286,90 @@ A run that has had its turn is in flight. A shutdown gives it `shutdown_grace`, 
 `TestARunWithoutItsTurnGoesBackWhenTheAgentStops` and `TestARunThatHadItsTurnIsFinishedByAnAgentThatStops`, which take a
 worker's steps one by one, `TestSelfUpdate_WaitsForAClaimUnderWay`, and
 `TestARunThatWaitsForItsRunnerOutlivesTheAgent`, which found it.
+
+### Amendment from a setting that could only be changed at the machine
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A136 | §5 INV-2, §7.1, §8, §20, §21, A41, A54, A56, A78, A124, A132, A135, PROTOCOL.md §2.2, §2.4, §3.2, §3.3, §4.5, §4.11 | **An inbound command, `self_update {id, action, origin}`, turns the agent's own updates on or off, has it look for a release now, or ends an update that has not installed anything. It cannot say which release, or where from: the agent finds it in the feed compiled into it, and installs only a newer one that the key compiled into it signed. `[agent] web_updates = false` refuses every one. A heartbeat says the setting and where an update stands. Before a machine installs a release it found by itself it asks the control plane, which can only answer go ahead or not yet** | On 2026-12-31 three machines had `auto_update` off, and their owner did not know that it existed. Each had to be updated, and the setting turned on, at its own terminal. Michael approved a switch on each machine's page, and that one machine takes a release before the others. That is a new inbound command, and INV-2 asks for a written threat model first. This is it |
+
+**What the command carries.** An `id` for the log and the ack, held to `ValidateID`. An `action`, one of four words. An
+`origin`, for display. There is no field for a version, an address, a feed, a key, a checksum, a path, a time or an option,
+and the decoder refuses a frame that has one. It isn't a run: it has no log, and the ack is its whole answer.
+
+| Action | What the agent does |
+|---|---|
+| `on` | Writes `auto_update = true` into `[agent]` of config.toml, and looks for a release at once if it was off |
+| `off` | Writes `auto_update = false`, and ends an update that began by itself and has not installed anything |
+| `now` | Looks for a release now, and installs it as the daily check would |
+| `stop` | Ends an update, whoever asked for it, that has not installed anything |
+
+**What the agent checks**, in this order. Each refusal is an `ack` with its code:
+
+1. config.toml loads as it is on disk now. `E_UPDATE_CONFIG`.
+2. `web_updates` in it is not `false`. `E_UPDATE_OFF`.
+3. The binary is the agent's to replace: not Homebrew's (A78), and not a build that trusts no key or has no version to
+   compare. `E_UPDATE_UNAVAILABLE`.
+4. For `on` and `off`, config.toml could be written, and reads back as it was written. `E_UPDATE_CONFIG`.
+
+**The settings.** `auto_update` is as it was, and off by default. It is read from the file whenever it counts, so a change
+needs no reload and no restart (A54 listed it among what does). `web_updates` is new, and on unless the file says `false`. A
+latem from before this amendment refuses a config.toml with `web_updates` in it, and nothing but a person writes that line.
+
+*Why on by default, when `install_tools` is off.* `install_tools` has something new happen on the machine that a far side chose
+from a list. Here the far side chooses nothing: what gets installed is the release that `latem update` would install, or none. A
+switch that first has to be allowed at each terminal would be the trip to each terminal it is there to save.
+
+**One line of config.toml.** Until now no inbound command could change a byte of it (A124). `auto_update` is the exception, and the
+only one. The writer is the agent's own, with the edit `latem` commands use: under the same lock, comments and everything else kept,
+and a result that does not load is not written. The key and the two values are constants in the agent. Nothing from the frame gets into the file.
+
+**What somebody can do who holds the control plane, or an account on it.**
+
+| They | It comes to | What limits it |
+|---|---|---|
+| Turn updates on, or ask for one now | The machine takes the newest release latem signed | The key and the version check are in the binary (§20). To have it run anything else takes latem's signing key, and with that no command is needed |
+| Turn updates off, or answer "not yet" for ever | The machine stays on an old version, with whatever was wrong with it | `latem update` at the machine asks nobody. The heartbeat says `held`, and every command still names a newer release once a day. For a machine whose owner wants no far side to decide it: `web_updates = false`, and updating it by hand |
+| Ask for one over and over | While there is a newer release and a job that outlasts the wait, the machine takes no new jobs for ten minutes at a time, also none of its own | Once nothing runs, the release is installed and there is nothing newer. `web_updates = false` ends it at once |
+| Say that an update ends | Nothing was installed yet, by what `stop` means | As for off |
+| Put text into `origin` or `id` | A line in the machine's log | Display only, and no part of it reaches a shell, a path or the file |
+
+None of these runs a command, reads a secret, or names a file. What is worse than before is the second row: a control plane can now keep a
+machine from updating by itself, where it had no say. Against that stands the third part of this amendment, which is what the say is for.
+
+**One machine goes first.** An owner's machines check a feed on the same day, and a release that stops one of them stops all.
+So before the agent installs a release that it found by itself, it asks with a `self_update` frame that carries the version, and waits for the
+`ack`:
+
+- `ok: true`: it goes ahead.
+- `E_UPDATE_HELD`: another machine goes first. It downloads nothing, says `held`, and asks again each hour.
+- No answer, another refusal, or no connection: not a yes. It asks again in an hour. The answer that did not arrive can be that this release stopped the
+  machine before it.
+- A control plane that said less than 2.19, one that revoked this machine's token, or none configured: nobody to ask, and it goes ahead as before.
+
+An answer can put an update off and do nothing else. It names no release, and the agent goes on with the one it found. Which
+machine goes first, and when the others follow, is the control plane's to decide: latem.dev lets the others go once the first has
+come back on that version and finished a job. **A release that a person asks for is not asked about**, at the machine or with `now`: they
+looked at the page that says it. `web_updates = false` doesn't change that the agent asks. It says whose the setting is, and not that this machine should be the one that tries a release out.
+
+**What a heartbeat says.** `self_update`, to a control plane that said 2.19: both settings as the file has them, who replaces the binary
+(`latem`, `homebrew` or `hand`), when the feed last answered, and where the last update stands: `downloading`, `waiting` with how many runs,
+`installing`, `held`, `late`, `failed` or `refused`, the release it is about, and since when. `failed` has one word for what it failed at. The
+error itself stays in the machine's log, because it can name a path. `refused` is a release that isn't signed with the key: it is not a failure
+to try again, and nobody should install it by hand.
+
+**Three things that changed for every update**, with or without this command:
+
+- The agent looks at config.toml once more before it replaces its binary. If it doesn't load, nothing is installed: the new latem would read it as it starts,
+  and stop there, on a machine nobody is at.
+- If `auto_update` was turned off while the update waited for a job, nothing is installed.
+- The heartbeat that says `installing` is sent before the binary is replaced, so a machine that then does not come back was last heard of doing that.
+
+**What was not done.** *A version in the command.* To say "go back to 0.21" would be a downgrade (§20 item 2), and "only 0.22" is what the newest release is anyway. *Any
+other setting from the web.* Each would need an answer of its own to the table above. *The agents' API and the local socket.* Neither takes it. At the machine
+there is `latem update`. *A time of day.* The agent already waits until nothing runs.
+
+**The tests that hold it up.** `invariants` `TestINV2_ASelfUpdateIsFourWordsAndNothingElse` and `TestINV2_AMachineCanKeepItsUpdatesToItself`. `agent`
+`TestUpdates_…`: held and asked again, no answer, each end and what it says, off and stop while it waits, each refusal with config.toml unchanged, and the
+loop. `broker/remote` `TestMaySelfUpdate` and `TestSelfUpdate_…`, with an older control plane among them. `cmd/latem` `TestSetAutoUpdate_ChangesOneLine`. The conformance corpus has each state, and the
+frames that must be refused.

@@ -129,3 +129,31 @@ func TestDoctorSelfUpdate_OnAHomebrewInstallIsAWarning(t *testing.T) {
 		t.Errorf("fix = %q, want `brew upgrade latem`", got[0].Fix)
 	}
 }
+
+// A136: the one line of config.toml the web may change, and nothing beside it.
+func TestSetAutoUpdate_ChangesOneLine(t *testing.T) {
+	dir := configDirWith(t, baseConfig)
+	paths := loadConfigIn(t, dir).Paths
+	before := readConfigFile(t, dir)
+	if err := setAutoUpdate(paths, true); err != nil {
+		t.Fatal(err)
+	}
+	on := readConfigFile(t, dir)
+	if !loadConfigIn(t, dir).Agent.AutoUpdate {
+		t.Errorf("on is off:\n%s", on)
+	}
+	if err := setAutoUpdate(paths, false); err != nil {
+		t.Fatal(err)
+	}
+	off := readConfigFile(t, dir)
+	if loadConfigIn(t, dir).Agent.AutoUpdate {
+		t.Errorf("off is on:\n%s", off)
+	}
+	if got := strings.Replace(on, "auto_update = true", "auto_update = false", 1); got != off {
+		t.Errorf("on and off differ by more than the word:\n%s\n---\n%s", on, off)
+	}
+	rest := strings.NewReplacer("[agent]", "", "auto_update = false", "").Replace(off)
+	if strings.Join(strings.Fields(rest), " ") != strings.Join(strings.Fields(strings.Replace(before, "[agent]", "", 1)), " ") {
+		t.Errorf("something else changed:\n%s", off)
+	}
+}

@@ -318,7 +318,9 @@ onto it; the agent waits for the builds in flight and re-executes in place,
 keeping its pid. Every other command mentions a newer release once a day, on a
 terminal (`LATEM_NO_UPDATE_NOTIFIER=1` or `CI=1` turns that off). An agent with
 `[agent] auto_update = true` does the same for itself, daily, and replaces
-itself only while no build is in flight (RUNNER_SPEC §20, A56). A binary built from a tree with
+itself only while no build is in flight (RUNNER_SPEC §20, A56). You can turn that on and off
+on the machine's page on latem.dev too, and press **Update now** there ([Configuration](configuration.md)).
+With several machines, one takes a release first, and the others follow once it has come back and finished a job. A binary built from a tree with
 no signing key in it refuses that setting at load, because an agent that
 declined every release into a log nobody reads would be worse than one that
 never offered to update.

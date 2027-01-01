@@ -43,6 +43,9 @@ type MachineHealth struct {
 	// would be obeyed. False is said and absent is an older agent. No frame
 	// changes it; a person at the machine does.
 	InstallTools *bool `json:"install_tools,omitempty"`
+	// SelfUpdate is what the agent says of its own updates (A136, 2.19), sent
+	// only to a control plane that says 2.19. Absent is an older agent.
+	SelfUpdate *SelfUpdateStatus `json:"self_update,omitempty"`
 	// ReleaseKey is the fingerprint of the passkey this machine takes releases
 	// from (A129, 2.16), and ReleaseOrigin the page it signs on; both absent
 	// when none is pinned, and sent only to a control plane that says 2.16.
