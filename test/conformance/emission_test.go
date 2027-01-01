@@ -509,7 +509,10 @@ func TestConformance_AgentEmissions(t *testing.T) {
 	// And one that is a refusal with its code (A124).
 	rec.push(t, []byte(`{"kind":"command","id":"s57abc","protocol_version":"2.14","command":{`+
 		`"kind":"setup","setup":{"id":"s-off","tools":["go"],"origin":{"kind":"manual","requested_at":"2026-12-29T10:15:00Z"}}}}`))
-	waitFor(t, "the refusal's ack", 20*time.Second, func() bool { return ackCode(rec, "s57abc") == string(protocol.ErrSetupOff) })
+	waitFor(t, "the refusal's ack", 20*time.Second, func() bool {
+		code, _ := ackCode(rec, "s57abc")
+		return code == string(protocol.ErrSetupOff)
+	})
 
 	// --- the second resume shape: a machine with nothing in flight ----------
 	//

@@ -124,9 +124,9 @@ func TestConformance_ServerFrames(t *testing.T) {
 					ID string `json:"id"`
 				}
 				_ = json.Unmarshal(f.Frame, &env)
-				waitUntil(t, 20*time.Second, func() bool { return ackCode(rec, env.ID) == f.Code })
-				if got := ackCode(rec, env.ID); got != f.Code {
-					t.Errorf("the agent answered %q with code %q, want %q", env.ID, got, f.Code)
+				waitUntil(t, 20*time.Second, func() bool { _, ok := ackCode(rec, env.ID); return ok })
+				if got, ok := ackCode(rec, env.ID); !ok || got != f.Code {
+					t.Errorf("the agent answered %q (%t) with code %q, want %q", env.ID, ok, got, f.Code)
 				}
 				assertNoCommand(t, commands)
 				assertNoRefusal(t, logs, f)
@@ -247,7 +247,7 @@ func answerSetup(_ context.Context, req protocol.SetupRequest) error {
 // answerSelfUpdate is the agent's part of a self_update (A136), likewise.
 func answerSelfUpdate(_ context.Context, req protocol.SelfUpdateRequest) error {
 	code, refused := map[string]protocol.ErrorCode{
-		"u-off": protocol.ErrUpdateOff, "u-unavailable": protocol.ErrUpdateUnavailable, "u-config": protocol.ErrUpdateConfig,
+		"u-kept": protocol.ErrUpdateOff, "u-unavailable": protocol.ErrUpdateUnavailable, "u-config": protocol.ErrUpdateConfig,
 	}[req.ID]
 	if refused {
 		return &remote.Refusal{Code: code, Msg: "why, for a person"}
@@ -412,9 +412,9 @@ func (c *logCapture) waitFor(substr string, timeout time.Duration) bool {
 	return false
 }
 
-// ackCode is the error code of the agent's ack for the command frame id, or
-// "" until there is one.
-func ackCode(rec *recorder, id string) string {
+// ackCode is the error code of the agent's ack for the command frame id, which
+// a yes has none of, and whether there is one yet.
+func ackCode(rec *recorder, id string) (code string, acked bool) {
 	for _, raw := range rec.frames() {
 		var f struct {
 			Kind string `json:"kind"`
@@ -424,8 +424,8 @@ func ackCode(rec *recorder, id string) string {
 			} `json:"ack"`
 		}
 		if json.Unmarshal(raw, &f) == nil && f.Kind == "ack" && f.ID == id {
-			return f.Ack.Code
+			return f.Ack.Code, true
 		}
 	}
-	return ""
+	return "", false
 }
