@@ -3,6 +3,7 @@ package agent
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -120,6 +121,60 @@ func TestReload_IsRefusedWhenTheListCannotBeWrittenDown(t *testing.T) {
 	}
 	if got := listed(t, ta.Agent); got.Name != "production" {
 		t.Errorf("listed %+v", got)
+	}
+}
+
+// A command that wrote the settings goes by this, and by nothing it only
+// assumes: a refused reload says what the agent has, and one whose answer could
+// not be written is told apart by asking again (A137).
+func TestReloadStatus_SaysWhichReleaseSettingsTheAgentGoesBy(t *testing.T) {
+	cfg := newConfigDir(t, configOptions{repoURL: "https://github.com/acme/app.git"})
+	ta := newTestAgent(t, cfg, nil)
+	ta.run(t)
+	says := func() ReloadStatus {
+		t.Helper()
+		st, err := ReadReloadStatus(cfg.Paths.ReloadStatus)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	inFile := func() string {
+		t.Helper()
+		next, err := config.Load(config.Options{Dir: cfg.Paths.Dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return next.ReleaseSettings()
+	}
+	before := inFile()
+	if got := says().Release; got != before {
+		t.Errorf("as it starts it says %q, want %q", got, before)
+	}
+
+	appendConfig(t, cfg, "\n[repos.again]\nurl = \"https://github.com/acme/app\"\nallowed_refs = [\"main\"]\nrelease_environments = [\"production\"]\n")
+	after := inFile()
+	// The answer can't be written where a folder is, and the reload applies.
+	if err := os.Remove(cfg.Paths.ReloadStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(cfg.Paths.ReloadStatus, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ta.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(cfg.Paths.ReloadStatus); err != nil {
+		t.Fatal(err)
+	}
+
+	// Refused, it says that it has the new ones all the same.
+	appendConfig(t, cfg, "\n[repos.broken]\nurl = 7\n")
+	if _, err := ta.Reload(); err == nil {
+		t.Fatal("a config that does not load was reloaded")
+	}
+	if st := says(); st.Error == "" || st.Release != after || after == before {
+		t.Errorf("after a refused reload it says %+v, want %q", st, after)
 	}
 }
 

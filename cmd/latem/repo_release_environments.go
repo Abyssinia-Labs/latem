@@ -181,7 +181,8 @@ func releaseEnvironmentsOff(cmd *cobra.Command, in, out *os.File, cfg *config.Co
 			has = strings.Join(listed, ", ")
 		}
 		printf(w, "none of these needs a release in %s; the ones that do: %s. Nothing was changed\n", repoTitle(slug, key), has)
-		return applyReleaseEnvironments(w, paths)
+		_, err := applyReleaseSettings(w, paths, "")
+		return err
 	}
 
 	printf(out, "%s\n  needs a release, now    %s\n", slug, strings.Join(listed, ", "))
@@ -233,7 +234,8 @@ func releaseEnvironmentsOff(cmd *cobra.Command, in, out *os.File, cfg *config.Co
 	if warning != "" {
 		printf(w, "%s\n", warning)
 	}
-	return applyReleaseEnvironments(w, paths)
+	_, err = applyReleaseSettings(w, paths, "")
+	return err
 }
 
 // sameRepository is the entry key, if it is still the one of the repository
@@ -252,7 +254,7 @@ func sameRepository(now *config.Config, key, slug string, was *config.Repo) (*co
 // releaseEnvironmentsApplied has the agent take what is written, and then says
 // which jobs from before are not over.
 func releaseEnvironmentsApplied(cmd *cobra.Command, paths config.Paths, cfg *config.Config, slug string) error {
-	if err := applyReleaseEnvironments(cmd.ErrOrStderr(), paths); err != nil {
+	if _, err := applyReleaseSettings(cmd.ErrOrStderr(), paths, ""); err != nil {
 		return err
 	}
 	return sayWhatIsNotOver(cmd, cfg, slug)
@@ -264,7 +266,7 @@ func sayWhatIsNotOver(cmd *cobra.Command, cfg *config.Config, slug string) error
 	w := cmd.ErrOrStderr()
 	db, closeDB, err := cleanupsDB(cmd.Context(), cfg)
 	if err != nil {
-		return fmt.Errorf("it is written and applies, and which jobs still run could not be read: %w", err)
+		return fmt.Errorf("it is written, and which jobs still run could not be read: %w", err)
 	}
 	defer closeDB()
 	if db == nil {
@@ -407,14 +409,6 @@ func confirmWrite(in, out *os.File) error {
 	}
 	if !yes {
 		return errors.New("nothing was written: the answer was no")
-	}
-	return nil
-}
-
-func applyReleaseEnvironments(w io.Writer, paths config.Paths) error {
-	if err := applyConfigChange(w, paths); err != nil {
-		return fmt.Errorf("%s is written, and this machine does not go by it yet: until it does, it goes by the release_environments it had.\n%w",
-			paths.File, err)
 	}
 	return nil
 }

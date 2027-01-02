@@ -321,12 +321,58 @@ func TestReleaseSetup_FailsWhileTheRunningAgentHasTheOldSettings(t *testing.T) {
 			if exitCode(err) != ExitFailure || !cfg.NeedsRelease("me/app", "production") || cfg.ReleaseKey.PublicKey != key {
 				t.Fatalf("%s: exit %d (%v)", name, exitCode(err), err)
 			}
-			lacks(t, err.Error(), filepath.Join(dir, config.FileName)+" is written", "does not go by it yet", c.do)
+			saysWhatItKnows(t, name, err, c.says)
+			lacks(t, err.Error(), filepath.Join(dir, config.FileName), c.do)
 		}
 		fakeReload(t, func(config.Paths) (agent.ReloadStatus, error) { return agent.ReloadStatus{PID: 7}, nil })
 		_, stderr, err := releaseSetupIn(t, terminalSession{}, dir, "me/app", "production", "--key", key)
 		if err != nil || !strings.Contains(stderr, "the agent (pid 7) reloaded config.toml") {
 			t.Errorf("%s, taken at last: %v\n%s", name, err, stderr)
+		}
+	}
+}
+
+// The command answers for this machine, and Latem's page for what Latem heard.
+func TestReleaseSetup_SaysThatLatemHearsOfItLater(t *testing.T) {
+	remote := baseConfig + "\n[broker.remote]\nenabled = true\nurl = \"wss://latem.example/agent\"\ntoken_file = \"agent.key\"\n"
+	const later = "this machine goes by it now; Latem shows it after the machine's next report"
+	for name, c := range map[string]struct {
+		body   string
+		none   bool
+		latem  bool
+		byThis bool
+	}{
+		"registered":                    {remote, false, true, true},
+		"on its own":                    {baseConfig, false, false, true},
+		"registered, and none runs":     {remote, true, false, false},
+		"with a database it can't read": {baseConfig, true, false, false},
+	} {
+		dir := configDirWith(t, c.body)
+		if err := os.WriteFile(filepath.Join(dir, "agent.key"), []byte("t"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fakeReload(t, func(config.Paths) (agent.ReloadStatus, error) {
+			if c.none {
+				return agent.ReloadStatus{}, agent.ErrNoAgent
+			}
+			return agent.ReloadStatus{PID: 7}, nil
+		})
+		broken := strings.Contains(name, "database")
+		if broken {
+			if err := os.Mkdir(loadConfigIn(t, dir).Paths.DB, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		key := releasetest.New(t).PublicKey()
+		_, stderr, err := releaseSetupIn(t, comparing(startOf(t, key)), dir, "me/app", "production", "--key", key)
+		if (err != nil) != broken {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if strings.Contains(stderr, later) != c.latem || strings.Contains(stderr, "this machine goes by it now") != c.byThis {
+			t.Errorf("%s:\n%s", name, stderr)
+		}
+		if broken && (!strings.Contains(err.Error(), "could not be read") || strings.Contains(err.Error(), "applies")) {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

@@ -158,7 +158,8 @@ func TestReleaseEnvironments_FailWhileTheRunningAgentHasTheOldOnes(t *testing.T)
 			if exitCode(err) != ExitFailure || !loadConfigIn(t, dir).NeedsRelease("me/app", "production") {
 				t.Fatalf("%s: exit %d (%v)", name, exitCode(err), err)
 			}
-			lacks(t, err.Error(), "goes by the release_environments it had", c.do)
+			saysWhatItKnows(t, name, err, c.says)
+			lacks(t, err.Error(), c.do)
 		}
 	}
 }

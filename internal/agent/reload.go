@@ -45,6 +45,12 @@ type ReloadStatus struct {
 	// needs a restart.
 	Deferred []string `json:"deferred,omitempty"`
 
+	// Release is [config.Config.ReleaseSettings] of the config the agent goes
+	// by as it writes this (A137). After a refused reload it says which one
+	// that is, where Error says only that it isn't the file's. An agent built
+	// before A137 writes none.
+	Release string `json:"release,omitempty"`
+
 	// Version is what this agent runs, and Binary the file it runs, symlinks
 	// resolved (A56). A status with a version is also the agent's word that it
 	// handles SIGUSR2: one written before A56 has none.
@@ -189,6 +195,7 @@ func (a *Agent) writeStatus() {
 		At:       a.now(),
 		Error:    a.reloadErr,
 		Deferred: a.deferred,
+		Release:  a.current().ReleaseSettings(),
 		Version:  a.version,
 		Binary:   a.binary,
 		Switch:   a.switchState,

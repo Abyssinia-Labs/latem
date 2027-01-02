@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 
@@ -76,7 +75,8 @@ func runRepoReleaseRefs(cmd *cobra.Command, arg string, patterns []string) error
 	// it, so --off takes its line out as well.
 	if slices.Equal(repo.ReleaseRefs, patterns) && (len(patterns) > 0 || repo.ReleaseRefs == nil) {
 		printf(w, "repos.%s has that already; nothing was changed\n", key)
-		return applyReleaseRefs(w, paths)
+		_, err = applyReleaseSettings(w, paths, "")
+		return err
 	}
 	if len(patterns) == 0 && len(repo.AllowedRefs) == 0 && !repo.RequireApprovalOtherwise {
 		return fmt.Errorf("nothing was written: repos.%[1]s has release_refs alone, and without them none of its refs could "+
@@ -141,15 +141,8 @@ func runRepoReleaseRefs(cmd *cobra.Command, arg string, patterns []string) error
 	for _, m := range releaseMissing(cfg, key) {
 		printf(w, "no release can run yet: %s\n  %s\n", m.what, m.fix)
 	}
-	return applyReleaseRefs(w, paths)
-}
-
-func applyReleaseRefs(w io.Writer, paths config.Paths) error {
-	if err := applyConfigChange(w, paths); err != nil {
-		return fmt.Errorf("%s is written, and this machine does not go by it yet: until it does, it goes by the release_refs it had.\n%w",
-			paths.File, err)
-	}
-	return nil
+	_, err = applyReleaseSettings(w, paths, "")
+	return err
 }
 
 func releaseRefsCommand(arg string, patterns []string) string {

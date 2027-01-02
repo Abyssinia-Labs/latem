@@ -68,8 +68,8 @@ first is then refused.
 Exit codes:
   0  pinned
   1  not pinned: it is no passkey's key, or the characters did not match. Or it
-     is in config.toml, and the running agent did not take it: the message says
-     which
+     is in config.toml, and the running agent did not take it or did not say:
+     the message says which
   2  usage
   4  there is no terminal. A person has to do this`,
 		Args: noArgs,
@@ -180,13 +180,10 @@ func pinReleaseKey(body string, key config.ReleaseKey) string {
 }
 
 // applyReleaseKey has the running agent read which key is pinned, or not, and
-// fails when it did not: it then goes by the one it had.
+// fails unless it said that it goes by that.
 func applyReleaseKey(w io.Writer, paths config.Paths) error {
-	if err := applyConfigChange(w, paths); err != nil {
-		return fmt.Errorf("%s is written, and this machine does not go by it yet. If another key was pinned, "+
-			"a release signed with that one can still run here.\n%w", paths.File, err)
-	}
-	return nil
+	_, err := applyReleaseSettings(w, paths, " If another key was pinned, a release signed with that one may still run here.")
+	return err
 }
 
 func newReleaseKeyShowCommand() *cobra.Command {
@@ -227,7 +224,8 @@ release_environments, and every job that names one is refused.
 Exit codes:
   0  no passkey is pinned, and the running agent goes by that, or none runs
   1  it is still pinned in config.toml, or it is gone from there and the
-     running agent did not take that. The message says which, and what to do`,
+     running agent did not take that or did not say. The message says which,
+     and what to do`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()

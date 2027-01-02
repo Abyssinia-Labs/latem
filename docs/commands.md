@@ -182,9 +182,10 @@ again afterwards. A pattern that takes in a branch `allowed_refs` names, such as
 because `main` would then wait for a signature too. When another command changed the repository's
 entry while this one asked, nothing is written: type it again.
 
-Each of these ends with exit `1` when `config.toml` is written and the running agent did not
-take it, for example because another line of the file is wrong. **Until it does, the agent goes
-by what it had**: a key you removed still releases. The message says what to type.
+Each of these ends with exit `1` when `config.toml` is written and the running agent did not say
+that it goes by it, for example because another line of the file is wrong. **Until it does, a key
+you removed may still release.** The message says what is known, and what to type: that the agent
+still has other settings, when it said so, or that it is *not confirmed yet*, when it didn't answer.
 
 When a job's release may not be used, the run ends with `E_RELEASE` and says why. You cannot
 approve that run: start the job again and release the new one. If the reason names a time, look
@@ -217,7 +218,7 @@ Until these are over, Latem Cloud sends this machine no job of the repository. `
 New names are added to the ones there are. `--off <environment>…` takes them away, and asks as
 well. Both change those names and no other, also when another command changed the list meanwhile.
 When the entry has no name on GitHub, it asks for one first. Like `release-refs`, it ends with
-exit `1` when the running agent did not take the change.
+exit `1` when the running agent did not take the change, or did not say.
 
 `--close` is for a job whose clean-up failed, on a runner that is gone or that doesn't answer. It
 lists what may still run. Look on the machine, and answer `y` once nothing of it is left.
@@ -254,6 +255,7 @@ Compare that with the fingerprint Gatherd shows. If they are the same, type its 
 pinned F524-902F-C40B-5D3D in /Users/me/.latem/config.toml
 wrote release_environments of repos.myapp: production
 the agent (pid 4711) reloaded config.toml
+this machine goes by it now; Latem shows it after the machine's next report
 ```
 
 - **It only adds**, and writes both settings or neither. Where the passkey is pinned already, it
@@ -262,8 +264,10 @@ the agent (pid 4711) reloaded config.toml
   that `latem release-key show` lists.
 - A repository that this machine doesn't build has to be added first, with `latem repo add`.
 - When `config.toml` changed while it asked, nothing is written: type it again.
-- It ends with exit `1` when the running agent did not take the change. Both settings then stay in
-  the file, and the message says what to type.
+- Exit `0` with an agent running means that this machine goes by it now. Latem's page has it
+  after the machine's next report.
+- It ends with exit `1` when the running agent did not take the change, or did not say. Both
+  settings then stay in the file, and the message says which of the two it is and what to type.
 - It is for a passkey that signs on Gatherd's page. For another page, use the two commands.
 
 ## `latem setup apply`: tools by name

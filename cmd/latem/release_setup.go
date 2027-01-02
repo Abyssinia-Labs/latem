@@ -45,7 +45,8 @@ another page than Gatherd's, use the two commands.
 Exit codes:
   0  written, or there was nothing to change
   1  nothing was written: the characters did not match, or it says why. Or it
-     is written, and the running agent did not take it. The message says which
+     is written, and the running agent did not take it or did not say. The
+     message says which
   2  usage
   4  there is no terminal. A person has to do this`,
 		Args: exactArgs(2),
@@ -141,9 +142,16 @@ func runReleaseSetup(cmd *cobra.Command, repository, environment, publicKey stri
 	for _, m := range releaseMissing(cfg, s.key) {
 		printf(w, "no release can run yet: %s\n  %s\n", m.what, m.fix)
 	}
-	if err := applyConfigChange(w, paths); err != nil {
-		return fmt.Errorf("%s is written, and this machine does not go by it yet: until it does, it goes by the passkey and the "+
-			"release_environments it had.\n%w", paths.File, err)
+	goes, err := applyReleaseSettings(w, paths, "")
+	if err != nil {
+		return err
+	}
+	// What Latem has heard is for its own page to say.
+	switch {
+	case goes && cfg.Broker.Remote.Enabled:
+		printf(w, "this machine goes by it now; Latem shows it after the machine's next report\n")
+	case goes:
+		printf(w, "this machine goes by it now\n")
 	}
 	return sayWhatIsNotOver(cmd, cfg, s.slug)
 }
