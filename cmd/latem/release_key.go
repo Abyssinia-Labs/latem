@@ -22,6 +22,9 @@ import (
 
 const releaseKeySetCommand = "latem release-key set"
 
+// holderCanDeploy is what a person is told before a key is pinned.
+const holderCanDeploy = "Whoever holds this passkey can deploy on this machine: a branch in release_refs, and to release_environments.\n"
+
 func newReleaseKeyCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "release-key",
@@ -65,8 +68,8 @@ first is then refused.
 Exit codes:
   0  pinned
   1  not pinned: it is no passkey's key, or the characters did not match. Or it
-     is in config.toml, and the running agent did not take it: the message says
-     which
+     is in config.toml, and the running agent did not take it or did not say:
+     the message says which
   2  usage
   4  there is no terminal. A person has to do this`,
 		Args: noArgs,
@@ -94,7 +97,7 @@ func runReleaseKeySet(cmd *cobra.Command, origin string) error {
 	// `latem approve` has it.
 	w := cmd.ErrOrStderr()
 	p := &prompter{in: bufio.NewReader(in), out: out}
-	printf(out, "Whoever holds this passkey can deploy on this machine: a branch in release_refs, and to release_environments.\n"+
+	printf(out, holderCanDeploy+
 		"Copy its public key from Gatherd, and from nowhere else.\n\n")
 	text, err := p.ask("public key: ")
 	if err != nil {
@@ -113,66 +116,77 @@ func runReleaseKeySet(cmd *cobra.Command, origin string) error {
 	paths := config.DerivePaths(configDir())
 	// What this says of the pinned key, and what was answered to it, is about
 	// the one that was there when it asked.
-	edit := func(change func(body string) string) (warning string, err error) {
-		return editConfigNow(paths, func(body string, now *config.Config) (string, error) {
+	edit := func(change func(body string, want *config.Config) string) (*config.Config, error) {
+		return editReleaseSettings(paths, func(body string, now, want *config.Config) (string, error) {
 			if now.ReleaseKey != cfg.ReleaseKey {
 				return "", errors.New("nothing was pinned: the pinned passkey changed while this asked. Type this again")
 			}
-			return change(body), nil
+			return change(body, want), nil
 		})
 	}
 	switch was := cfg.ReleaseKey; {
 	case was == next:
-		if _, err := edit(func(body string) string { return body }); err != nil {
+		have, err := edit(func(body string, _ *config.Config) string { return body })
+		if err != nil {
 			return err
 		}
 		printf(w, "it is pinned already; nothing was changed\n")
-		return applyReleaseKey(w, paths)
+		_, err = applyReleaseKey(w, paths, have.ReleaseSettings())
+		return err
 	case was != (config.ReleaseKey{}):
-		printf(out, "  replaces     %s, on %s\n", was.Fingerprint(), was.Origin)
+		printf(out, "  replaces     %s, on %s\n", was.Fingerprint(), shownName(was.Origin))
 	}
 
-	// The key was pasted, and a paste can bring a second line. Only what is
-	// typed after the fingerprint was shown says that somebody compared it.
-	if err := discardTypeAhead(in); err != nil {
-		return fmt.Errorf("clearing what was typed ahead: %w", err)
-	}
-	p.in.Reset(in)
-	typed, err := p.ask("\nCompare that with the fingerprint Gatherd shows. If they are the same, type its first four characters: ")
+	compared, err := fingerprintCompared(in, out, key)
 	if err != nil {
 		return err
 	}
-	if !strings.EqualFold(typed, key.Fingerprint()[:4]) {
+	if !compared {
 		return errors.New("nothing was pinned: that is not how this key's fingerprint begins")
 	}
 
-	warning, err := edit(func(body string) string {
-		body, _ = removeTables(body, []string{"release_key"})
-		return insertAfter(body, []string{"machine"}, tomlHeader("release_key")+"\n"+
-			"public_key = "+tomlString(next.PublicKey)+"\n"+
-			"origin     = "+tomlString(next.Origin)+"\n")
+	wrote, err := edit(func(body string, want *config.Config) string {
+		want.ReleaseKey = next
+		return pinReleaseKey(body, next)
 	})
 	if err != nil {
 		return err
 	}
 	printf(w, "pinned %s in %s\n", key.Fingerprint(), paths.File)
-	if warning != "" {
-		printf(w, "%s\n", warning)
-	}
-	if len(releaseRepos(cfg)) == 0 && len(lockedRepos(cfg)) == 0 {
+	if len(releaseRepos(wrote)) == 0 && len(lockedRepos(wrote)) == 0 {
 		printf(w, "no repository needs a release yet; `latem repo release-refs` and `latem repo release-environments` say what does\n")
 	}
-	return applyReleaseKey(w, paths)
+	_, err = applyReleaseKey(w, paths, wrote.ReleaseSettings())
+	return err
+}
+
+// fingerprintCompared asks for the beginning of key's fingerprint, which is on
+// the screen by then, and reports whether that is what was typed.
+//
+// The key was pasted, and a paste can bring a second line. Only what is typed
+// after the fingerprint was shown says that somebody compared it.
+func fingerprintCompared(in, out *os.File, key *release.Key) (bool, error) {
+	if err := discardTypeAhead(in); err != nil {
+		return false, fmt.Errorf("clearing what was typed ahead: %w", err)
+	}
+	p := &prompter{in: bufio.NewReader(in), out: out}
+	typed, err := p.ask("\nCompare that with the fingerprint Gatherd shows. If they are the same, type its first four characters: ")
+	return err == nil && strings.EqualFold(typed, key.Fingerprint()[:4]), err
+}
+
+// pinReleaseKey is body, a config.toml, with key as its [release_key].
+func pinReleaseKey(body string, key config.ReleaseKey) string {
+	body, _ = removeTables(body, []string{"release_key"})
+	return insertAfter(body, []string{"machine"}, tomlHeader("release_key")+"\n"+
+		"public_key = "+tomlString(key.PublicKey)+"\n"+
+		"origin     = "+tomlString(key.Origin)+"\n")
 }
 
 // applyReleaseKey has the running agent read which key is pinned, or not, and
-// fails when it did not: it then goes by the one it had.
-func applyReleaseKey(w io.Writer, paths config.Paths) error {
-	if err := applyConfigChange(w, paths); err != nil {
-		return fmt.Errorf("%s is written, and this machine does not go by it yet. If another key was pinned, "+
-			"a release signed with that one can still run here.\n%w", paths.File, err)
-	}
-	return nil
+// fails unless it said that it goes by that. want is as in
+// [applyReleaseSettings].
+func applyReleaseKey(w io.Writer, paths config.Paths, want string) (agentAnswer, error) {
+	return applyReleaseSettings(w, paths, want, " If another key was pinned, a release signed with that one may still run here.")
 }
 
 func newReleaseKeyShowCommand() *cobra.Command {
@@ -192,7 +206,9 @@ func newReleaseKeyShowCommand() *cobra.Command {
 			}
 			printf(out, "fingerprint  %s\nsigns on     %s\npublic key   %s\n",
 				cfg.ReleaseKey.Fingerprint(), cfg.ReleaseKey.Origin, cfg.ReleaseKey.PublicKey)
-			showReleaseRepos(out, cfg)
+			for _, line := range releaseRules(cfg) {
+				printf(out, "%s\n", line)
+			}
 			return nil
 		},
 	}
@@ -210,23 +226,40 @@ release_environments, and every job that names one is refused.
 
 Exit codes:
   0  no passkey is pinned, and the running agent goes by that, or none runs
-  1  it is still pinned in config.toml, or it is gone from there and the
-     running agent did not take that. The message says which, and what to do`,
+  1  it is or may be still pinned in config.toml, or it is gone from there and the
+     running agent did not take that or did not say. The message says which,
+     and what to do`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
 			paths := config.DerivePaths(configDir())
-			removed := 0
-			warning, err := editConfig(paths, func(body string) (string, error) {
-				body, removed = removeTables(body, []string{"release_key"})
-				return body, nil
+			removed, want := 0, ""
+			var left []int
+			warning, err := editConfig(paths, func(body string) (next string, err error) {
+				if _, err := config.Parse([]byte(body), config.Options{Dir: paths.Dir}); err != nil {
+					// Taking trust away needs no config that loads.
+					next, removed, left, err = unpinUnloadable(paths, body)
+					if cfg, notYet := config.Parse([]byte(next), config.Options{Dir: paths.Dir}); err == nil && notYet == nil {
+						want = cfg.ReleaseSettings()
+					}
+					return next, err
+				}
+				return exactly(paths, body, func(_, agreed *config.Config) (string, error) {
+					agreed.ReleaseKey = config.ReleaseKey{}
+					want = agreed.ReleaseSettings()
+					next, removed = removeTables(body, []string{"release_key"})
+					// The editor leaves release_key = { … } and release_key.origin.
+					if cfg, err := config.Parse([]byte(next), config.Options{Dir: paths.Dir}); err == nil && cfg.ReleaseKey != (config.ReleaseKey{}) {
+						return "", fmt.Errorf("%s has release_key in a form latem does not edit, and it is still pinned: take it out by hand", paths.File)
+					}
+					return next, nil
+				})
 			})
 			if err != nil {
 				return err
 			}
-			// The editor leaves release_key = { … } and release_key.origin.
-			if cfg, err := loadConfig(); err == nil && cfg.ReleaseKey != (config.ReleaseKey{}) {
-				return fmt.Errorf("%s has release_key in a form latem does not edit, and it is still pinned: take it out by hand", paths.File)
+			if len(left) > 0 {
+				return mayStillBePinned(paths, left)
 			}
 			if removed == 0 {
 				printf(out, "no passkey was pinned in %s\n", paths.File)
@@ -238,10 +271,13 @@ Exit codes:
 			}
 			// Also when none was there: an agent that refused the first reload
 			// still has the key, and this is typed again.
-			if err := applyReleaseKey(out, paths); err != nil {
+			h, err := applyReleaseKey(out, paths, want)
+			if err != nil {
 				return err
 			}
-			printf(out, "every release is refused from now on\n")
+			if want != "" && h != answerTooOld {
+				printf(out, "every release is refused from now on\n")
+			}
 			return nil
 		},
 	}
@@ -267,14 +303,18 @@ func lockedRepos(cfg *config.Config) []string {
 	})
 }
 
-func showReleaseRepos(w io.Writer, cfg *config.Config) {
+// releaseRules is a line for each list of branches or environments that the
+// pinned passkey decides here.
+func releaseRules(cfg *config.Config) []string {
+	var lines []string
 	for _, k := range releaseRepos(cfg) {
-		printf(w, "repos.%s    %s\n", k, strings.Join(cfg.Repos[k].ReleaseRefs, ", "))
+		lines = append(lines, fmt.Sprintf("repos.%s    %s", k, shownNames(cfg.Repos[k].ReleaseRefs)))
 	}
 	for _, k := range lockedRepos(cfg) {
 		slug, _ := cfg.Repos[k].GitHubRepository()
-		printf(w, "%s    environments %s\n", slug, strings.Join(cfg.ReleaseEnvironmentsOf(slug), ", "))
+		lines = append(lines, fmt.Sprintf("%s    environments %s", slug, shownNames(cfg.ReleaseEnvironmentsOf(slug))))
 	}
+	return lines
 }
 
 // terminalOrExit is terminalPair for a command that only a person may run.

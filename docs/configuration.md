@@ -140,6 +140,9 @@ latem repo release-environments me/myapp production
 latem repo release-environments me/myapp --off production    # takes it away again
 ```
 
+[`latem release-setup`](commands.md#latem-release-setup-the-passkey-and-an-environment-at-once)
+does the first two in one.
+
 - **Every job that names the environment is refused without your release**: each push to `main`,
   and `latem run`, `latem try` and `latem approve` too. Without a pinned passkey all of them are.
 - A released job runs on a docker runner, shares no cache, and gets the secrets stored for that

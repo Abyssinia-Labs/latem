@@ -77,3 +77,41 @@ func TestReload_AppliesTheReleaseSettings(t *testing.T) {
 		t.Errorf("not taken away: %+v, deferred %v, %v", next.ReleaseKey, deferred, err)
 	}
 }
+
+func TestReleaseSettings_ChangeWithWhatHoldsAJobAndWithNothingElse(t *testing.T) {
+	key := releasetest.New(t).PublicKey()
+	of := func(body string) string {
+		t.Helper()
+		cfg, err := Load(newFixture(t, body).Opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg.ReleaseSettings()
+	}
+	with := func(line string) string {
+		return strings.Replace(minimalValid, `allowed_refs = ["main"]`, "allowed_refs = [\"main\"]\n"+line, 1)
+	}
+	seen := map[string]string{}
+	for name, body := range map[string]string{
+		"nothing":             minimalValid,
+		"a key":               minimalValid + releaseKeyTable(key, "https://gatherd.dev"),
+		"it on another page":  minimalValid + releaseKeyTable(key, "https://gatherd.example"),
+		"another key":         minimalValid + releaseKeyTable(releasetest.New(t).PublicKey(), "https://gatherd.dev"),
+		"an environment":      with(`release_environments = ["production"]`),
+		"two environments":    with(`release_environments = ["production", "store"]`),
+		"a branch":            with(`release_refs = ["*-fix-*"]`),
+		"a branch by another": with(`release_refs = ["fix-*"]`),
+	} {
+		got := of(body)
+		if other, ok := seen[got]; ok {
+			t.Errorf("%s and %s are the same", name, other)
+		}
+		seen[got] = name
+	}
+	if of(with(`release_environments = ["store", "Production"]`)) != of(with(`release_environments = ["production", "store"]`)) {
+		t.Error("the order or the spelling of an environment is a change")
+	}
+	if of(minimalValid) != of(minimalValid+"\n# a note\n") {
+		t.Error("something else is a change")
+	}
+}

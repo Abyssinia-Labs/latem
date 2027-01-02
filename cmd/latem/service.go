@@ -211,7 +211,7 @@ func reloadAgent(w io.Writer, paths config.Paths) error {
 			"%w (%s)\n\nthe next agent to start reads config.toml as it is now; start one with:\n  latem service install",
 			err, paths.Dir)}
 	case errors.Is(err, agent.ErrCannotReload):
-		return fmt.Errorf("%w — it predates `latem service reload`, and SIGHUP would stop it.\n"+
+		return fmt.Errorf("%w: it may be starting, or predate `latem service reload`, and SIGHUP would stop it then.\n"+
 			"apply the change with a restart instead:\n  latem service restart", err)
 	case err != nil:
 		return err
@@ -262,28 +262,17 @@ func announceConfig(w io.Writer, paths config.Paths, quiet bool) {
 	}
 }
 
-// applyConfigChange is announceConfigChange for an edit that is worth nothing
-// until the running agent has it, such as a key taken away: it fails when an
-// agent runs and did not take the edit, with what to type.
-func applyConfigChange(w io.Writer, paths config.Paths) error {
-	st, err := signalReload(paths, agent.DefaultReloadWait)
-	if notTaken := configNotTaken(st, err); notTaken != nil {
-		return notTaken
-	}
-	printConfigTaken(w, st, err)
-	return nil
-}
-
-// configNotTaken is why the agent that runs now goes on with the config it
-// had, or nil: it took the new one, or none runs.
+// configNotTaken is why nobody can say that the agent that runs now took the
+// new config, or nil: it said so, or none runs.
 func configNotTaken(st agent.ReloadStatus, err error) error {
 	switch {
 	case errors.Is(err, agent.ErrNoAgent):
 		return nil
 	case errors.Is(err, agent.ErrCannotReload):
-		return errors.New("the running agent predates `latem service reload`; apply this with:\n  latem service restart")
+		return errors.New("the running agent was not asked: it has written no status of its own, so it is not known whether it can reload. " +
+			"It may be starting, or be older than `latem service reload`. Apply this with:\n  latem service restart")
 	case err != nil:
-		return fmt.Errorf("the running agent was not reloaded: %w\napply this with:\n  latem service restart", err)
+		return fmt.Errorf("the running agent did not confirm the reload: %w\napply this with:\n  latem service restart", err)
 	case st.Error != "":
 		return fmt.Errorf("the running agent refused the reload and kept the config it had:\n%s\n"+
 			"once config.toml is right, apply this with:\n  latem service reload", st.Error)

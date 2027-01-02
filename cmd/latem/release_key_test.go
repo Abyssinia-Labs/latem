@@ -179,6 +179,7 @@ func TestReleaseSettings_OnlyAPersonAtATerminalWritesThem(t *testing.T) {
 		{"release-key", "set"},
 		{"repo", "release-refs", "app", fixPattern},
 		{"repo", "release-refs", "app", "--off"},
+		{"release-setup", "me/app", "production", "--key", releasetest.New(t).PublicKey()},
 	} {
 		out, err := latemIn(t, dir, releasetest.New(t).PublicKey()+"\ny\n", args...)
 		if exitCode(err) != ExitNoTerminal || readConfigFile(t, dir) != baseConfig {
@@ -188,7 +189,7 @@ func TestReleaseSettings_OnlyAPersonAtATerminalWritesThem(t *testing.T) {
 		lacks(t, err.Error(), "needs a person at a terminal", "latem "+strings.Join(args[:2], " "), "An agent cannot")
 	}
 	for _, tool := range mcpTools() {
-		if text := strings.ToLower(tool.name + tool.description); strings.Contains(text, "release_refs") || strings.Contains(text, "release-key") {
+		if text := strings.ToLower(tool.name + tool.description); strings.Contains(text, "release_refs") || strings.Contains(text, "release-key") || strings.Contains(text, "release-setup") {
 			t.Errorf("latem mcp's %s speaks of a release setting", tool.name)
 		}
 	}

@@ -23,6 +23,11 @@ import (
 // The environments that no job deploys to without its owner's release (A132):
 // [repos.X] release_environments.
 
+// releaseEnvironmentsMean is what a person is told before one is listed, %s
+// being what lists them on the screen.
+const releaseEnvironmentsMean = "Every job that names %s will be refused here without your passkey: each push to main,\n" +
+	"and `latem run` too. A released job runs on a docker runner, with the secrets stored for its\nenvironment alone.\n"
+
 func newRepoReleaseEnvironmentsCommand() *cobra.Command {
 	var off, closing bool
 	cmd := &cobra.Command{
@@ -109,13 +114,12 @@ func runRepoReleaseEnvironments(cmd *cobra.Command, arg string, names []string, 
 
 	printf(out, "%s, repos.%s\n", slug, key)
 	if len(listed) > 0 {
-		printf(out, "  needs a release, now  %s\n", strings.Join(listed, ", "))
+		printf(out, "  needs a release, now  %s\n", shownNames(listed))
 	}
 	if len(added) > 0 {
-		printf(out, "  needs a release, new  %s\n", strings.Join(added, ", "))
+		printf(out, "  needs a release, new  %s\n", shownNames(added))
 	}
-	printf(out, "\nEvery job that names one of these will be refused here without your passkey: each push to main,\n"+
-		"and `latem run` too. A released job runs on a docker runner, with the secrets stored for its\nenvironment alone.\n")
+	printf(out, "\n"+releaseEnvironmentsMean, "one of these")
 	if err := confirmWrite(in, out); err != nil {
 		return err
 	}
@@ -123,12 +127,13 @@ func runRepoReleaseEnvironments(cmd *cobra.Command, arg string, names []string, 
 	// Another command can have changed the list while this asked, so the names
 	// go onto the one that is there now.
 	table := []string{"repos", key}
-	warning, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
+	wrote, err := editReleaseSettings(paths, func(body string, now, want *config.Config) (string, error) {
 		cur, err := sameRepository(now, key, slug, repo)
 		if err != nil {
 			return "", err
 		}
 		if _, ok := cur.GitHubRepository(); !ok {
+			want.Repos[key].GitHub = slug
 			if body, err = setTableKey(body, table, []string{"repos"}, "github", tomlString(slug)); err != nil {
 				return "", err
 			}
@@ -138,23 +143,24 @@ func runRepoReleaseEnvironments(cmd *cobra.Command, arg string, names []string, 
 		if len(added) == 0 {
 			return body, nil
 		}
-		return setTableKey(body, table, []string{"repos"}, "release_environments",
-			tomlStringList(append(slices.Clone(cur.ReleaseEnvironments), added...)))
+		want.Repos[key].ReleaseEnvironments = append(want.Repos[key].ReleaseEnvironments, added...)
+		return addReleaseEnvironments(body, key, cur, added)
 	})
 	if err != nil {
 		return err
 	}
 	printf(w, "wrote release_environments of repos.%s\n", key)
-	if warning != "" {
-		printf(w, "%s\n", warning)
-	}
-	if cfg, err = loadConfig(); err != nil {
-		return err
-	}
-	for _, m := range releaseMissing(cfg, key) {
+	for _, m := range releaseMissing(wrote, key) {
 		printf(w, "no release can run yet: %s\n  %s\n", m.what, m.fix)
 	}
-	return releaseEnvironmentsApplied(cmd, paths, cfg, slug)
+	return releaseEnvironmentsApplied(cmd, paths, wrote, slug)
+}
+
+// addReleaseEnvironments is body, a config.toml, with names added to the list
+// of the entry key, which is repo in it.
+func addReleaseEnvironments(body, key string, repo *config.Repo, names []string) (string, error) {
+	return setTableKey(body, []string{"repos", key}, []string{"repos"}, "release_environments",
+		tomlStringList(append(slices.Clone(repo.ReleaseEnvironments), names...)))
 }
 
 // releaseEnvironmentsOff takes names out of every entry of the repository, as
@@ -168,22 +174,23 @@ func releaseEnvironmentsOff(cmd *cobra.Command, in, out *os.File, cfg *config.Co
 	if len(keep) == len(listed) {
 		has := "none"
 		if len(listed) > 0 {
-			has = strings.Join(listed, ", ")
+			has = shownNames(listed)
 		}
 		printf(w, "none of these needs a release in %s; the ones that do: %s. Nothing was changed\n", repoTitle(slug, key), has)
-		return applyReleaseEnvironments(w, paths)
+		_, err := applyReleaseSettings(w, paths, cfg.ReleaseSettings(), "")
+		return err
 	}
 
-	printf(out, "%s\n  needs a release, now    %s\n", slug, strings.Join(listed, ", "))
+	printf(out, "%s\n  needs a release, now    %s\n", slug, shownNames(listed))
 	if len(keep) > 0 {
-		printf(out, "  needs one after this    %s\n", strings.Join(keep, ", "))
+		printf(out, "  needs one after this    %s\n", shownNames(keep))
 	}
 	printf(out, "\nThe others can then be deployed to without your passkey, as this repository's refs are set up,\n"+
 		"and with every secret the job may read.\n")
 	if err := confirmWrite(in, out); err != nil {
 		return err
 	}
-	warning, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
+	wrote, err := editReleaseSettings(paths, func(body string, now, want *config.Config) (string, error) {
 		if _, err := sameRepository(now, key, slug, cfg.Repos[key]); err != nil {
 			return "", err
 		}
@@ -196,7 +203,9 @@ func releaseEnvironmentsOff(cmd *cobra.Command, in, out *os.File, cfg *config.Co
 			}
 			found := true
 			var err error
+			want.Repos[k].ReleaseEnvironments = nil
 			if len(left) > 0 {
+				want.Repos[k].ReleaseEnvironments = left
 				body, err = setTableKey(body, []string{"repos", k}, []string{"repos"}, "release_environments", tomlStringList(left))
 			} else {
 				// An older latem does not start with the line, empty or not.
@@ -218,12 +227,10 @@ func releaseEnvironmentsOff(cmd *cobra.Command, in, out *os.File, cfg *config.Co
 	if len(keep) == 0 {
 		printf(w, "%s has no release_environments now\n", slug)
 	} else {
-		printf(w, "wrote release_environments of %s: %s\n", slug, strings.Join(keep, ", "))
+		printf(w, "wrote release_environments of %s: %s\n", slug, shownNames(keep))
 	}
-	if warning != "" {
-		printf(w, "%s\n", warning)
-	}
-	return applyReleaseEnvironments(w, paths)
+	_, err = applyReleaseSettings(w, paths, wrote.ReleaseSettings(), "")
+	return err
 }
 
 // sameRepository is the entry key, if it is still the one of the repository
@@ -239,16 +246,22 @@ func sameRepository(now *config.Config, key, slug string, was *config.Repo) (*co
 	return nil, fmt.Errorf("nothing was written: repos.%s was given to another repository or removed while this asked. Type this again", key)
 }
 
-// releaseEnvironmentsApplied has the agent take what is written, and then says
+// releaseEnvironmentsApplied has the agent take cfg, which is written, and says
 // which jobs from before are not over.
 func releaseEnvironmentsApplied(cmd *cobra.Command, paths config.Paths, cfg *config.Config, slug string) error {
-	w := cmd.ErrOrStderr()
-	if err := applyReleaseEnvironments(w, paths); err != nil {
+	if _, err := applyReleaseSettings(cmd.ErrOrStderr(), paths, cfg.ReleaseSettings(), ""); err != nil {
 		return err
 	}
+	return sayWhatIsNotOver(cmd, cfg, slug)
+}
+
+// sayWhatIsNotOver names the repository's jobs that began before its list
+// applied and still run, or may have left something running.
+func sayWhatIsNotOver(cmd *cobra.Command, cfg *config.Config, slug string) error {
+	w := cmd.ErrOrStderr()
 	db, closeDB, err := cleanupsDB(cmd.Context(), cfg)
 	if err != nil {
-		return fmt.Errorf("it is written and applies, and which jobs still run could not be read: %w", err)
+		return fmt.Errorf("it is written, and which jobs still run could not be read: %w", err)
 	}
 	defer closeDB()
 	if db == nil {
@@ -391,14 +404,6 @@ func confirmWrite(in, out *os.File) error {
 	}
 	if !yes {
 		return errors.New("nothing was written: the answer was no")
-	}
-	return nil
-}
-
-func applyReleaseEnvironments(w io.Writer, paths config.Paths) error {
-	if err := applyConfigChange(w, paths); err != nil {
-		return fmt.Errorf("%s is written, and this machine does not go by it yet: until it does, it goes by the release_environments it had.\n%w",
-			paths.File, err)
 	}
 	return nil
 }

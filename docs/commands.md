@@ -71,7 +71,7 @@ Exit codes are contract:
 | `1` | failure — a check failed, a run failed, an operation did not complete |
 | `2` | usage — an unknown flag, a missing argument, an unknown subcommand |
 | `3` | no agent is listening (`E_AGENT_DOWN`) |
-| `4` | a person has to act: `latem approve` with no terminal on stdin or stdout, or `latem setup apply` naming something that is a person's to do, `install-tools` with no terminal among it, or `latem release-key set`, `latem repo release-refs` or `latem repo release-environments` with no terminal |
+| `4` | a person has to act: `latem approve` with no terminal on stdin or stdout, or `latem setup apply` naming something that is a person's to do, `install-tools` with no terminal among it, or `latem release-key set`, `latem repo release-refs`, `latem repo release-environments` or `latem release-setup` with no terminal |
 
 Three is the interesting one. A `latem run` finding no agent to wait for is
 not the same event as a build that failed, and a script has to be able to tell
@@ -182,9 +182,16 @@ again afterwards. A pattern that takes in a branch `allowed_refs` names, such as
 because `main` would then wait for a signature too. When another command changed the repository's
 entry while this one asked, nothing is written: type it again.
 
-Each of these ends with exit `1` when `config.toml` is written and the running agent did not
-take it, for example because another line of the file is wrong. **Until it does, the agent goes
-by what it had**: a key you removed still releases. The message says what to type.
+Each of these ends with exit `1` when `config.toml` is written and the running agent did not say
+that it goes by it, for example because another line of the file is wrong. **Until it does, a key
+you removed may still release.** The message says what is known, and what to type: that the agent
+still has other settings, when it said so, or that it is *not confirmed yet*, when it didn't answer.
+It is exit `1` too when the agent has these settings and refused the rest of the file, and when
+another command changed the file again before the agent read it: the message then lists what holds.
+
+They write just what you agreed to, or nothing. When `config.toml` is written in a way they can't make
+that one change in, such as a value over several lines, they say so and you edit it by hand. A
+name that could change what the screen shows, or pass for another, is shown in quotes and escaped.
 
 When a job's release may not be used, the run ends with `E_RELEASE` and says why. You cannot
 approve that run: start the job again and release the new one. If the reason names a time, look
@@ -217,13 +224,58 @@ Until these are over, Latem Cloud sends this machine no job of the repository. `
 New names are added to the ones there are. `--off <environment>…` takes them away, and asks as
 well. Both change those names and no other, also when another command changed the list meanwhile.
 When the entry has no name on GitHub, it asks for one first. Like `release-refs`, it ends with
-exit `1` when the running agent did not take the change.
+exit `1` when the running agent did not take the change, or did not say.
 
 `--close` is for a job whose clean-up failed, on a runner that is gone or that doesn't answer. It
 lists what may still run. Look on the machine, and answer `y` once nothing of it is left.
 
 [Configuration](configuration.md#environments-only-you-deploy-to) has what the list does and what
 it doesn't.
+
+## `latem release-setup`: the passkey and an environment at once
+
+`latem release-setup <owner/name> <environment> --key <public key>` is `latem release-key set` and
+`latem repo release-environments` in one (A137). It carries your passkey's public key, which you
+copy from Gatherd. **It needs you at the machine's terminal**, and without one it exits `4`:
+
+```console
+$ latem release-setup me/myapp production --key pQECAyYgASFYIG6ynhGL38HTkv74FIAouPs35YJt8_amdgnqFfc0WMKEIlggaWt-2EPsh2iqw2wYxo8_FZyF-6ereibB6Pxe6Rs02zI
+  machine      studio
+  repository   me/myapp, repos.myapp
+  environment  production
+
+Every job that names this environment will be refused here without your passkey: each push to main,
+and `latem run` too. A released job runs on a docker runner, with the secrets stored for its
+environment alone.
+
+Whoever holds this passkey can deploy on this machine: a branch in release_refs, and to release_environments.
+These need a release here already, and this passkey decides them too:
+  repos.shop    *-incident-fix-*
+
+  passkey      new here
+  fingerprint  F524-902F-C40B-5D3D
+  signs on     https://gatherd.dev
+
+Check the machine, the repository and the environment too. Return alone cancels.
+Compare that with the fingerprint Gatherd shows. If they are the same, type its first four characters: f524
+pinned F524-902F-C40B-5D3D in /Users/me/.latem/config.toml
+wrote release_environments of repos.myapp: production
+the agent (pid 4711) reloaded config.toml
+this machine goes by it now
+check on Latem that this machine is ready
+```
+
+- **It only adds**, and writes both settings or neither. Where the passkey is pinned already, it
+  adds the environment, and asks all the same. Typed again, it changes nothing and says so.
+- Where another passkey is pinned, it stops: `latem release-key set` replaces one, for everything
+  that `latem release-key show` lists.
+- A repository that this machine doesn't build has to be added first, with `latem repo add`.
+- When `config.toml` changed while it asked, nothing is written: type it again.
+- Exit `0` with an agent running means that this machine goes by both settings now. Whether it has
+  what a release needs, such as a docker runner, is on its page on Latem: look there afterwards.
+- It ends with exit `1` when the running agent did not take the change, did not say, or is too old
+  to say. Both settings then stay in the file, and the message says which it is and what to type.
+- It is for a passkey that signs on Gatherd's page. For another page, use the two commands.
 
 ## `latem setup apply`: tools by name
 

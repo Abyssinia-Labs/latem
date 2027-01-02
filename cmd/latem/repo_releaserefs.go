@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 
@@ -76,7 +75,8 @@ func runRepoReleaseRefs(cmd *cobra.Command, arg string, patterns []string) error
 	// it, so --off takes its line out as well.
 	if slices.Equal(repo.ReleaseRefs, patterns) && (len(patterns) > 0 || repo.ReleaseRefs == nil) {
 		printf(w, "repos.%s has that already; nothing was changed\n", key)
-		return applyReleaseRefs(w, paths)
+		_, err = applyReleaseSettings(w, paths, cfg.ReleaseSettings(), "")
+		return err
 	}
 	if len(patterns) == 0 && len(repo.AllowedRefs) == 0 && !repo.RequireApprovalOtherwise {
 		return fmt.Errorf("nothing was written: repos.%[1]s has release_refs alone, and without them none of its refs could "+
@@ -87,16 +87,16 @@ func runRepoReleaseRefs(cmd *cobra.Command, arg string, patterns []string) error
 	}
 	if over := registry.ReleaseRefsOver(repo.AllowedRefs, patterns); len(over) > 0 {
 		return fmt.Errorf("nothing was written: these patterns take in %s, which allowed_refs names, and its deploys would "+
-			"stop until you sign each one. Give patterns that match an agent's branches alone", strings.Join(over, ", "))
+			"stop until you sign each one. Give patterns that match an agent's branches alone", shownNames(over))
 	}
 
-	printf(out, "repos.%s\n  allowed_refs       %s\n", key, strings.Join(repo.AllowedRefs, ", "))
+	printf(out, "repos.%s\n  allowed_refs       %s\n", key, shownNames(repo.AllowedRefs))
 	if len(repo.ReleaseRefs) > 0 {
-		printf(out, "  release_refs, now  %s\n", strings.Join(repo.ReleaseRefs, ", "))
+		printf(out, "  release_refs, now  %s\n", shownNames(repo.ReleaseRefs))
 	}
 	if len(patterns) > 0 {
 		printf(out, "  release_refs, new  %s\n\nJobs of these branches will run here without asking, on a docker runner and\n"+
-			"with no secret. To deploy one, you sign that job.\n", strings.Join(patterns, ", "))
+			"with no secret. To deploy one, you sign that job.\n", shownNames(patterns))
 	}
 	if len(repo.ReleaseRefs) > 0 {
 		printf(out, "\nA branch that is no longer in release_refs and that allowed_refs matches is trusted\n"+
@@ -107,7 +107,7 @@ func runRepoReleaseRefs(cmd *cobra.Command, arg string, patterns []string) error
 	}
 
 	table := []string{"repos", key}
-	warning, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
+	wrote, err := editReleaseSettings(paths, func(body string, now, want *config.Config) (string, error) {
 		// The patterns replace the ones there are, and what was answered is
 		// about the entry as it was shown.
 		if cur := now.Repos[key]; cur == nil || cur.URL != repo.URL || cur.GitHub != repo.GitHub ||
@@ -115,9 +115,11 @@ func runRepoReleaseRefs(cmd *cobra.Command, arg string, patterns []string) error
 			cur.RequireApprovalOtherwise != repo.RequireApprovalOtherwise {
 			return "", fmt.Errorf("nothing was written: repos.%s changed while this asked. Type this again", key)
 		}
+		want.Repos[key].ReleaseRefs = patterns
 		if len(patterns) > 0 {
 			return setTableKey(body, table, []string{"repos"}, "release_refs", tomlStringList(patterns))
 		}
+		want.Repos[key].ReleaseRefs = nil
 		next, found, err := removeTableKey(body, table, "release_refs")
 		if err == nil && !found {
 			err = fmt.Errorf("there is no release_refs line under [repos.%s] in %s to take out; edit the file by hand", key, paths.File)
@@ -132,24 +134,11 @@ func runRepoReleaseRefs(cmd *cobra.Command, arg string, patterns []string) error
 	} else {
 		printf(w, "wrote release_refs of repos.%s\n", key)
 	}
-	if warning != "" {
-		printf(w, "%s\n", warning)
-	}
-	if cfg, err = loadConfig(); err != nil {
-		return err
-	}
-	for _, m := range releaseMissing(cfg, key) {
+	for _, m := range releaseMissing(wrote, key) {
 		printf(w, "no release can run yet: %s\n  %s\n", m.what, m.fix)
 	}
-	return applyReleaseRefs(w, paths)
-}
-
-func applyReleaseRefs(w io.Writer, paths config.Paths) error {
-	if err := applyConfigChange(w, paths); err != nil {
-		return fmt.Errorf("%s is written, and this machine does not go by it yet: until it does, it goes by the release_refs it had.\n%w",
-			paths.File, err)
-	}
-	return nil
+	_, err = applyReleaseSettings(w, paths, wrote.ReleaseSettings(), "")
+	return err
 }
 
 func releaseRefsCommand(arg string, patterns []string) string {

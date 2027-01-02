@@ -167,6 +167,7 @@ func newRootCommand() *cobra.Command {
 		newRegisterCommand(),
 		newRepoCommand(),
 		newReleaseKeyCommand(),
+		newReleaseSetupCommand(),
 		newSecretsCommand(),
 		newVarsCommand(),
 		newVaultCommand(),

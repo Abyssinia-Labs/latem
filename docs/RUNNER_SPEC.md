@@ -1445,6 +1445,7 @@ latem repo add <owner/name> | list | remove <key>   Edit [repos.*] and reload (A
 latem repo release-refs <key> <pattern>… | --off   Branches an agent writes: their jobs are held, and one deploys only with a release; asks at a terminal, and off one exits 4 (A129)
 latem repo release-environments <key|owner/name> [--off] <environment>… | --close   Environments that only a release deploys to; asks at a terminal, and off one exits 4. --close: nothing is left of what a failed clean-up may have left (A132)
 latem release-key set [--origin O] | show | remove   Pin the passkey that releases them: at a terminal, once its fingerprint is compared and typed; off one exits 4. remove needs none (A129)
+latem release-setup <owner/name> <environment> --key K   Both of these at once, from a command that carries the public key: only adds, never replaces a key; at a terminal, once the fingerprint is compared and typed; off one exits 4 (A137)
 latem secrets set | list | rm [--repo R] [--env E] NAME   Values from stdin or a hidden prompt (A54)
 latem secrets rename --stored STORED [--repo R] [--env E] NAME   Say which secret a stored name with two readings is (A131)
 latem secrets copy --to HOST [-i KEY] [--repo R] [--env E] NAME...   To another machine's `secrets set`, on ssh's stdin (A73)
@@ -6688,7 +6689,7 @@ void (A132).
 | Pushed to since | The signed commit still builds if it is on the branch. After a force-push it is not, and the run is refused |
 | A branch that is gone | Refused, as today. So a fix's branch stays until another version is live |
 | A machine with an older latem | It has no `release_refs`, so nobody can have set one, and the ref is outside its policy as before. It would refuse a `run` with `release` as an unknown field: Latem Cloud sends none below 2.16. An older latem put back over a config that has the new keys does not start, and says which key: `latem release-key remove` and `latem repo release-refs <key> --off` first, for each repository. `--off` takes an empty list out too. Where a repository has `release_refs` alone, no ref of it could run without them, which no latem starts with. There `--off` writes nothing and says what comes first: `require_approval_otherwise = true`, or an `allowed_refs` of trusted branches |
-| The running agent does not take a new key, a removed one or a changed list | The command says that the file is written and that this machine does not go by it yet, with what to type, and exits 1. Until then the agent goes by what it had: a removed key still releases |
+| The running agent does not take a new key, a removed one or a changed list | The command says that the file is written and that this machine does not go by it yet, with what to type, and exits 1. Until then the agent goes by what it had: a removed key still releases. What it may say when the agent did not answer is A137's |
 | A control plane that says less than 2.16 | It is sent none of the heartbeat's three new fields, which it would refuse the whole heartbeat for. Nothing else of the machine's changes |
 | Latem Cloud does not send releases yet | The deploy is held, as any job that names an environment. Safe, and useless until it does |
 | No key pinned | A release is refused, and the reason says what to type |
@@ -7088,8 +7089,8 @@ An agent that can't write the list down does not go by the new config: a reload 
 **7. The command.** `latem repo release-environments <key|owner/name> <environment>…` adds, `--off` takes away. Both ask,
 at a terminal (A89; without one, exit 4), and no frame, `setup apply` or `latem mcp` reaches them. It asks for the
 repository's name on GitHub when the entry has none. It writes, reloads, and then names the runs that go on and the
-clean-ups that are open. When the running agent does not take the change, it exits 1 and says that the machine goes by the
-list it had. `--off` takes a line that would be empty out of the file.
+clean-ups that are open. When the running agent does not take the change, it exits 1 and says what
+is known of the list the machine goes by (A137). `--off` takes a line that would be empty out of the file.
 
 What it writes is its own names, put on or taken off the list that is in the file at that moment: what another command
 changed while it asked stays. An entry that has been removed or given to another repository meanwhile is refused, and
@@ -7373,3 +7374,71 @@ there is `latem update`. *A time of day.* The agent already waits until nothing 
 `TestUpdates_…`: held and asked again, no answer, each end and what it says, off and stop while it waits, each refusal with config.toml unchanged, and the
 loop. `broker/remote` `TestMaySelfUpdate` and `TestSelfUpdate_…`, with an older control plane among them. `cmd/latem` `TestSetAutoUpdate_ChangesOneLine`. The conformance corpus has each state, and the
 frames that must be refused.
+
+### Amendment from two commands that belong together
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A137 | §19, A54, A89, A129, A132 | **`latem release-setup <owner/name> <environment> --key K` pins the owner's passkey and lists an environment that needs it, with one comparison of the fingerprint and one write. It only adds: it replaces no key, takes nothing off a list and touches no other repository. Neither command that it stands for changes what it asks or writes. All of them say that the running agent goes by something else only when it said so itself: its status file has a digest of the release settings it goes by** | To protect an environment took two commands on each machine, with a key to paste between them. The owner approved a design with one on 2027-01-02. In its review, an agent that had reloaded and could not write its answer was reported as one that still had the old settings |
+
+**What it carries.** The public key, the repository as GitHub names it, and the environment. The key is no secret. Nothing is
+fetched, for A129's reason: the whole key is copied, and no service has to be believed about it. Who pins a key is still the
+person at the terminal (A89; without one, exit 4). The command is a proposal, and what they compare and type is the answer.
+There is no `--origin`: the key is one that signs on Gatherd's page, and for another page there are the two commands.
+
+**What it shows before it asks.** All of it from this machine: its name, the repository and its entry in config.toml, the
+environment, the fingerprint, and the page the key signs on. An environment that is compared under another name than it is
+written (A132) is shown with both. Then **what else the key decides here**: every `release_refs` and `release_environments` of
+the machine, also when no key is pinned yet, because they all go by the one that is about to be. Then the question of
+`latem release-key set`, which takes no answer typed before it.
+
+| Case | What happens |
+|---|---|
+| No key is pinned | Both are written |
+| This key is pinned, and the environment isn't listed | The environment is added. It asks all the same |
+| No key is pinned, and the environment is listed | The key is pinned |
+| Both are there | Nothing is asked and nothing written. The agent is told to read the file, as it may have refused it before |
+| Another key is pinned, or this one for another page | It stops before the question, and names `latem release-key set` and `show`. The whole key is compared, never the fingerprint |
+| The repository has no entry here | It stops, and names `latem repo add`. An entry without a name on GitHub is not guessed at |
+| config.toml changed while it asked | Nothing is written, whatever changed: what was shown came from the whole file |
+| One of the two can't be written | Neither is. It is one edit of one text, which has to load before it replaces the file (A54) |
+| The edited text says anything else than the file did with this one change | Nothing is written, and the command says to edit by hand. The editor works on lines, and a line can be part of a longer value |
+| The running agent doesn't take it, or doesn't say | Exit 1, and below. The file keeps both settings |
+
+**What it says of the running agent.** A reload that was refused, or whose answer didn't come, does not tell which settings the agent
+goes by: it may have taken them and failed to write that down. So `agent.reload` (A54) has `release`, a digest of the pinned
+key, every `release_refs` and every `release_environments` that the agent goes by as it writes the file. The command compares
+it with the settings that it wrote, worked out under the lock (A132) from what was agreed to, and not with what the file has by then: another
+command may have changed it again. It asks the agent once more when no answer came, or when one is of a reload from before the edit. Only an
+answer to its own signal counts, as a file that could not be replaced is an old one. Then it is one of four:
+
+- **It has them**: exit 0. Where it refused the last reload for another line, exit 1 as before this amendment, and the command says both.
+  `latem release-setup` says that this machine goes by it now, and to check on Latem that the machine is ready. It claims neither: the
+  agent's runners and its connection are from when it started, and can differ from what config.toml says.
+- **It has others**, by its own word: exit 1, "does not go by it yet". When they are what the file has by now, the command says that
+  the file was changed again, and lists them. So also where no agent runs and the next one would start with them.
+- **Nobody knows**: exit 1, "not confirmed yet", and how to ask again. So also for an agent from before this amendment that refused,
+  as it writes no digest, and for one without a status file, which may be old or only starting.
+- **It reloaded, and is from before this amendment**: it has no digest, and the reload may be one that began before the edit. For
+  `latem release-setup` that is exit 1, "written, and this agent is too old to confirm it". The older commands end with exit 0 as they
+  did, and say that the agent can't tell what it goes by.
+
+`latem release-key`, `latem repo release-refs` and `latem repo release-environments` edit, compare and say it the same way. In all of
+them a name that could change what the screen shows, or pass for another or for two, is shown in quotes and escaped.
+
+Afterwards it says which jobs began before the list applied, as `latem repo release-environments` does.
+
+**`latem release-key remove` on a file that doesn't load** still takes the key out, as taking trust away should not wait for the
+rest of the file. Where the text is TOML, what is left has to be the same without the key, or nothing is written. Where it isn't, the
+table has to be one by its look, in a file without texts over several lines. When anything is left that could be a key, in whatever form, it ends with exit 1, says
+that a passkey may still be pinned, and names the line. "No passkey was pinned" is said only of a file that has none.
+
+**What was not done.** *Replacing a key.* It changes who releases for every repository here, so it stays a command of its own.
+*Several environments.* One question about one name is easier to get right.
+
+**The tests that hold it up.** `cmd/latem` `TestReleaseSetup_…`: each row above, what is on the screen before the question, each
+answer that is not the fingerprint's beginning, and each way an agent can fail to take it or to say so.
+`TestReleaseCommands_…` and `TestReleaseQuestions_…`: for each command, a file that changes after the edit, one the editor misreads, names that are escaped, and an agent that is too old to say what it goes by.
+`TestReleaseKey_RemovingItFromAFileThatDoesNotLoad`: each form of a key that the editor leaves, and a text that looks like one.
+`agent` `TestReloadStatus_SaysWhichReleaseSettingsTheAgentGoesBy`, with an answer that can't be written. `config` `TestReleaseSettings_…`.
+`TestReleaseSettings_OnlyAPersonAtATerminalWritesThem` has it beside the others.
