@@ -66,77 +66,102 @@ func exactly(paths config.Paths, body string, edit func(now, want *config.Config
 	return next, nil
 }
 
+// agentAnswer is what came of asking the running agent, where that is no failure.
+type agentAnswer int
+
+const (
+	// answerNone: no agent runs, and the next one starts with the settings.
+	answerNone agentAnswer = iota
+	// answerGoes: the agent said that it goes by them.
+	answerGoes
+	// answerTooOld: the agent reported a reload, and is from before A137 and
+	// doesn't say what it goes by.
+	answerTooOld
+)
+
 // applyReleaseSettings has the running agent go by want, the
-// [config.Config.ReleaseSettings] that a command wrote or found. It fails
-// unless the agent said that it does, or none runs and the next one will. goes
-// is whether an agent goes by them. An empty want is a file that doesn't load,
-// of which no agent can say that it goes by it.
+// [config.Config.ReleaseSettings] that a command wrote or found, as
+// [askForReleaseSettings] does. An agent that is too old to say so is named,
+// and is no failure: these commands worked with it before A137.
+func applyReleaseSettings(w io.Writer, paths config.Paths, want, otherwise string) (agentAnswer, error) {
+	h, err := askForReleaseSettings(w, paths, want, otherwise)
+	if h != answerTooOld || err != nil {
+		return h, err
+	}
+	if now, err := configInFile(paths); err == nil && now.ReleaseSettings() != want {
+		return h, changedAgain(paths, now, "")
+	}
+	printf(w, "the running agent reported a reload, and is too old to say which release settings it goes by.\n"+
+		"To be sure of them, apply this with:\n  latem service restart\n")
+	return h, nil
+}
+
+// askForReleaseSettings asks the running agent to go by want, and fails unless
+// it said that it does, no agent runs and the next one will, or the agent is
+// too old to say. An empty want is a file that doesn't load, of which no agent
+// can say that it goes by it.
 //
 // What the agent goes by is only ever what it said in answer to this. An
 // answer that didn't come is no "no": an agent that could not write one has
 // reloaded all the same. otherwise is what may still happen here until the
 // agent has them, or "".
-func applyReleaseSettings(w io.Writer, paths config.Paths, want, otherwise string) (goes bool, err error) {
+func askForReleaseSettings(w io.Writer, paths config.Paths, want, otherwise string) (agentAnswer, error) {
 	st, err := signalReload(paths, agent.DefaultReloadWait)
 	if askAgain(st, err, want) {
 		st, err = signalReload(paths, agent.DefaultReloadWait)
 	}
-	// The file as it is once the agent has read it: another command may have
-	// changed it since this one's edit.
-	inFile := ""
+	if err == nil && st.Error == "" && st.Release == "" && want != "" {
+		return answerTooOld, nil
+	}
 	now, loadErr := configInFile(paths)
-	if loadErr == nil {
-		inFile = now.ReleaseSettings()
+
+	if errors.Is(err, agent.ErrNoAgent) {
+		switch {
+		case want == "":
+		case loadErr != nil:
+			return answerNone, fmt.Errorf("%s was changed again after this, and no agent starts on it as it is: %w", paths.File, loadErr)
+		case now.ReleaseSettings() != want:
+			return answerNone, changedAgain(paths, now, ", and the next agent to start goes by that")
+		}
+		printConfigTaken(w, st, err)
+		return answerNone, nil
 	}
 
-	none := errors.Is(err, agent.ErrNoAgent)
-	if none && loadErr != nil && want != "" {
-		return false, fmt.Errorf("%s was changed again after this, and no agent starts on it as it is: %w", paths.File, loadErr)
-	}
-	said := ""
-	switch {
-	case err == nil && st.Release != "":
-		said = st.Release
-	case none, err == nil && st.Error == "":
-		// An agent from before A137 says that it read the file and no more, so
-		// it goes by what the file has. So will the next one to start.
-		said = inFile
-	}
 	notTaken := configNotTaken(st, err)
+	said := err == nil && st.Release != "" && want != ""
 	switch {
-	case none && (said == want || want == ""):
-		printConfigTaken(w, st, err)
-		return false, nil
-	case want != "" && said == want && notTaken == nil:
+	case said && st.Release == want && notTaken == nil:
 		printReloaded(w, st)
-		return true, nil
-	case want != "" && said == want:
-		return true, fmt.Errorf("this machine goes by these release settings already, and it did not take the rest of %s:\n%w", paths.File, notTaken)
-	case said != "" && said == inFile && want != "":
-		who := "this machine goes"
-		if none {
-			who = "the next agent to start goes"
-		}
-		err := fmt.Errorf("%s was changed again after this, and %s by what it has now:\n  %s\nType this again if that is not what you want",
-			paths.File, who, strings.Join(releaseState(now), "\n  "))
+		return answerGoes, nil
+	case said && st.Release == want:
+		return answerGoes, fmt.Errorf("this machine goes by these release settings already, and it did not take the rest of %s:\n%w", paths.File, notTaken)
+	case said && loadErr == nil && now.ReleaseSettings() == st.Release:
+		err := changedAgain(paths, now, ", and this machine goes by that")
 		if notTaken != nil {
 			err = fmt.Errorf("%w\n%w", err, notTaken)
 		}
-		return false, err
+		return answerGoes, err
 	}
 	if notTaken == nil {
 		notTaken = errors.New("apply this with:\n  latem service reload")
 	}
-	if said != "" && want != "" {
-		return false, fmt.Errorf("%s is written, and this machine does not go by it yet: the running agent says that it goes by "+
+	if said {
+		return answerGoes, fmt.Errorf("%s is written, and this machine does not go by it yet: the running agent says that it goes by "+
 			"other release settings.%s\n%w", paths.File, otherwise, notTaken)
 	}
 	check := ""
 	if err != nil && !errors.Is(err, agent.ErrCannotReload) {
 		check = "\nor see first whether it has it: this exits 0 once the agent says that it read the file:\n  latem service reload"
 	}
-	return false, fmt.Errorf("%s is written, and not confirmed yet: it is not known which passkey, branches and "+
+	return answerNone, fmt.Errorf("%s is written, and not confirmed yet: it is not known which passkey, branches and "+
 		"environments the running agent goes by now.%s\n%w%s", paths.File, otherwise, notTaken, check)
+}
+
+// changedAgain is the failure of a command whose edit another one changed
+// since. now is the file, and whose is who goes by it, or "".
+func changedAgain(paths config.Paths, now *config.Config, whose string) error {
+	return fmt.Errorf("%s was changed again after this%s. It has now:\n  %s\nType this again if that is not what you want",
+		paths.File, whose, strings.Join(releaseState(now), "\n  "))
 }
 
 // configInFile is what config.toml says at this moment.

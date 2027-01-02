@@ -45,10 +45,13 @@ another page than Gatherd's, use the two commands.
 Exit codes:
   0  written, or there was nothing to change
   1  nothing was written: the characters did not match, or it says why. Or it
-     is written, and the running agent did not take it or did not say. The
-     message says which
+     is written, and the running agent did not take it, did not say, or is
+     too old to. The message says which
   2  usage
-  4  there is no terminal. A person has to do this`,
+  4  there is no terminal. A person has to do this
+
+Exit 0 is about config.toml and the release settings of the agent that runs.
+Whether the machine is ready for a release is on its page on Latem.`,
 		Args: exactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runReleaseSetup(cmd, args[0], args[1], publicKey)
@@ -135,20 +138,21 @@ func runReleaseSetup(cmd *cobra.Command, repository, environment, publicKey stri
 			printf(w, "wrote release_environments of repos.%s: %s\n", s.key, shownName(s.environment))
 		}
 	}
-	for _, m := range releaseMissing(cfg, s.key) {
-		printf(w, "no release can run yet: %s\n  %s\n", m.what, m.fix)
-	}
-	goes, err := applyReleaseSettings(w, paths, cfg.ReleaseSettings(), "")
+	h, err := askForReleaseSettings(w, paths, cfg.ReleaseSettings(), "")
 	if err != nil {
 		return err
 	}
-	// What Latem has heard is for its own page to say.
-	switch {
-	case goes && cfg.Broker.Remote.Enabled:
-		printf(w, "this machine goes by it now; Latem shows it after the machine's next report\n")
-	case goes:
+	switch h {
+	case answerTooOld:
+		return fmt.Errorf("%s is written, and this agent is too old to confirm it. Restart or update latem, then type this again:\n"+
+			"  latem service restart", paths.File)
+	case answerGoes:
 		printf(w, "this machine goes by it now\n")
+	case answerNone:
 	}
+	// Its runners and its connection are the agent's from when it started, and
+	// what Latem has heard is for its own page to say.
+	printf(w, "check on Latem that this machine is ready\n")
 	return sayWhatIsNotOver(cmd, cfg, s.slug)
 }
 

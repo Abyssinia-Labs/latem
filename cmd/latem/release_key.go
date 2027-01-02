@@ -131,7 +131,8 @@ func runReleaseKeySet(cmd *cobra.Command, origin string) error {
 			return err
 		}
 		printf(w, "it is pinned already; nothing was changed\n")
-		return applyReleaseKey(w, paths, have.ReleaseSettings())
+		_, err = applyReleaseKey(w, paths, have.ReleaseSettings())
+		return err
 	case was != (config.ReleaseKey{}):
 		printf(out, "  replaces     %s, on %s\n", was.Fingerprint(), shownName(was.Origin))
 	}
@@ -155,7 +156,8 @@ func runReleaseKeySet(cmd *cobra.Command, origin string) error {
 	if len(releaseRepos(wrote)) == 0 && len(lockedRepos(wrote)) == 0 {
 		printf(w, "no repository needs a release yet; `latem repo release-refs` and `latem repo release-environments` say what does\n")
 	}
-	return applyReleaseKey(w, paths, wrote.ReleaseSettings())
+	_, err = applyReleaseKey(w, paths, wrote.ReleaseSettings())
+	return err
 }
 
 // fingerprintCompared asks for the beginning of key's fingerprint, which is on
@@ -183,9 +185,8 @@ func pinReleaseKey(body string, key config.ReleaseKey) string {
 // applyReleaseKey has the running agent read which key is pinned, or not, and
 // fails unless it said that it goes by that. want is as in
 // [applyReleaseSettings].
-func applyReleaseKey(w io.Writer, paths config.Paths, want string) error {
-	_, err := applyReleaseSettings(w, paths, want, " If another key was pinned, a release signed with that one may still run here.")
-	return err
+func applyReleaseKey(w io.Writer, paths config.Paths, want string) (agentAnswer, error) {
+	return applyReleaseSettings(w, paths, want, " If another key was pinned, a release signed with that one may still run here.")
 }
 
 func newReleaseKeyShowCommand() *cobra.Command {
@@ -225,7 +226,7 @@ release_environments, and every job that names one is refused.
 
 Exit codes:
   0  no passkey is pinned, and the running agent goes by that, or none runs
-  1  it is still pinned in config.toml, or it is gone from there and the
+  1  it is or may be still pinned in config.toml, or it is gone from there and the
      running agent did not take that or did not say. The message says which,
      and what to do`,
 		Args: noArgs,
@@ -233,31 +234,32 @@ Exit codes:
 			out := cmd.OutOrStdout()
 			paths := config.DerivePaths(configDir())
 			removed, want := 0, ""
-			unpin := func(body string) (string, error) {
-				body, removed = removeTables(body, []string{"release_key"})
-				cfg, err := config.Parse([]byte(body), config.Options{Dir: paths.Dir})
-				if err != nil {
-					return body, nil // for the editor to refuse, or to warn of
-				}
-				// The editor leaves release_key = { … } and release_key.origin.
-				if cfg.ReleaseKey != (config.ReleaseKey{}) {
-					return "", fmt.Errorf("%s has release_key in a form latem does not edit, and it is still pinned: take it out by hand", paths.File)
-				}
-				want = cfg.ReleaseSettings()
-				return body, nil
-			}
-			warning, err := editConfig(paths, func(body string) (string, error) {
+			var left []int
+			warning, err := editConfig(paths, func(body string) (next string, err error) {
 				if _, err := config.Parse([]byte(body), config.Options{Dir: paths.Dir}); err != nil {
 					// Taking trust away needs no config that loads.
-					return unpin(body)
+					next, removed, left, err = unpinUnloadable(paths, body)
+					if cfg, notYet := config.Parse([]byte(next), config.Options{Dir: paths.Dir}); err == nil && notYet == nil {
+						want = cfg.ReleaseSettings()
+					}
+					return next, err
 				}
-				return exactly(paths, body, func(_, want *config.Config) (string, error) {
-					want.ReleaseKey = config.ReleaseKey{}
-					return unpin(body)
+				return exactly(paths, body, func(_, agreed *config.Config) (string, error) {
+					agreed.ReleaseKey = config.ReleaseKey{}
+					want = agreed.ReleaseSettings()
+					next, removed = removeTables(body, []string{"release_key"})
+					// The editor leaves release_key = { … } and release_key.origin.
+					if cfg, err := config.Parse([]byte(next), config.Options{Dir: paths.Dir}); err == nil && cfg.ReleaseKey != (config.ReleaseKey{}) {
+						return "", fmt.Errorf("%s has release_key in a form latem does not edit, and it is still pinned: take it out by hand", paths.File)
+					}
+					return next, nil
 				})
 			})
 			if err != nil {
 				return err
+			}
+			if len(left) > 0 {
+				return mayStillBePinned(paths, left)
 			}
 			if removed == 0 {
 				printf(out, "no passkey was pinned in %s\n", paths.File)
@@ -269,10 +271,11 @@ Exit codes:
 			}
 			// Also when none was there: an agent that refused the first reload
 			// still has the key, and this is typed again.
-			if err := applyReleaseKey(out, paths, want); err != nil {
+			h, err := applyReleaseKey(out, paths, want)
+			if err != nil {
 				return err
 			}
-			if want != "" {
+			if want != "" && h != answerTooOld {
 				printf(out, "every release is refused from now on\n")
 			}
 			return nil

@@ -37,6 +37,25 @@ var notTakenBy = map[string]struct {
 	"not allowed": {agent.ReloadStatus{}, errors.New("operation not permitted"), saysNotSure, "operation not permitted"},
 }
 
+// agentTakes has an agent that goes by whatever the file in dir has.
+func agentTakes(t *testing.T, dir string) {
+	t.Helper()
+	fakeReload(t, func(config.Paths) (agent.ReloadStatus, error) {
+		return agent.ReloadStatus{PID: 7, Release: loadConfigIn(t, dir).ReleaseSettings()}, nil
+	})
+}
+
+// typing runs a command as [atTerminal] does, but `release-key remove`, which
+// needs no terminal, without one: a screen that is closed can lack its end.
+func typing(t *testing.T, s terminalSession, dir string, args []string) (screen, stderr string, err error) {
+	t.Helper()
+	if args[0] == "release-key" && args[1] == "remove" {
+		screen, err = latemIn(t, dir, "", args...)
+		return screen, "", err
+	}
+	return atTerminal(t, s, append(args, "--config-dir", dir)...)
+}
+
 // saysWhatItKnows fails unless err claims what c allows it to, and no more.
 func saysWhatItKnows(t *testing.T, name string, err error, says string) {
 	t.Helper()
@@ -64,7 +83,7 @@ func TestReleaseKey_RemovingItFailsWhileTheRunningAgentStillHasIt(t *testing.T) 
 				t.Errorf("%s: it says that every release is refused:\n%s", name, out)
 			}
 		}
-		fakeReload(t, func(config.Paths) (agent.ReloadStatus, error) { return agent.ReloadStatus{PID: 7}, nil })
+		agentTakes(t, dir)
 		out, err := latemIn(t, dir, "", "release-key", "remove")
 		if err != nil {
 			t.Fatalf("%s, taken at last: %v", name, err)
@@ -218,7 +237,7 @@ func TestReleaseCommands_FailWhenTheRestOfTheFileWasRefused(t *testing.T) {
 		fakeReload(t, func(config.Paths) (agent.ReloadStatus, error) {
 			return agent.ReloadStatus{PID: 7, Error: "labels is empty", Release: loadConfigIn(t, dir).ReleaseSettings()}, nil
 		})
-		screen, stderr, err := atTerminal(t, c.s, append(c.args, "--config-dir", dir)...)
+		screen, stderr, err := typing(t, c.s, dir, c.args)
 		if exitCode(err) != ExitFailure {
 			t.Errorf("%s: exit %d (%v)", name, exitCode(err), err)
 			continue
@@ -267,12 +286,16 @@ func TestReleaseCommands_ClaimNothingOfAFileThatChangedAfterTheEdit(t *testing.T
 				writeConfigFile(t, dir, c.after)
 				return answer(loadConfigIn(t, dir).ReleaseSettings())
 			})
-			screen, stderr, err := atTerminal(t, c.s, append(c.args, "--config-dir", dir)...)
+			screen, stderr, err := typing(t, c.s, dir, c.args)
 			if exitCode(err) != ExitFailure {
 				t.Errorf("%s, %s: exit %d (%v)\n%s", name, who, exitCode(err), err, stderr)
 				continue
 			}
-			lacks(t, err.Error(), append(c.active, "was changed again after this")...)
+			if who == "an older agent" && c.args[0] == "release-setup" {
+				lacks(t, err.Error(), "too old to confirm it")
+			} else {
+				lacks(t, err.Error(), append(c.active, "was changed again after this")...)
+			}
 			for _, claim := range []string{refusedFromNowOn, "goes by it now", "reloaded config.toml", "the next one to start reads this"} {
 				if strings.Contains(screen+stderr, claim) {
 					t.Errorf("%s, %s: it says %q:\n%s%s", name, who, claim, screen, stderr)

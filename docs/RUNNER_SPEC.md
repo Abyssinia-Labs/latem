@@ -7410,28 +7410,35 @@ goes by: it may have taken them and failed to write that down. So `agent.reload`
 key, every `release_refs` and every `release_environments` that the agent goes by as it writes the file. The command compares
 it with the settings that it wrote, worked out under the lock (A132) from what was agreed to, and not with what the file has by then: another
 command may have changed it again. It asks the agent once more when no answer came, or when one is of a reload from before the edit. Only an
-answer to its own signal counts, as a file that could not be replaced is an old one. Then it is one of three:
+answer to its own signal counts, as a file that could not be replaced is an old one. Then it is one of four:
 
 - **It has them**: exit 0. Where it refused the last reload for another line, exit 1 as before this amendment, and the command says both.
-  `latem release-setup` says that this machine goes by it now, and that Latem shows it after the machine's next report. It doesn't wait for that report, which the agent sends at once after a reload:
-  what Latem has heard is for Latem's page to say.
+  `latem release-setup` says that this machine goes by it now, and to check on Latem that the machine is ready. It claims neither: the
+  agent's runners and its connection are from when it started, and can differ from what config.toml says.
 - **It has others**, by its own word: exit 1, "does not go by it yet". When they are what the file has by now, the command says that
   the file was changed again, and lists them. So also where no agent runs and the next one would start with them.
 - **Nobody knows**: exit 1, "not confirmed yet", and how to ask again. So also for an agent from before this amendment that refused,
-  as it writes no digest, and for one without a status file, which may be old or only starting. Such an agent's word that it reloaded is taken
-  for what the file has once it was given.
+  as it writes no digest, and for one without a status file, which may be old or only starting.
+- **It reloaded, and is from before this amendment**: it has no digest, and the reload may be one that began before the edit. For
+  `latem release-setup` that is exit 1, "written, and this agent is too old to confirm it". The older commands end with exit 0 as they
+  did, and say that the agent can't tell what it goes by.
 
 `latem release-key`, `latem repo release-refs` and `latem repo release-environments` edit, compare and say it the same way. In all of
 them a name that could change what the screen shows, or pass for another or for two, is shown in quotes and escaped.
 
-Afterwards it says what a release still needs here, and which jobs began before the list applied, as
-`latem repo release-environments` does.
+Afterwards it says which jobs began before the list applied, as `latem repo release-environments` does.
+
+**`latem release-key remove` on a file that doesn't load** still takes the key out, as taking trust away should not wait for the
+rest of the file. Where the text is TOML, what is left has to be the same without the key, or nothing is written. Where it isn't, the
+table has to be one by its look, in a file without texts over several lines. When anything is left that could be a key, in whatever form, it ends with exit 1, says
+that a passkey may still be pinned, and names the line. "No passkey was pinned" is said only of a file that has none.
 
 **What was not done.** *Replacing a key.* It changes who releases for every repository here, so it stays a command of its own.
 *Several environments.* One question about one name is easier to get right.
 
 **The tests that hold it up.** `cmd/latem` `TestReleaseSetup_…`: each row above, what is on the screen before the question, each
 answer that is not the fingerprint's beginning, and each way an agent can fail to take it or to say so.
-`TestReleaseCommands_…` and `TestReleaseQuestions_…`: for each command, a file that changes after the edit, one the editor misreads, and names that are escaped.
+`TestReleaseCommands_…` and `TestReleaseQuestions_…`: for each command, a file that changes after the edit, one the editor misreads, names that are escaped, and an agent that is too old to say what it goes by.
+`TestReleaseKey_RemovingItFromAFileThatDoesNotLoad`: each form of a key that the editor leaves, and a text that looks like one.
 `agent` `TestReloadStatus_SaysWhichReleaseSettingsTheAgentGoesBy`, with an answer that can't be written. `config` `TestReleaseSettings_…`.
 `TestReleaseSettings_OnlyAPersonAtATerminalWritesThem` has it beside the others.

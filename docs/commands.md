@@ -261,7 +261,8 @@ Compare that with the fingerprint Gatherd shows. If they are the same, type its 
 pinned F524-902F-C40B-5D3D in /Users/me/.latem/config.toml
 wrote release_environments of repos.myapp: production
 the agent (pid 4711) reloaded config.toml
-this machine goes by it now; Latem shows it after the machine's next report
+this machine goes by it now
+check on Latem that this machine is ready
 ```
 
 - **It only adds**, and writes both settings or neither. Where the passkey is pinned already, it
@@ -270,10 +271,10 @@ this machine goes by it now; Latem shows it after the machine's next report
   that `latem release-key show` lists.
 - A repository that this machine doesn't build has to be added first, with `latem repo add`.
 - When `config.toml` changed while it asked, nothing is written: type it again.
-- Exit `0` with an agent running means that this machine goes by it now. Latem's page has it
-  after the machine's next report.
-- It ends with exit `1` when the running agent did not take the change, or did not say. Both
-  settings then stay in the file, and the message says which of the two it is and what to type.
+- Exit `0` with an agent running means that this machine goes by both settings now. Whether it has
+  what a release needs, such as a docker runner, is on its page on Latem: look there afterwards.
+- It ends with exit `1` when the running agent did not take the change, did not say, or is too old
+  to say. Both settings then stay in the file, and the message says which it is and what to type.
 - It is for a passkey that signs on Gatherd's page. For another page, use the two commands.
 
 ## `latem setup apply`: tools by name

@@ -324,7 +324,7 @@ func TestReleaseSetup_FailsWhileTheRunningAgentHasTheOldSettings(t *testing.T) {
 			saysWhatItKnows(t, name, err, c.says)
 			lacks(t, err.Error(), filepath.Join(dir, config.FileName), c.do)
 		}
-		fakeReload(t, func(config.Paths) (agent.ReloadStatus, error) { return agent.ReloadStatus{PID: 7}, nil })
+		agentTakes(t, dir)
 		_, stderr, err := releaseSetupIn(t, terminalSession{}, dir, "me/app", "production", "--key", key)
 		if err != nil || !strings.Contains(stderr, "the agent (pid 7) reloaded config.toml") {
 			t.Errorf("%s, taken at last: %v\n%s", name, err, stderr)
@@ -332,55 +332,49 @@ func TestReleaseSetup_FailsWhileTheRunningAgentHasTheOldSettings(t *testing.T) {
 	}
 }
 
-// The command answers for this machine, and Latem's page for what Latem heard.
-func TestReleaseSetup_SaysThatLatemHearsOfItLater(t *testing.T) {
+// The command answers for the release settings, and Latem's page for the rest:
+// the agent's runners and its connection are from when it started, whatever
+// config.toml says of them by now.
+func TestReleaseSetup_ClaimsOnlyWhatTheAgentSaid(t *testing.T) {
 	remote := baseConfig + "\n[broker.remote]\nenabled = true\nurl = \"wss://latem.example/agent\"\ntoken_file = \"agent.key\"\n"
-	const later = "this machine goes by it now; Latem shows it after the machine's next report"
+	noDocker, _, _ := strings.Cut(baseConfig, "\n  [runner.docker]")
+	noDocker = strings.Replace(noDocker, `"docker"`, `"native"`, 1)
 	for name, c := range map[string]struct {
-		body   string
-		none   bool
-		latem  bool
-		byThis bool
+		body string
+		none bool
 	}{
-		"registered":                    {remote, false, true, true},
-		"on its own":                    {baseConfig, false, false, true},
-		"registered, and none runs":     {remote, true, false, false},
-		"with a database it can't read": {baseConfig, true, false, false},
+		"registered":                {remote, false},
+		"on its own":                {baseConfig, false},
+		"no docker runner":          {noDocker, false},
+		"registered, and none runs": {remote, true},
 	} {
 		dir := configDirWith(t, c.body)
 		if err := os.WriteFile(filepath.Join(dir, "agent.key"), []byte("t"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		fakeReload(t, func(config.Paths) (agent.ReloadStatus, error) {
-			if c.none {
-				return agent.ReloadStatus{}, agent.ErrNoAgent
-			}
-			return agent.ReloadStatus{PID: 7}, nil
-		})
-		broken := strings.Contains(name, "database")
-		if broken {
-			if err := os.Mkdir(loadConfigIn(t, dir).Paths.DB, 0o700); err != nil {
-				t.Fatal(err)
-			}
+		agentTakes(t, dir)
+		if c.none {
+			noAgentRunning(t)
 		}
 		key := releasetest.New(t).PublicKey()
 		_, stderr, err := releaseSetupIn(t, comparing(startOf(t, key)), dir, "me/app", "production", "--key", key)
-		if (err != nil) != broken {
+		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if strings.Contains(stderr, later) != c.latem || strings.Contains(stderr, "this machine goes by it now") != c.byThis {
+		lacks(t, stderr, "check on Latem that this machine is ready")
+		if strings.Contains(stderr, "this machine goes by it now") == c.none {
 			t.Errorf("%s:\n%s", name, stderr)
 		}
-		if broken && (!strings.Contains(err.Error(), "could not be read") || strings.Contains(err.Error(), "applies")) {
-			t.Errorf("%s: %v", name, err)
+		for _, claim := range []string{"no release can run yet", "docker runner here", "Latem shows", "next report"} {
+			if strings.Contains(stderr, claim) {
+				t.Errorf("%s: it says %q:\n%s", name, claim, stderr)
+			}
 		}
 	}
 }
 
-func TestReleaseSetup_SaysWhatIsInTheWayOfARelease(t *testing.T) {
-	noDocker, _, _ := strings.Cut(baseConfig, "\n  [runner.docker]")
-	native := strings.Replace(noDocker, `"docker"`, `"native"`, 1)
-	dir := configDirWith(t, native)
+func TestReleaseSetup_SaysWhatIsNotOver(t *testing.T) {
+	dir := configDirWith(t, baseConfig)
 	noAgentRunning(t)
 	if err := databaseIn(t, dir).RecordCleanup(t.Context(), store.OpenCleanup{
 		RunID: "r_left", Repo: "app", GitHub: "me/app", Runner: "old-mac", What: "the agent stopped while it ran", At: time.Now()}); err != nil {
@@ -391,7 +385,17 @@ func TestReleaseSetup_SaysWhatIsInTheWayOfARelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lacks(t, stderr, "no release can run yet: no docker runner here", "r_left on old-mac")
+	lacks(t, stderr, "r_left on old-mac")
+
+	// A database that can't be read leaves it open, and says no more than that.
+	dir = configDirWith(t, baseConfig)
+	if err := os.Mkdir(loadConfigIn(t, dir).Paths.DB, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err = releaseSetupIn(t, comparing(startOf(t, key)), dir, "me/app", "production", "--key", key)
+	if err == nil || !strings.Contains(err.Error(), "could not be read") || strings.Contains(err.Error(), "applies") {
+		t.Errorf("%v\n%s", err, stderr)
+	}
 }
 
 // The editor works on lines. A line of a longer value can look like one of
