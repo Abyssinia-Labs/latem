@@ -186,6 +186,12 @@ Each of these ends with exit `1` when `config.toml` is written and the running a
 that it goes by it, for example because another line of the file is wrong. **Until it does, a key
 you removed may still release.** The message says what is known, and what to type: that the agent
 still has other settings, when it said so, or that it is *not confirmed yet*, when it didn't answer.
+It is exit `1` too when the agent has these settings and refused the rest of the file, and when
+another command changed the file again before the agent read it: the message then lists what holds.
+
+They write just what you agreed to, or nothing. When `config.toml` is written in a way they can't make
+that one change in, such as a value over several lines, they say so and you edit it by hand. A
+name that could change what the screen shows, or pass for another, is shown in quotes and escaped.
 
 When a job's release may not be used, the run ends with `E_RELEASE` and says why. You cannot
 approve that run: start the job again and release the new one. If the reason names a time, look

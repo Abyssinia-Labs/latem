@@ -115,17 +115,16 @@ func runReleaseSetup(cmd *cobra.Command, repository, environment, publicKey stri
 
 	w := cmd.ErrOrStderr()
 	if s.pinned && s.listed {
-		printf(w, "%s: %s needs this passkey already; nothing was changed\n", s.slug, s.environment)
+		printf(w, "%s: %s needs this passkey already; nothing was changed\n", s.slug, shownName(s.environment))
 	} else {
 		if err := s.ask(in, out, cfg); err != nil {
 			return err
 		}
-		// It has no warning to pass on: that is for a file that didn't load before.
-		if _, err := editConfigNow(paths, func(body string, now *config.Config) (string, error) {
+		if cfg, err = editReleaseSettings(paths, func(body string, now, want *config.Config) (string, error) {
 			if body != shown {
 				return "", errors.New("nothing was written: config.toml changed while this asked. Type this again")
 			}
-			return s.write(body, now)
+			return s.write(body, now, want)
 		}); err != nil {
 			return err
 		}
@@ -133,16 +132,13 @@ func runReleaseSetup(cmd *cobra.Command, repository, environment, publicKey stri
 			printf(w, "pinned %s in %s\n", s.passkey.Fingerprint(), paths.File)
 		}
 		if !s.listed {
-			printf(w, "wrote release_environments of repos.%s: %s\n", s.key, s.environment)
-		}
-		if cfg, err = loadConfig(); err != nil {
-			return err
+			printf(w, "wrote release_environments of repos.%s: %s\n", s.key, shownName(s.environment))
 		}
 	}
 	for _, m := range releaseMissing(cfg, s.key) {
 		printf(w, "no release can run yet: %s\n  %s\n", m.what, m.fix)
 	}
-	goes, err := applyReleaseSettings(w, paths, "")
+	goes, err := applyReleaseSettings(w, paths, cfg.ReleaseSettings(), "")
 	if err != nil {
 		return err
 	}
@@ -173,7 +169,7 @@ func (s *releaseSetup) find(cfg *config.Config) error {
 	if was := cfg.ReleaseKey; !s.pinned && was != (config.ReleaseKey{}) {
 		return fmt.Errorf("nothing was written: the passkey pinned here is %s, on %s, and this one is %s, on %s. "+
 			"This never replaces one.\n`latem release-key show` says what the pinned one decides here. To put this one in its place:\n  %s\n"+
-			"Then type this again", was.Fingerprint(), was.Origin, s.passkey.Fingerprint(), s.passkey.Origin(), releaseKeySetCommand)
+			"Then type this again", was.Fingerprint(), shownName(was.Origin), s.passkey.Fingerprint(), s.passkey.Origin(), releaseKeySetCommand)
 	}
 	return nil
 }
@@ -185,8 +181,8 @@ func (s *releaseSetup) ask(in, out *os.File, cfg *config.Config) error {
 	if machine == "" {
 		machine = orDash(defaultMachineName())
 	}
-	environment := s.environment
-	if fold := registry.FoldEnvironment(environment); fold != strings.ToLower(environment) {
+	environment := shownName(s.environment)
+	if fold := registry.FoldEnvironment(s.environment); fold != strings.ToLower(s.environment) {
 		environment += ", compared here as " + fold
 	}
 	if s.listed {
@@ -217,13 +213,16 @@ func (s *releaseSetup) ask(in, out *os.File, cfg *config.Config) error {
 	return nil
 }
 
-// write is body, which is now, with both settings in it.
-func (s *releaseSetup) write(body string, now *config.Config) (string, error) {
+// write is body, which is now, with both settings in it, and puts them into
+// want.
+func (s *releaseSetup) write(body string, now, want *config.Config) (string, error) {
 	if !s.pinned {
+		want.ReleaseKey = s.pin
 		body = pinReleaseKey(body, s.pin)
 	}
 	if s.listed {
 		return body, nil
 	}
+	want.Repos[s.key].ReleaseEnvironments = append(want.Repos[s.key].ReleaseEnvironments, s.environment)
 	return addReleaseEnvironments(body, s.key, now.Repos[s.key], []string{s.environment})
 }

@@ -393,3 +393,69 @@ func TestReleaseSetup_SaysWhatIsInTheWayOfARelease(t *testing.T) {
 	}
 	lacks(t, stderr, "no release can run yet: no docker runner here", "r_left on old-mac")
 }
+
+// The editor works on lines. A line of a longer value can look like one of
+// its own, and then the edit comes to something else than what was agreed to.
+func TestReleaseCommands_WriteNothingThatIsNotJustWhatWasAgreedTo(t *testing.T) {
+	key := releasetest.New(t).PublicKey()
+	vars := "\n[repos.app.vars]\nEXAMPLE = \"\"\"\n"
+	inVars := func(lines string) string {
+		return strings.Replace(baseConfig, "\n[[runner]]", vars+lines+"\n\"\"\"\n\n[[runner]]", 1)
+	}
+	head := strings.Replace(baseConfig, "[repos.app]\n", "[repos.app]\nvars.EXAMPLE = \"\"\"\n%\n\"\"\"\n", 1)
+	trap := func(line string) string { return strings.Replace(head, "%", line, 1) }
+	for name, c := range map[string]struct {
+		body string
+		s    terminalSession
+		args []string
+	}{
+		"release-setup":                      {trap(`release_environments = ["x"]`), comparing(startOf(t, key)), []string{"release-setup", "me/app", "production", "--key", key}},
+		"release-setup, a header in a value": {strings.Replace(baseConfig, "[repos.app]", "[repos.shop]\nurl = \"https://github.com/me/shop\"\nallowed_refs = [\"main\"]\nvars.EXAMPLE = \"\"\"\n[repos.app]\n\"\"\"\n\n[repos.app]", 1), comparing(startOf(t, key)), []string{"release-setup", "me/app", "production", "--key", key}},
+		"release-environments":               {trap(`release_environments = ["x"]`), saysYes, []string{"repo", "release-environments", "app", "production"}},
+		"release-environments --off": {strings.Replace(trap(`release_environments = ["x"]`), `allowed_refs = ["main"]`, "allowed_refs = [\"main\"]\nrelease_environments = [\"production\"]", 1),
+			saysYes, []string{"repo", "release-environments", "app", "--off", "production"}},
+		"release-refs":       {trap(`release_refs = ["x"]`), saysYes, []string{"repo", "release-refs", "app", fixPattern}},
+		"release-key set":    {inVars("[release_key]"), pinning(key, startOf(t, key)), []string{"release-key", "set"}},
+		"release-key remove": {inVars("[release_key]\nx"), terminalSession{}, []string{"release-key", "remove"}},
+	} {
+		dir := configDirWith(t, c.body)
+		loadConfigIn(t, dir)
+		reloads := noAgentRunning(t)
+		screen, stderr, err := atTerminal(t, c.s, append(c.args, "--config-dir", dir)...)
+		if exitCode(err) != ExitFailure || readConfigFile(t, dir) != c.body || *reloads != 0 {
+			t.Errorf("%s: exit %d (%v), %d reloads\n%s%s\n%s", name, exitCode(err), err, *reloads, screen, stderr, readConfigFile(t, dir))
+			continue
+		}
+		lacks(t, err.Error(), "nothing was written")
+	}
+}
+
+// A person decides by what the screen says, so a name can't change it.
+func TestReleaseQuestions_ShowNamesThatCannotChangeTheScreen(t *testing.T) {
+	key := releasetest.New(t).PublicKey()
+	body := withLine(`release_environments = ["\rstore", "x\u202Ey", "a, b", "pr\u043Eduction"]`)
+	shown := `"\rstore", "x\u202ey", "a, b", "pr\u043eduction"`
+	noAgentRunning(t)
+	for name, c := range map[string]struct {
+		s    terminalSession
+		args []string
+	}{
+		"release-setup":              {comparing(""), []string{"release-setup", "me/app", "production", "--key", key}},
+		"release-environments":       {terminalSession{prompt: askedToWrite}, []string{"repo", "release-environments", "app", "production"}},
+		"release-environments --off": {terminalSession{prompt: askedToWrite}, []string{"repo", "release-environments", "app", "--off", "store"}},
+	} {
+		dir := configDirWith(t, body)
+		screen, _, err := atTerminal(t, c.s, append(c.args, "--config-dir", dir)...)
+		if exitCode(err) != ExitFailure || readConfigFile(t, dir) != body {
+			t.Fatalf("%s: exit %d (%v)", name, exitCode(err), err)
+		}
+		lacks(t, screen, shown)
+		if strings.ContainsAny(screen, "\u202e\u043e") || strings.Contains(screen, "\rstore") {
+			t.Errorf("%s: a name is on the screen as it is:\n%q", name, screen)
+		}
+	}
+	out, err := latemIn(t, configDirWith(t, body+keyTable(key, release.DefaultOrigin)), "", "release-key", "show")
+	if err != nil || !strings.Contains(out, shown) {
+		t.Errorf("release-key show: %v\n%s", err, out)
+	}
+}

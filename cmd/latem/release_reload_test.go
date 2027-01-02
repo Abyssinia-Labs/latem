@@ -156,7 +156,6 @@ func TestReleaseSetup_AsksTheAgentOnceMoreAndSaysWhatItKnows(t *testing.T) {
 		stderr  []string
 	}{
 		"has it, and the first answer was lost":  {[]answer{{err: lost}, {release: "file"}}, "", []string{"(pid 7) reloaded config.toml", "this machine goes by it now"}},
-		"has it, and refused the second reload":  {[]answer{{err: lost}, {release: "file", refused: "labels is empty"}}, "", []string{"labels is empty", "this machine goes by it now"}},
 		"answered a reload from before the edit": {[]answer{{release: "before"}, {release: "file"}}, "", []string{"this machine goes by it now"}},
 		"has the old ones":                       {[]answer{{err: lost}, {release: "before", refused: "labels is empty"}}, saysOld, nil},
 		"reloaded twice and has others":          {[]answer{{release: "before"}, {release: "before"}}, saysOld, nil},
@@ -195,4 +194,101 @@ func TestReleaseSetup_AsksTheAgentOnceMoreAndSaysWhatItKnows(t *testing.T) {
 			saysWhatItKnows(t, name, err, c.says)
 		})
 	}
+}
+
+// The release settings are one thing and the rest of the file another: the
+// command fails for the rest, as it always did, and says that the settings are
+// in force all the same.
+func TestReleaseCommands_FailWhenTheRestOfTheFileWasRefused(t *testing.T) {
+	key := releasetest.New(t).PublicKey()
+	body := strings.Replace(baseConfig, `allowed_refs = ["main"]`,
+		"allowed_refs = [\"main\"]\nrelease_refs = [\""+fixPattern+"\"]\nrelease_environments = [\"production\"]", 1) + keyTable(key, "https://gatherd.dev")
+	for name, c := range map[string]struct {
+		s    terminalSession
+		args []string
+	}{
+		"release-key remove":         {terminalSession{}, []string{"release-key", "remove"}},
+		"release-key set":            {terminalSession{prompt: askedForKey, answer: key}, []string{"release-key", "set"}},
+		"release-refs --off":         {saysYes, []string{"repo", "release-refs", "app", "--off"}},
+		"release-environments --off": {saysYes, []string{"repo", "release-environments", "app", "--off", "production"}},
+		"release-environments":       {saysYes, []string{"repo", "release-environments", "app", "store"}},
+		"release-setup":              {comparing(startOf(t, key)), []string{"release-setup", "me/app", "store", "--key", key}},
+	} {
+		dir := configDirWith(t, body)
+		fakeReload(t, func(config.Paths) (agent.ReloadStatus, error) {
+			return agent.ReloadStatus{PID: 7, Error: "labels is empty", Release: loadConfigIn(t, dir).ReleaseSettings()}, nil
+		})
+		screen, stderr, err := atTerminal(t, c.s, append(c.args, "--config-dir", dir)...)
+		if exitCode(err) != ExitFailure {
+			t.Errorf("%s: exit %d (%v)", name, exitCode(err), err)
+			continue
+		}
+		lacks(t, err.Error(), "goes by these release settings already", "labels is empty", "latem service reload")
+		if strings.Contains(err.Error(), saysOld) || strings.Contains(err.Error(), saysNotSure) || strings.Contains(screen+stderr, refusedFromNowOn) {
+			t.Errorf("%s: %v\n%s%s", name, err, screen, stderr)
+		}
+	}
+}
+
+// Another command can change the file between this one's edit and the moment
+// the agent reads it. Whoever goes by that then, it is not what was asked for.
+func TestReleaseCommands_ClaimNothingOfAFileThatChangedAfterTheEdit(t *testing.T) {
+	key, other := releasetest.New(t).PublicKey(), releasetest.New(t).PublicKey()
+	pinned := baseConfig + keyTable(key, "https://gatherd.dev")
+	listed := withLine(`release_environments = ["production"]`)
+	for name, c := range map[string]struct {
+		before, after string
+		s             terminalSession
+		args          []string
+		active        []string
+	}{
+		"set up, and taken off again": {baseConfig, pinned, comparing(startOf(t, key)), []string{"release-setup", "me/app", "production", "--key", key},
+			[]string{"passkey " + fingerprintOf(t, key)}},
+		"set up already, and taken off": {listed + keyTable(key, "https://gatherd.dev"), baseConfig, terminalSession{}, []string{"release-setup", "me/app", "production", "--key", key},
+			[]string{"no passkey is pinned"}},
+		"removed, and pinned again": {pinned, listed + keyTable(other, "https://gatherd.dev"), terminalSession{}, []string{"release-key", "remove"},
+			[]string{"passkey " + fingerprintOf(t, other), "me/app    environments production"}},
+		"pinned, and replaced": {baseConfig, baseConfig + keyTable(other, "https://gatherd.dev"), pinning(key, startOf(t, key)), []string{"release-key", "set"},
+			[]string{"passkey " + fingerprintOf(t, other)}},
+		"listed, and taken off again": {baseConfig, pinned, saysYes, []string{"repo", "release-environments", "app", "production"},
+			[]string{"passkey " + fingerprintOf(t, key)}},
+		"taken off, and listed again": {listed, listed, saysYes, []string{"repo", "release-environments", "app", "production", "--off"},
+			[]string{"me/app    environments production"}},
+		"a branch, and another one": {baseConfig, withLine(`release_refs = ["x-*"]`), saysYes, []string{"repo", "release-refs", "app", fixPattern},
+			[]string{"repos.app    x-*"}},
+	} {
+		for who, answer := range map[string]func(digest string) (agent.ReloadStatus, error){
+			"an agent":       func(d string) (agent.ReloadStatus, error) { return agent.ReloadStatus{PID: 7, Release: d}, nil },
+			"an older agent": func(string) (agent.ReloadStatus, error) { return agent.ReloadStatus{PID: 7}, nil },
+			"no agent":       func(string) (agent.ReloadStatus, error) { return agent.ReloadStatus{}, agent.ErrNoAgent },
+		} {
+			dir := configDirWith(t, c.before)
+			fakeReload(t, func(config.Paths) (agent.ReloadStatus, error) {
+				writeConfigFile(t, dir, c.after)
+				return answer(loadConfigIn(t, dir).ReleaseSettings())
+			})
+			screen, stderr, err := atTerminal(t, c.s, append(c.args, "--config-dir", dir)...)
+			if exitCode(err) != ExitFailure {
+				t.Errorf("%s, %s: exit %d (%v)\n%s", name, who, exitCode(err), err, stderr)
+				continue
+			}
+			lacks(t, err.Error(), append(c.active, "was changed again after this")...)
+			for _, claim := range []string{refusedFromNowOn, "goes by it now", "reloaded config.toml", "the next one to start reads this"} {
+				if strings.Contains(screen+stderr, claim) {
+					t.Errorf("%s, %s: it says %q:\n%s%s", name, who, claim, screen, stderr)
+				}
+			}
+		}
+	}
+}
+
+// Nobody has read how old an agent without a status is.
+func TestReleaseCommands_AMissingStatusIsNoOldAgent(t *testing.T) {
+	dir := configDirWith(t, baseConfig)
+	fakeReload(t, func(config.Paths) (agent.ReloadStatus, error) { return agent.ReloadStatus{}, agent.ErrCannotReload })
+	_, err := latemIn(t, dir, "", "release-key", "remove")
+	if exitCode(err) != ExitFailure {
+		t.Fatalf("exit %d (%v)", exitCode(err), err)
+	}
+	lacks(t, err.Error(), saysNotSure, "it is not known whether it can reload", "It may be starting")
 }

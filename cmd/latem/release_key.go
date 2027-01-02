@@ -116,23 +116,24 @@ func runReleaseKeySet(cmd *cobra.Command, origin string) error {
 	paths := config.DerivePaths(configDir())
 	// What this says of the pinned key, and what was answered to it, is about
 	// the one that was there when it asked.
-	edit := func(change func(body string) string) (warning string, err error) {
-		return editConfigNow(paths, func(body string, now *config.Config) (string, error) {
+	edit := func(change func(body string, want *config.Config) string) (*config.Config, error) {
+		return editReleaseSettings(paths, func(body string, now, want *config.Config) (string, error) {
 			if now.ReleaseKey != cfg.ReleaseKey {
 				return "", errors.New("nothing was pinned: the pinned passkey changed while this asked. Type this again")
 			}
-			return change(body), nil
+			return change(body, want), nil
 		})
 	}
 	switch was := cfg.ReleaseKey; {
 	case was == next:
-		if _, err := edit(func(body string) string { return body }); err != nil {
+		have, err := edit(func(body string, _ *config.Config) string { return body })
+		if err != nil {
 			return err
 		}
 		printf(w, "it is pinned already; nothing was changed\n")
-		return applyReleaseKey(w, paths)
+		return applyReleaseKey(w, paths, have.ReleaseSettings())
 	case was != (config.ReleaseKey{}):
-		printf(out, "  replaces     %s, on %s\n", was.Fingerprint(), was.Origin)
+		printf(out, "  replaces     %s, on %s\n", was.Fingerprint(), shownName(was.Origin))
 	}
 
 	compared, err := fingerprintCompared(in, out, key)
@@ -143,18 +144,18 @@ func runReleaseKeySet(cmd *cobra.Command, origin string) error {
 		return errors.New("nothing was pinned: that is not how this key's fingerprint begins")
 	}
 
-	warning, err := edit(func(body string) string { return pinReleaseKey(body, next) })
+	wrote, err := edit(func(body string, want *config.Config) string {
+		want.ReleaseKey = next
+		return pinReleaseKey(body, next)
+	})
 	if err != nil {
 		return err
 	}
 	printf(w, "pinned %s in %s\n", key.Fingerprint(), paths.File)
-	if warning != "" {
-		printf(w, "%s\n", warning)
-	}
-	if len(releaseRepos(cfg)) == 0 && len(lockedRepos(cfg)) == 0 {
+	if len(releaseRepos(wrote)) == 0 && len(lockedRepos(wrote)) == 0 {
 		printf(w, "no repository needs a release yet; `latem repo release-refs` and `latem repo release-environments` say what does\n")
 	}
-	return applyReleaseKey(w, paths)
+	return applyReleaseKey(w, paths, wrote.ReleaseSettings())
 }
 
 // fingerprintCompared asks for the beginning of key's fingerprint, which is on
@@ -180,9 +181,10 @@ func pinReleaseKey(body string, key config.ReleaseKey) string {
 }
 
 // applyReleaseKey has the running agent read which key is pinned, or not, and
-// fails unless it said that it goes by that.
-func applyReleaseKey(w io.Writer, paths config.Paths) error {
-	_, err := applyReleaseSettings(w, paths, " If another key was pinned, a release signed with that one may still run here.")
+// fails unless it said that it goes by that. want is as in
+// [applyReleaseSettings].
+func applyReleaseKey(w io.Writer, paths config.Paths, want string) error {
+	_, err := applyReleaseSettings(w, paths, want, " If another key was pinned, a release signed with that one may still run here.")
 	return err
 }
 
@@ -230,17 +232,32 @@ Exit codes:
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
 			paths := config.DerivePaths(configDir())
-			removed := 0
-			warning, err := editConfig(paths, func(body string) (string, error) {
+			removed, want := 0, ""
+			unpin := func(body string) (string, error) {
 				body, removed = removeTables(body, []string{"release_key"})
+				cfg, err := config.Parse([]byte(body), config.Options{Dir: paths.Dir})
+				if err != nil {
+					return body, nil // for the editor to refuse, or to warn of
+				}
+				// The editor leaves release_key = { … } and release_key.origin.
+				if cfg.ReleaseKey != (config.ReleaseKey{}) {
+					return "", fmt.Errorf("%s has release_key in a form latem does not edit, and it is still pinned: take it out by hand", paths.File)
+				}
+				want = cfg.ReleaseSettings()
 				return body, nil
+			}
+			warning, err := editConfig(paths, func(body string) (string, error) {
+				if _, err := config.Parse([]byte(body), config.Options{Dir: paths.Dir}); err != nil {
+					// Taking trust away needs no config that loads.
+					return unpin(body)
+				}
+				return exactly(paths, body, func(_, want *config.Config) (string, error) {
+					want.ReleaseKey = config.ReleaseKey{}
+					return unpin(body)
+				})
 			})
 			if err != nil {
 				return err
-			}
-			// The editor leaves release_key = { … } and release_key.origin.
-			if cfg, err := loadConfig(); err == nil && cfg.ReleaseKey != (config.ReleaseKey{}) {
-				return fmt.Errorf("%s has release_key in a form latem does not edit, and it is still pinned: take it out by hand", paths.File)
 			}
 			if removed == 0 {
 				printf(out, "no passkey was pinned in %s\n", paths.File)
@@ -252,10 +269,12 @@ Exit codes:
 			}
 			// Also when none was there: an agent that refused the first reload
 			// still has the key, and this is typed again.
-			if err := applyReleaseKey(out, paths); err != nil {
+			if err := applyReleaseKey(out, paths, want); err != nil {
 				return err
 			}
-			printf(out, "every release is refused from now on\n")
+			if want != "" {
+				printf(out, "every release is refused from now on\n")
+			}
 			return nil
 		},
 	}
@@ -286,11 +305,11 @@ func lockedRepos(cfg *config.Config) []string {
 func releaseRules(cfg *config.Config) []string {
 	var lines []string
 	for _, k := range releaseRepos(cfg) {
-		lines = append(lines, fmt.Sprintf("repos.%s    %s", k, strings.Join(cfg.Repos[k].ReleaseRefs, ", ")))
+		lines = append(lines, fmt.Sprintf("repos.%s    %s", k, shownNames(cfg.Repos[k].ReleaseRefs)))
 	}
 	for _, k := range lockedRepos(cfg) {
 		slug, _ := cfg.Repos[k].GitHubRepository()
-		lines = append(lines, fmt.Sprintf("%s    environments %s", slug, strings.Join(cfg.ReleaseEnvironmentsOf(slug), ", ")))
+		lines = append(lines, fmt.Sprintf("%s    environments %s", slug, shownNames(cfg.ReleaseEnvironmentsOf(slug))))
 	}
 	return lines
 }

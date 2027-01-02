@@ -211,7 +211,7 @@ func reloadAgent(w io.Writer, paths config.Paths) error {
 			"%w (%s)\n\nthe next agent to start reads config.toml as it is now; start one with:\n  latem service install",
 			err, paths.Dir)}
 	case errors.Is(err, agent.ErrCannotReload):
-		return fmt.Errorf("%w — it predates `latem service reload`, and SIGHUP would stop it.\n"+
+		return fmt.Errorf("%w: it may be starting, or predate `latem service reload`, and SIGHUP would stop it then.\n"+
 			"apply the change with a restart instead:\n  latem service restart", err)
 	case err != nil:
 		return err
@@ -269,7 +269,8 @@ func configNotTaken(st agent.ReloadStatus, err error) error {
 	case errors.Is(err, agent.ErrNoAgent):
 		return nil
 	case errors.Is(err, agent.ErrCannotReload):
-		return errors.New("the running agent predates `latem service reload`; apply this with:\n  latem service restart")
+		return errors.New("the running agent was not asked: it has written no status of its own, so it is not known whether it can reload. " +
+			"It may be starting, or be older than `latem service reload`. Apply this with:\n  latem service restart")
 	case err != nil:
 		return fmt.Errorf("the running agent did not confirm the reload: %w\napply this with:\n  latem service restart", err)
 	case st.Error != "":

@@ -246,8 +246,9 @@ var (
 	// file as it is, so there is nothing to reload.
 	ErrNoAgent = errors.New("no agent is running against this config directory")
 	// ErrCannotReload: an agent holds the lock and has written no status
-	// naming itself, so it predates A54 — and SIGHUP would stop it.
-	ErrCannotReload = errors.New("the running agent does not reload its config")
+	// naming itself. It may be starting, or its status was lost, or it
+	// predates A54, and then SIGHUP would stop it.
+	ErrCannotReload = errors.New("the running agent has not said that it reloads its config")
 )
 
 // DefaultReloadWait is how long [SignalReload] waits for the agent's answer. A

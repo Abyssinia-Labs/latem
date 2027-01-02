@@ -7402,22 +7402,27 @@ the machine, also when no key is pinned yet, because they all go by the one that
 | The repository has no entry here | It stops, and names `latem repo add`. An entry without a name on GitHub is not guessed at |
 | config.toml changed while it asked | Nothing is written, whatever changed: what was shown came from the whole file |
 | One of the two can't be written | Neither is. It is one edit of one text, which has to load before it replaces the file (A54) |
+| The edited text says anything else than the file did with this one change | Nothing is written, and the command says to edit by hand. The editor works on lines, and a line can be part of a longer value |
 | The running agent doesn't take it, or doesn't say | Exit 1, and below. The file keeps both settings |
 
 **What it says of the running agent.** A reload that was refused, or whose answer didn't come, does not tell which settings the agent
 goes by: it may have taken them and failed to write that down. So `agent.reload` (A54) has `release`, a digest of the pinned
 key, every `release_refs` and every `release_environments` that the agent goes by as it writes the file. The command compares
-it with the file's own. It asks the agent once more when no answer came, or when one is of a reload from before the edit. Only an
+it with the settings that it wrote, worked out under the lock (A132) from what was agreed to, and not with what the file has by then: another
+command may have changed it again. It asks the agent once more when no answer came, or when one is of a reload from before the edit. Only an
 answer to its own signal counts, as a file that could not be replaced is an old one. Then it is one of three:
 
-- **It has them**: exit 0, also when it refused the last reload for another line. The command says that this machine goes by it now,
-  and that Latem shows it after the machine's next report. It doesn't wait for that report, which the agent sends at once after a reload:
+- **It has them**: exit 0. Where it refused the last reload for another line, exit 1 as before this amendment, and the command says both.
+  `latem release-setup` says that this machine goes by it now, and that Latem shows it after the machine's next report. It doesn't wait for that report, which the agent sends at once after a reload:
   what Latem has heard is for Latem's page to say.
-- **It has others**, by its own word: exit 1, "does not go by it yet".
+- **It has others**, by its own word: exit 1, "does not go by it yet". When they are what the file has by now, the command says that
+  the file was changed again, and lists them. So also where no agent runs and the next one would start with them.
 - **Nobody knows**: exit 1, "not confirmed yet", and how to ask again. So also for an agent from before this amendment that refused,
-  as it writes no digest. Its word that it reloaded is taken as before.
+  as it writes no digest, and for one without a status file, which may be old or only starting. Such an agent's word that it reloaded is taken
+  for what the file has once it was given.
 
-`latem release-key`, `latem repo release-refs` and `latem repo release-environments` say it the same way.
+`latem release-key`, `latem repo release-refs` and `latem repo release-environments` edit, compare and say it the same way. In all of
+them a name that could change what the screen shows, or pass for another or for two, is shown in quotes and escaped.
 
 Afterwards it says what a release still needs here, and which jobs began before the list applied, as
 `latem repo release-environments` does.
@@ -7427,5 +7432,6 @@ Afterwards it says what a release still needs here, and which jobs began before 
 
 **The tests that hold it up.** `cmd/latem` `TestReleaseSetup_…`: each row above, what is on the screen before the question, each
 answer that is not the fingerprint's beginning, and each way an agent can fail to take it or to say so.
+`TestReleaseCommands_…` and `TestReleaseQuestions_…`: for each command, a file that changes after the edit, one the editor misreads, and names that are escaped.
 `agent` `TestReloadStatus_SaysWhichReleaseSettingsTheAgentGoesBy`, with an answer that can't be written. `config` `TestReleaseSettings_…`.
 `TestReleaseSettings_OnlyAPersonAtATerminalWritesThem` has it beside the others.
