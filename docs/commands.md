@@ -71,7 +71,7 @@ Exit codes are contract:
 | `1` | failure — a check failed, a run failed, an operation did not complete |
 | `2` | usage — an unknown flag, a missing argument, an unknown subcommand |
 | `3` | no agent is listening (`E_AGENT_DOWN`) |
-| `4` | a person has to act: `latem approve` with no terminal on stdin or stdout, or `latem setup apply` naming something that is a person's to do, `install-tools` with no terminal among it, or `latem release-key set`, `latem repo release-refs` or `latem repo release-environments` with no terminal |
+| `4` | a person has to act: `latem approve` with no terminal on stdin or stdout, or `latem setup apply` naming something that is a person's to do, `install-tools` with no terminal among it, or `latem release-key set`, `latem repo release-refs`, `latem repo release-environments` or `latem release-setup` with no terminal |
 
 Three is the interesting one. A `latem run` finding no agent to wait for is
 not the same event as a build that failed, and a script has to be able to tell
@@ -224,6 +224,47 @@ lists what may still run. Look on the machine, and answer `y` once nothing of it
 
 [Configuration](configuration.md#environments-only-you-deploy-to) has what the list does and what
 it doesn't.
+
+## `latem release-setup`: the passkey and an environment at once
+
+`latem release-setup <owner/name> <environment> --key <public key>` is `latem release-key set` and
+`latem repo release-environments` in one (A137). It carries your passkey's public key, which you
+copy from Gatherd. **It needs you at the machine's terminal**, and without one it exits `4`:
+
+```console
+$ latem release-setup me/myapp production --key pQECAyYgASFYIG6ynhGL38HTkv74FIAouPs35YJt8_amdgnqFfc0WMKEIlggaWt-2EPsh2iqw2wYxo8_FZyF-6ereibB6Pxe6Rs02zI
+  machine      studio
+  repository   me/myapp, repos.myapp
+  environment  production
+
+Every job that names this environment will be refused here without your passkey: each push to main,
+and `latem run` too. A released job runs on a docker runner, with the secrets stored for its
+environment alone.
+
+Whoever holds this passkey can deploy on this machine: a branch in release_refs, and to release_environments.
+These need a release here already, and this passkey decides them too:
+  repos.shop    *-incident-fix-*
+
+  passkey      new here
+  fingerprint  F524-902F-C40B-5D3D
+  signs on     https://gatherd.dev
+
+Check the machine, the repository and the environment too. Return alone cancels.
+Compare that with the fingerprint Gatherd shows. If they are the same, type its first four characters: f524
+pinned F524-902F-C40B-5D3D in /Users/me/.latem/config.toml
+wrote release_environments of repos.myapp: production
+the agent (pid 4711) reloaded config.toml
+```
+
+- **It only adds**, and writes both settings or neither. Where the passkey is pinned already, it
+  adds the environment, and asks all the same. Typed again, it changes nothing and says so.
+- Where another passkey is pinned, it stops: `latem release-key set` replaces one, for everything
+  that `latem release-key show` lists.
+- A repository that this machine doesn't build has to be added first, with `latem repo add`.
+- When `config.toml` changed while it asked, nothing is written: type it again.
+- It ends with exit `1` when the running agent did not take the change. Both settings then stay in
+  the file, and the message says what to type.
+- It is for a passkey that signs on Gatherd's page. For another page, use the two commands.
 
 ## `latem setup apply`: tools by name
 

@@ -88,6 +88,8 @@ func TestEverySpecCommandExists(t *testing.T) {
 		"try",
 		// A87.
 		"mcp",
+		// A129, A137.
+		"release-key", "release-setup",
 	} {
 		if !have[want] {
 			t.Errorf("§19 command %q is missing", want)

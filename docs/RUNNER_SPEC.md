@@ -1445,6 +1445,7 @@ latem repo add <owner/name> | list | remove <key>   Edit [repos.*] and reload (A
 latem repo release-refs <key> <pattern>… | --off   Branches an agent writes: their jobs are held, and one deploys only with a release; asks at a terminal, and off one exits 4 (A129)
 latem repo release-environments <key|owner/name> [--off] <environment>… | --close   Environments that only a release deploys to; asks at a terminal, and off one exits 4. --close: nothing is left of what a failed clean-up may have left (A132)
 latem release-key set [--origin O] | show | remove   Pin the passkey that releases them: at a terminal, once its fingerprint is compared and typed; off one exits 4. remove needs none (A129)
+latem release-setup <owner/name> <environment> --key K   Both of these at once, from a command that carries the public key: only adds, never replaces a key; at a terminal, once the fingerprint is compared and typed; off one exits 4 (A137)
 latem secrets set | list | rm [--repo R] [--env E] NAME   Values from stdin or a hidden prompt (A54)
 latem secrets rename --stored STORED [--repo R] [--env E] NAME   Say which secret a stored name with two readings is (A131)
 latem secrets copy --to HOST [-i KEY] [--repo R] [--env E] NAME...   To another machine's `secrets set`, on ssh's stdin (A73)
@@ -7373,3 +7374,42 @@ there is `latem update`. *A time of day.* The agent already waits until nothing 
 `TestUpdates_…`: held and asked again, no answer, each end and what it says, off and stop while it waits, each refusal with config.toml unchanged, and the
 loop. `broker/remote` `TestMaySelfUpdate` and `TestSelfUpdate_…`, with an older control plane among them. `cmd/latem` `TestSetAutoUpdate_ChangesOneLine`. The conformance corpus has each state, and the
 frames that must be refused.
+
+### Amendment from two commands that belong together
+
+| # | Section | Change | Why |
+|---|---|---|---|
+| A137 | §19, A89, A129, A132 | **`latem release-setup <owner/name> <environment> --key K` pins the owner's passkey and lists an environment that needs it, with one comparison of the fingerprint and one write. It only adds: it replaces no key, takes nothing off a list and touches no other repository. Neither command that it stands for changes** | To protect an environment took two commands on each machine, with a key to paste between them. The owner approved a design with one on 2027-01-02 |
+
+**What it carries.** The public key, the repository as GitHub names it, and the environment. The key is no secret. Nothing is
+fetched, for A129's reason: the whole key is copied, and no service has to be believed about it. Who pins a key is still the
+person at the terminal (A89; without one, exit 4). The command is a proposal, and what they compare and type is the answer.
+There is no `--origin`: the key is one that signs on Gatherd's page, and for another page there are the two commands.
+
+**What it shows before it asks.** All of it from this machine: its name, the repository and its entry in config.toml, the
+environment, the fingerprint, and the page the key signs on. An environment that is compared under another name than it is
+written (A132) is shown with both. Then **what else the key decides here**: every `release_refs` and `release_environments` of
+the machine, also when no key is pinned yet, because they all go by the one that is about to be. Then the question of
+`latem release-key set`, which takes no answer typed before it.
+
+| Case | What happens |
+|---|---|
+| No key is pinned | Both are written |
+| This key is pinned, and the environment isn't listed | The environment is added. It asks all the same |
+| No key is pinned, and the environment is listed | The key is pinned |
+| Both are there | Nothing is asked and nothing written. The agent is told to read the file, as it may have refused it before |
+| Another key is pinned, or this one for another page | It stops before the question, and names `latem release-key set` and `show`. The whole key is compared, never the fingerprint |
+| The repository has no entry here | It stops, and names `latem repo add`. An entry without a name on GitHub is not guessed at |
+| config.toml changed while it asked | Nothing is written, whatever changed: what was shown came from the whole file |
+| One of the two can't be written | Neither is. It is one edit of one text, which has to load before it replaces the file (A54) |
+| The running agent doesn't take it | Exit 1, which says that the machine goes by what it had. The file keeps both settings |
+
+Afterwards it says what a release still needs here, and which jobs began before the list applied, as
+`latem repo release-environments` does.
+
+**What was not done.** *Replacing a key.* It changes who releases for every repository here, so it stays a command of its own.
+*Several environments.* One question about one name is easier to get right.
+
+**The tests that hold it up.** `cmd/latem` `TestReleaseSetup_…`: each row above, what is on the screen before the question, each
+answer that is not the fingerprint's beginning, and each way an agent can fail to take it.
+`TestReleaseSettings_OnlyAPersonAtATerminalWritesThem` has it beside the others.

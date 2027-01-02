@@ -23,6 +23,11 @@ import (
 // The environments that no job deploys to without its owner's release (A132):
 // [repos.X] release_environments.
 
+// releaseEnvironmentsMean is what a person is told before one is listed, %s
+// being what lists them on the screen.
+const releaseEnvironmentsMean = "Every job that names %s will be refused here without your passkey: each push to main,\n" +
+	"and `latem run` too. A released job runs on a docker runner, with the secrets stored for its\nenvironment alone.\n"
+
 func newRepoReleaseEnvironmentsCommand() *cobra.Command {
 	var off, closing bool
 	cmd := &cobra.Command{
@@ -114,8 +119,7 @@ func runRepoReleaseEnvironments(cmd *cobra.Command, arg string, names []string, 
 	if len(added) > 0 {
 		printf(out, "  needs a release, new  %s\n", strings.Join(added, ", "))
 	}
-	printf(out, "\nEvery job that names one of these will be refused here without your passkey: each push to main,\n"+
-		"and `latem run` too. A released job runs on a docker runner, with the secrets stored for its\nenvironment alone.\n")
+	printf(out, "\n"+releaseEnvironmentsMean, "one of these")
 	if err := confirmWrite(in, out); err != nil {
 		return err
 	}
@@ -138,8 +142,7 @@ func runRepoReleaseEnvironments(cmd *cobra.Command, arg string, names []string, 
 		if len(added) == 0 {
 			return body, nil
 		}
-		return setTableKey(body, table, []string{"repos"}, "release_environments",
-			tomlStringList(append(slices.Clone(cur.ReleaseEnvironments), added...)))
+		return addReleaseEnvironments(body, key, cur, added)
 	})
 	if err != nil {
 		return err
@@ -155,6 +158,13 @@ func runRepoReleaseEnvironments(cmd *cobra.Command, arg string, names []string, 
 		printf(w, "no release can run yet: %s\n  %s\n", m.what, m.fix)
 	}
 	return releaseEnvironmentsApplied(cmd, paths, cfg, slug)
+}
+
+// addReleaseEnvironments is body, a config.toml, with names added to the list
+// of the entry key, which is repo in it.
+func addReleaseEnvironments(body, key string, repo *config.Repo, names []string) (string, error) {
+	return setTableKey(body, []string{"repos", key}, []string{"repos"}, "release_environments",
+		tomlStringList(append(slices.Clone(repo.ReleaseEnvironments), names...)))
 }
 
 // releaseEnvironmentsOff takes names out of every entry of the repository, as
@@ -242,10 +252,16 @@ func sameRepository(now *config.Config, key, slug string, was *config.Repo) (*co
 // releaseEnvironmentsApplied has the agent take what is written, and then says
 // which jobs from before are not over.
 func releaseEnvironmentsApplied(cmd *cobra.Command, paths config.Paths, cfg *config.Config, slug string) error {
-	w := cmd.ErrOrStderr()
-	if err := applyReleaseEnvironments(w, paths); err != nil {
+	if err := applyReleaseEnvironments(cmd.ErrOrStderr(), paths); err != nil {
 		return err
 	}
+	return sayWhatIsNotOver(cmd, cfg, slug)
+}
+
+// sayWhatIsNotOver names the repository's jobs that began before its list
+// applied and still run, or may have left something running.
+func sayWhatIsNotOver(cmd *cobra.Command, cfg *config.Config, slug string) error {
+	w := cmd.ErrOrStderr()
 	db, closeDB, err := cleanupsDB(cmd.Context(), cfg)
 	if err != nil {
 		return fmt.Errorf("it is written and applies, and which jobs still run could not be read: %w", err)
